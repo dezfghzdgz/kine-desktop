@@ -4,6 +4,7 @@
  */
 
 import { cameraRect, type CameraRect } from '../shared/liveLayout';
+import { SOCIAL_OUTRO_SECONDS, socialFrameSize, socialWatermarkLayout, type SocialCorner, type SocialTarget } from '../shared/social';
 import type { LiveCameraShape } from '../shared/types';
 
 /** Co o vstupním klipu víme (z knihovny a z hlavičky souboru). */
@@ -194,6 +195,8 @@ export type ClipMuxInput = {
   output: string;
   /** Délka obrazu v sekundách - zvuk se na ni ořízne. */
   durationSeconds: number;
+  /** Hlasový povel: úsek klipu (s), kde se mikrofon ztlumí; null = nic. */
+  micMute?: { from: number; to: number } | null;
 };
 
 /** Stopy zvuku v hotovém klipu, v pořadí (první hraje přehrávač i Kine). */
@@ -205,6 +208,17 @@ function shiftFilter(ms: number): string | null {
   if (rounded === 0) return null;
   if (rounded > 0) return `adelay=delays=${rounded}:all=1`;
   return `atrim=start=${(-rounded / 1000).toFixed(3)},asetpts=PTS-STARTPTS`;
+}
+
+/**
+ * Ztlumení mikrofonu v úseku klipu (vyslovený hlasový povel) s krátkými
+ * náběhy (60 ms), ať to necvakne. Za posunem mikrofonu - čas t je čas klipu.
+ */
+export function micMuteFilter(win: { from: number; to: number } | null | undefined): string | null {
+  if (!win || !Number.isFinite(win.from) || !Number.isFinite(win.to) || !(win.to > win.from)) return null;
+  const a = Math.max(0, win.from).toFixed(3);
+  const b = Math.max(0, win.to).toFixed(3);
+  return `volume='min(1,max(0,max(${a}-t,t-${b})/0.06))':eval=frame`;
 }
 
 function volumeFilter(gain: number | undefined): string | null {
@@ -258,7 +272,7 @@ export function clipMuxArgs(input: ClipMuxInput): string[] {
 
   const gameShift = audioOffset - Math.max(0, input.systemLatencyMs ?? 0);
   const gameFilters = [RESAMPLE, volumeFilter(input.systemGain), shiftFilter(gameShift), STEREO].filter((f): f is string => !!f);
-  const micFilters = [RESAMPLE, volumeFilter(input.micGain), shiftFilter((input.micOffsetMs ?? 0) + audioOffset), STEREO].filter((f): f is string => !!f);
+  const micFilters = [RESAMPLE, volumeFilter(input.micGain), shiftFilter((input.micOffsetMs ?? 0) + audioOffset), micMuteFilter(input.micMute), STEREO].filter((f): f is string => !!f);
 
   // WebM (VP8/VP9) se zvukem hry beze změn: zvuk se jen zkopíruje (Opus zůstane Opusem).
   const copyGame = !mp4 && tracks.length === 1 && tracks[0] === 'game' && Math.abs((input.systemGain ?? 1) - 1) < 0.005 && Math.round(gameShift) === 0;
@@ -628,4 +642,99 @@ export function shiftMarkers(markers: { time: number; label: string }[] | undefi
     .filter((m) => m.time >= start && m.time <= end)
     .map((m) => ({ time: Math.round(((m.time - start) / s) * 10) / 10, label: m.label }));
   return out.length > 0 ? out : undefined;
+}
+
+// ---- export na sítě (YouTube, TikTok, Shorts, Reels) s vodoznakem a závěrečnou kartou -------------
+
+export { SOCIAL_CORNERS, SOCIAL_OUTRO_SECONDS, SOCIAL_VERTICAL_MAX_SECONDS, defaultSocialCorner, socialFrameSize, type SocialCorner, type SocialTarget } from '../shared/social';
+
+export type SocialExportOptions = {
+  start: number;
+  end: number;
+  target: SocialTarget;
+  /** Výřez na výšku (jen target 'vertical'): rozmazané pozadí / část obrazu. */
+  crop?: VerticalMode;
+  sourceWidth: number | null;
+  sourceHeight: number | null;
+  sourceFps: number | null;
+  hasAudio: boolean;
+  /** Vodoznak: PNG (průhledné pozadí) a roh. */
+  watermark?: { file: string; corner: SocialCorner } | null;
+  /** Závěrečná karta: PNG přes celý obraz (průhledné, pod ní poslední snímek rozmazaný a ztmavený). */
+  outro?: { file: string } | null;
+};
+
+/** Vodoznak pro ffmpeg: výška a poloha jako výrazy overlay (podle shared/social.ts - stejně jako náhled v okně). */
+export function socialWatermarkBox(frame: { w: number; h: number }, target: SocialTarget, corner: SocialCorner): { height: number; x: string; y: string } {
+  const l = socialWatermarkLayout(frame, target, corner);
+  return { height: l.height, x: l.left ? String(l.mx) : `main_w-overlay_w-${l.mx}`, y: l.upper ? String(l.top) : `main_h-overlay_h-${l.bottom}` };
+}
+
+/**
+ * ffmpeg pro export na sítě: výřez (na výšku), vodoznak Kine v rohu a na
+ * konci závěrečná karta jako u TikToku - poslední snímek se podrží
+ * (tpad), rozmaže a ztmaví a přes něj se rozsvítí karta (logo, @jméno,
+ * playkine.com). Zvuk na konci klipu krátce dozní a pod kartou je ticho.
+ * Vodoznak během karty zmizí (karta je značka sama). H.264 + AAC, mp4
+ * s faststart - bere to YouTube, TikTok, Instagram i Discord.
+ */
+export function socialExportArgs(input: string, output: string, o: SocialExportOptions): { args: string[]; outputSeconds: number; frame: { w: number; h: number } } {
+  const start = Math.max(0, o.start);
+  const length = Math.max(0.5, o.end - start);
+  const outroSeconds = o.outro ? SOCIAL_OUTRO_SECONDS : 0;
+  const outputSeconds = length + outroSeconds;
+  const frame = socialFrameSize(o.sourceWidth, o.sourceHeight, o.target);
+  const fps = Math.min(60, Math.max(24, Math.round(o.sourceFps && o.sourceFps > 0 ? o.sourceFps : 60)));
+  const D = length.toFixed(3);
+  const args = ['-y', '-ss', start.toFixed(3), '-t', length.toFixed(3), '-i', input];
+  let next = 1;
+  const wmIndex = o.watermark ? next++ : -1;
+  const outroIndex = o.outro ? next++ : -1;
+  if (o.watermark) args.push('-loop', '1', '-i', o.watermark.file);
+  if (o.outro) args.push('-loop', '1', '-i', o.outro.file);
+  args.push('-progress', 'pipe:1', '-nostats', '-loglevel', 'error');
+
+  const chains: string[] = [];
+  let label = '[0:v:0]';
+  const crop = o.target === 'vertical' ? verticalCropFilter(o.crop ?? 'blur') : null;
+  // Pevný rozměr a snímky (záznam z MediaRecorderu má proměnlivou frekvenci) - sítě to mají rády.
+  chains.push(`${label}${crop ? `${crop},` : ''}scale=${frame.w}:${frame.h},setsar=1,fps=${fps}[vb]`);
+  label = '[vb]';
+  if (o.outro) {
+    // Poslední snímek se podrží na délku karty.
+    chains.push(`${label}tpad=stop_mode=clone:stop_duration=${outroSeconds.toFixed(2)}[vp]`);
+    label = '[vp]';
+  }
+  if (o.watermark) {
+    const box = socialWatermarkBox(frame, o.target, o.watermark.corner);
+    chains.push(`[${wmIndex}:v]format=rgba,scale=-2:${box.height}[wm]`);
+    const enable = o.outro ? `:enable='lt(t,${D})'` : '';
+    chains.push(`${label}[wm]overlay=x=${box.x}:y=${box.y}:eof_action=repeat${enable}[vw]`);
+    label = '[vw]';
+  }
+  if (o.outro) {
+    const on = `enable='gte(t,${D})'`;
+    chains.push(`${label}boxblur=luma_radius=18:luma_power=2:chroma_radius=10:chroma_power=1:${on},drawbox=x=0:y=0:w=iw:h=ih:color=black@0.38:t=fill:${on}[vx]`);
+    chains.push(`[${outroIndex}:v]format=rgba,scale=${frame.w}:${frame.h},fade=t=in:st=${D}:d=0.35:alpha=1[card]`);
+    chains.push(`[vx][card]overlay=x=0:y=0:eof_action=repeat:${on}[vout]`);
+    label = '[vout]';
+  } else if (label !== '[vout]') {
+    chains[chains.length - 1] = chains[chains.length - 1].replace(/\[(vb|vw)\]$/, '[vout]');
+    label = '[vout]';
+  }
+  // Zvuk ve stejném grafu (ffmpeg bere jen jeden -filter_complex): klip krátce dozní, pod kartou ticho.
+  const maps = ['-map', label];
+  if (o.hasAudio && o.outro) {
+    const fadeAt = Math.max(0, length - 0.3).toFixed(3);
+    chains.push(`[0:a:0]afade=t=out:st=${fadeAt}:d=0.3,apad=pad_dur=${outroSeconds.toFixed(2)}[aout]`);
+    maps.push('-map', '[aout]');
+  } else if (o.hasAudio) {
+    maps.push('-map', '0:a:0');
+  }
+  args.push('-filter_complex', chains.join(';'), ...maps);
+  args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', o.target === 'vertical' ? '20' : '19', '-profile:v', 'high', '-pix_fmt', 'yuv420p');
+  if (o.hasAudio) args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2');
+  else args.push('-an');
+  args.push('-movflags', '+faststart', '-t', (outputSeconds + 0.02).toFixed(3), output);
+  return { args, outputSeconds, frame };
 }

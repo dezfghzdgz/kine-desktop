@@ -6,7 +6,9 @@
  */
 
 import type { CaptureSourceRef, LiveSceneDef } from './scenes';
+import type { VoiceSensitivity, VoiceStatus } from './voice';
 export type { CaptureSourceRef, LiveSceneDef } from './scenes';
+export type { VoiceCommandId, VoiceSensitivity, VoiceStatus, VoiceState } from './voice';
 
 /** Jazyky appky - stejných osm jako web Kine. Výchozí je angličtina. */
 export type Lang = 'en' | 'cs' | 'sk' | 'de' | 'pl' | 'es' | 'fr' | 'uk';
@@ -279,6 +281,15 @@ export type Settings = {
   lastVersion: string;
   /** Řazení knihovny klipů. */
   clipsSort: ClipsSort;
+  /**
+   * Hlasové povely ("Kine, clip that"): rozpoznávání v počítači z mikrofonu
+   * hráče (src/main/voiceWorker.ts). Vypnuto v základu - zapíná se v Záznamu.
+   */
+  voiceCommands: boolean;
+  /** Citlivost hlasových povelů. */
+  voiceSensitivity: VoiceSensitivity;
+  /** Vyslovený povel v klipu ztlumit (mikrofon na tu chvilku potichu, hra a obraz zůstávají). */
+  voiceMuteCommand: boolean;
   /** Před nahráním z knihovny ukázat nastavení nahrání (název, popis, hashtagy…); false = nahrát rovnou s výchozím. */
   uploadAsk: boolean;
   /** Hashtagy, které se přidají ke každému nahrání (bez #, oddělené mezerou/čárkou). */
@@ -502,6 +513,8 @@ export type Status = {
   windowGlass: boolean;
   /** Umí tenhle systém průhledné okno (Windows 11 22H2+)? */
   windowGlassSupported: boolean;
+  /** Hlasové povely ("Kine, clip that"): poslouchá se / načítá / bez mikrofonu…, poslední slyšený povel. */
+  voice: VoiceStatus;
 };
 
 /**
@@ -582,7 +595,9 @@ export type CaptureCommand =
    */
   | { type: 'source'; generation: number; sourceId: string; sourceKind: 'screen' | 'window' }
   /** Náhled pro okno appky: obrazovka / to, co jde do klipů / to, co vidí diváci; null = nic neposílat. */
-  | { type: 'preview'; want: PreviewKind | null };
+  | { type: 'preview'; want: PreviewKind | null }
+  /** Hlasové povely: posílat mikrofon (16 kHz) k rozpoznávání, nebo ne. */
+  | { type: 'voice'; on: boolean };
 
 /** Který obraz posílat do náhledu v okně appky. */
 export type PreviewKind = 'screen' | 'record' | 'live';
@@ -664,7 +679,9 @@ export type CaptureEvent =
    * obrazovka 4:3…) v čase `at`. Kousky před a po se nesmí slepit do
    * jednoho klipu - podle toho se hledá, odkud klip vzít.
    */
-  | { type: 'resized'; generation: number; at: number; width: number; height: number };
+  | { type: 'resized'; generation: number; at: number; width: number; height: number }
+  /** Hlasové povely: odbočka z mikrofonu běží / neběží / mikrofon není / chyba. */
+  | { type: 'voice-tap'; generation: number; state: 'on' | 'off' | 'no-mic' | 'error'; message?: string };
 
 /** Kvalita živého vysílání: rozlišení, snímky, datový tok. */
 export type LiveQuality = '720p30' | '1080p30' | '1080p60';

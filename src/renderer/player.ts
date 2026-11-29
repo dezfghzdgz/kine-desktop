@@ -111,6 +111,11 @@ export type PlayerOptions = {
   onFavorite?: (clip: Clip, favorite: boolean) => void;
   /** Nahrát na Kine z hlavičky (jako tlačítko Nahrát na kartě); bez tohohle tlačítko není. */
   onUpload?: (clip: Clip) => void;
+  /**
+   * Export na sítě (YouTube / TikTok / Shorts / Reels s vodoznakem a závěrečnou kartou);
+   * `range` = výběr z úprav (null = celý klip). Bez tohohle tlačítko není.
+   */
+  onSocialExport?: (clip: Clip, range: { start: number; end: number } | null) => void;
   /** Zrušit rozjeté / čekající nahrávání klipu. */
   onCancelUpload?: (clip: Clip) => void;
   /** Rovnou otevřít úpravy (tlačítko Upravit na kartě). */
@@ -447,6 +452,21 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     },
   }) as HTMLButtonElement;
   const uploadBtn = h('button', { class: 'small quiet player-upload', onclick: () => options.onUpload?.(clip) }) as HTMLButtonElement;
+  // Export na sítě: v úpravách s vybraným úsekem, jinak celý klip.
+  const shareBtn = h(
+    'button',
+    {
+      class: 'small quiet player-share',
+      title: t('playerShareHint'),
+      onclick: () => {
+        if (!options.onSocialExport) return;
+        video.pause();
+        options.onSocialExport(clip, editing && duration > 0 && (start > 0.05 || end < duration - 0.05) ? { start, end } : null);
+      },
+    },
+    icon('send', 15),
+    h('span', { class: 'lbl' }, t('playerShare'))
+  ) as HTMLButtonElement;
   const cancelUploadBtn = h(
     'button',
     { class: 'small quiet player-upload-cancel hidden', title: t('uploadCancelHint'), 'aria-label': t('uploadCancelHint'), onclick: () => options.onCancelUpload?.(clip) },
@@ -501,6 +521,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
         options.onUpload ? uploadBtn : null,
         options.onCancelUpload ? cancelUploadBtn : null,
         options.onCopyLink ? copyBtn : null,
+        options.onSocialExport ? shareBtn : null,
         edit ? editBtn : null,
         h('button', { class: 'small quiet player-open', title: t('playerOpenExternal'), 'aria-label': t('playerOpenExternal'), onclick: () => options.onOpenExternal(clip) }, icon('external', 15), h('span', { class: 'lbl' }, t('playerOpenExternal'))),
         h('button', { class: 'small quiet player-close', title: t('playerClose'), 'aria-label': t('playerClose'), onclick: () => close() }, icon('close', 16))

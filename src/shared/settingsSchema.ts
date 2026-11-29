@@ -2,6 +2,7 @@ import { CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSI
 import { isHotkey } from './hotkeys';
 import { LIVE_QUALITIES, liveBitrate } from './live';
 import { defaultScenes, sanitizeScenes, sanitizeSourceRef, sceneIdOrFirst } from './scenes';
+import { VOICE_SENSITIVITIES } from './voice';
 
 /**
  * Výchozí nastavení a jeho očištění po načtení ze souboru.
@@ -106,6 +107,9 @@ export const DEFAULT_SETTINGS: Settings = {
   uploadHashtags: '',
   uploadCategory: 'catGaming',
   uploadThumbnail: true,
+  voiceCommands: false,
+  voiceSensitivity: 'normal',
+  voiceMuteCommand: true,
 };
 
 export const CLIP_SECONDS_OPTIONS = [15, 30, 60, 90, 120] as const;
@@ -273,6 +277,9 @@ export function sanitizeSettings(input: unknown): Settings {
     uploadHashtags: typeof raw.uploadHashtags === 'string' ? raw.uploadHashtags.slice(0, 300) : d.uploadHashtags,
     uploadCategory: oneOf(raw.uploadCategory, CATEGORY_KEYS, d.uploadCategory),
     uploadThumbnail: bool(raw.uploadThumbnail, d.uploadThumbnail),
+    voiceCommands: bool(raw.voiceCommands, d.voiceCommands),
+    voiceSensitivity: oneOf(raw.voiceSensitivity, VOICE_SENSITIVITIES, d.voiceSensitivity),
+    voiceMuteCommand: bool(raw.voiceMuteCommand, d.voiceMuteCommand),
   };
 }
 

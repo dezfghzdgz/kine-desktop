@@ -8,6 +8,7 @@ import { log } from './log';
 import { probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { concatScript, expired, parseSegmentCsv, planClip, recordingParts, recoverySegments, reportedSize, selectForClip, sizeRuns, toSegment, totalSeconds, type SavedGeneration, type Segment } from './segments';
 import { clipAudioTracks, clipMuxArgs, type AudioTrackKind } from './editPlan';
+import { voiceMuteWindow } from '../shared/voice';
 
 /**
  * Zásobník posledních sekund obrazu.
@@ -174,6 +175,8 @@ export class CaptureManager {
       sourceKind?: () => 'screen' | 'window';
       /** Snímek náhledu pro okno appky (JPEG). */
       onPreviewFrame?: (data: Uint8Array, info: PreviewFrameInfo) => void;
+      /** Hlasové povely: odbočka z mikrofonu ve snímací stránce běží / neběží / mikrofon není / chyba. */
+      onVoiceTap?: (state: 'on' | 'off' | 'no-mic' | 'error', message: string | null) => void;
     }
   ) {
     this.bufferName = deps.bufferName ?? 'kine-buffer';
@@ -318,6 +321,8 @@ export class CaptureManager {
       this.setState('on');
       // Nová snímací stránka neví, že se někdo dívá na náhled.
       if (this.previewWant) this.sendSafe({ type: 'preview', want: this.previewWant });
+      // Ani o hlasových povelech.
+      if (this.voiceWant) this.sendSafe({ type: 'voice', on: true });
     } catch (e) {
       const message = (e as Error).message;
       log(`snímání se nerozjelo: ${message}`);
@@ -448,6 +453,14 @@ export class CaptureManager {
     if (this.previewWant === want) return;
     this.previewWant = want;
     this.sendSafe({ type: 'preview', want });
+  }
+
+  /** Hlasové povely: má snímací stránka posílat mikrofon k rozpoznávání? */
+  private voiceWant = false;
+  setVoice(on: boolean): void {
+    if (this.voiceWant === on) return;
+    this.voiceWant = on;
+    this.sendSafe({ type: 'voice', on });
   }
 
   /** Snímek náhledu ze snímací stránky - jen když ho někdo chce (a jen z běžící stránky). */
@@ -715,6 +728,11 @@ export class CaptureManager {
       log(`kamera v klipech: ${event.state}${event.message ? ` (${event.message})` : ''}${event.width ? ` ${event.width}x${event.height}` : ''}`);
       this.clipCamera = next;
       this.deps.onClipCamera?.(next);
+      return;
+    }
+    if (event.type === 'voice-tap') {
+      if (event.state === 'error') log(`hlasové povely: mikrofon nejde napojit (${event.message ?? '?'})`);
+      this.deps.onVoiceTap?.(event.state, event.message ?? null);
       return;
     }
     if (event.type === 'defaultOutputChanged') {
@@ -990,8 +1008,12 @@ export class CaptureManager {
    * generaci (přesný konec), rozjede novou a slepí segmenty. Náhled (první
    * snímek videa) jde do `thumbDir` - ve složce s klipy tak leží jen videa.
    */
-  async makeClip(seconds: number, outDir: string, game: string | null, thumbDir = outDir): Promise<ClipResult> {
-    const results = await this.saveFromBuffer(seconds, outDir, game, thumbDir, { kind: 'clip' });
+  /**
+   * `micMute` = kdy (hodiny počítače) hráč vyslovil hlasový povel - mikrofon
+   * se v klipu na tu chvilku ztlumí (hra a obraz zůstávají).
+   */
+  async makeClip(seconds: number, outDir: string, game: string | null, thumbDir = outDir, extra: { micMute?: { startWall: number; endWall: number } } = {}): Promise<ClipResult> {
+    const results = await this.saveFromBuffer(seconds, outDir, game, thumbDir, { kind: 'clip', micMute: extra.micMute });
     return results[results.length - 1];
   }
 
@@ -1021,7 +1043,7 @@ export class CaptureManager {
     outDir: string,
     game: string | null,
     thumbDir: string,
-    options: { kind: 'clip' | 'recording'; onProgress?: (percent: number) => void }
+    options: { kind: 'clip' | 'recording'; onProgress?: (percent: number) => void; micMute?: { startWall: number; endWall: number } }
   ): Promise<ClipResult[]> {
     if (this._state !== 'on') throw new Error('not-capturing');
     const live = this.live;
@@ -1088,6 +1110,9 @@ export class CaptureManager {
           const thumbJob = makeThumb(part[0].file, thumbDir, partBase);
           const gens = new Set(part.map((s) => s.generation));
           const partSeconds = totalSeconds(part);
+          // Hlasový povel: kde v klipu je (sekundy od začátku) - mikrofon se tam ztlumí.
+          const micMute = options.micMute ? voiceMuteWindow(options.micMute, part[0].startWall, partSeconds) : null;
+          if (options.micMute) log(`hlasový povel v klipu: ${micMute ? `mikrofon ztlumen ${micMute.from.toFixed(2)}-${micMute.to.toFixed(2)} s` : 'mimo klip'}`);
           const result = await this.muxClip(
             part,
             settings.microphone ? micSegments : [],
@@ -1100,6 +1125,7 @@ export class CaptureManager {
             {
               // Dlouhá nahrávka s nižší prioritou - hra při ukládání netrhá. Klip (vteřina práce) hned.
               low: recording,
+              micMute,
               progress: options.onProgress ? (percent) => options.onProgress!(Math.min(99, Math.round(((done + (partSeconds * percent) / 100) / total) * 100))) : undefined,
             }
           );
@@ -1171,7 +1197,7 @@ export class CaptureManager {
     settings: Settings,
     timeoutMs: number,
     workDir: string,
-    run: { low?: boolean; progress?: (percent: number) => void } = {}
+    run: { low?: boolean; progress?: (percent: number) => void; micMute?: { from: number; to: number } | null } = {}
   ): Promise<{ videoSeconds: number; audioTracks: AudioTrackKind[] }> {
     const gens = new Set(video.map((s) => s.generation));
     // Zvuk hry jen když ho mají všechny generace (concat potřebuje ve všech souborech stejné stopy).
@@ -1200,6 +1226,7 @@ export class CaptureManager {
       container: (isH264 ? 'mp4' : 'webm') as 'mp4' | 'webm',
       output: file,
       durationSeconds: plan.videoSeconds,
+      micMute: run.micMute ?? null,
     };
     const ffOptions = { low: run.low, totalSeconds: plan.videoSeconds, progress: run.progress };
     try {

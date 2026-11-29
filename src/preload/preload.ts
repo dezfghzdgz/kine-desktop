@@ -84,6 +84,11 @@ const kine = {
   setThumbnailFrame: (id: string, atSeconds: number): Promise<Clip | null> => ipcRenderer.invoke('clips:thumbFrame', id, atSeconds),
   /** Ukázat soubor ze složky s klipy (třeba GIF) ve složce. */
   revealFile: (file: string): Promise<void> => ipcRenderer.invoke('clips:revealFile', file),
+  /** Export na sítě (YouTube / TikTok / Shorts / Reels) s vodoznakem a závěrečnou kartou - soubor do složky Export. */
+  exportSocial: (
+    id: string,
+    req: { target: 'youtube' | 'vertical'; crop?: 'left' | 'center' | 'right' | 'blur'; start?: number; end?: number; watermark?: { png: Uint8Array; corner?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' } | null; outro?: { png: Uint8Array } | null }
+  ): Promise<{ file: string; sizeBytes: number; seconds: number; width: number; height: number }> => ipcRenderer.invoke('clips:exportSocial', id, req),
   /** Tažení klipu z knihovny ven (do Discordu, prohlížeče, složky) - volá se z ondragstart, bez čekání. */
   dragClip: (id: string): void => ipcRenderer.send('clips:dragStart', id),
   onTrimProgress: (cb: (p: { id: string; percent: number }) => void) => on<{ id: string; percent: number }>('clips:trimProgress', cb),
@@ -210,6 +215,8 @@ const kineCapture = {
   event: (event: CaptureEvent) => ipcRenderer.send('capture:event', event),
   /** Snímek náhledu pro okno appky (malý JPEG). */
   previewFrame: (data: ArrayBuffer, info: PreviewFrameInfo) => ipcRenderer.send('capture:preview', data, info),
+  /** Hlasové povely: 100 ms mikrofonu (float32, 16 kHz) a čas prvního vzorku. */
+  voiceAudio: (data: ArrayBuffer, wall: number) => ipcRenderer.send('voice:audio', data, wall),
   sources: (): Promise<{ id: string; name: string; display_id: string; preferred?: boolean }[]> => ipcRenderer.invoke('capture:sources'),
   getSettings: (): Promise<Settings> => ipcRenderer.invoke('settings:get'),
   /** Zvuk hry přímo z Windows (pomocník, WASAPI loopback) - když ho Chromium otevřít nejde. */

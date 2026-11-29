@@ -1,7 +1,7 @@
 {
   "name": "kine-desktop",
   "productName": "Kine",
-  "version": "0.14.1",
+  "version": "0.15.0",
   "description": "Kine for PC - game clips with one key, Kine as a desktop app; uploads only after the game.",
   "author": "Kine",
   "license": "MIT",
@@ -18,7 +18,8 @@
   "dependencies": {
     "@supabase/supabase-js": "^2.45.4",
     "electron-updater": "^6.3.9",
-    "ffmpeg-static": "^5.2.0"
+    "ffmpeg-static": "^5.2.0",
+    "sherpa-onnx": "2.0.3"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

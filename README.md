@@ -494,12 +494,17 @@ src/main/        hlavní proces (Electron, Node)
   kineApi.ts     volání Kine (create-upload-url, confirm)
   settings.ts    nastavení (userData/settings.json), shared/settingsSchema.ts (test)
   toast.ts       okénko „Klip uložen“ v rohu
+  voice.ts       hlasové povely: proces s modelem, mikrofon ze snímací stránky, povely -> klip / nahrávka / scéna
+  voiceWorker.ts rozpoznávání povelů (utilityProcess, sherpa-onnx WebAssembly, model build/voice)
 src/renderer/    stránky oken: settings (postranní panel s kartou stavu, záložka Kine s lištou,
                  klipy s filtry / oblíbenými / výběrem a sestřihem, nastavení, průvodce),
                  player (přehrávač + úpravy klipu ve vrstvě: řez, 9:16, GIF, rychlost, text, momenty), review
-                 (okýnko po hře), toast, capture (skrytá snímací)
+                 (okýnko po hře), toast, capture (skrytá snímací), socialExport (export na sítě s vodoznakem
+                 a závěrečnou kartou), voiceTap + voiceWorklet (mikrofon 16 kHz pro hlasové povely)
 src/preload/     most window.kine / window.kineCapture
-src/shared/      typy, překlady (i18n/: en cs sk de pl es fr uk), názvy klipů, zkratky, plány, výkon (performance.ts)
+src/shared/      typy, překlady (i18n/: en cs sk de pl es fr uk), názvy klipů, zkratky, plány, výkon (performance.ts),
+                 voice.ts (povely, výslovnosti, ztlumení), social.ts (export na sítě: rozměry, vodoznak, popis)
+build/voice/     model hlasových povelů (sherpa-onnx kws zipformer zh-en 3M, Apache-2.0)
 ```
 
 ## Předplatné
@@ -880,6 +885,58 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   a jednou řadou tlačítek, přehrát / pozastavit, posun kliknutím, ztlumení),
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
+
+## Novinky 0.15.0
+
+- **Hlasové povely („Kine, clip that“)** - Záznam -> Hlas, výchozí vypnuto. Řekneš „Kine, clip
+  that“ a klip se uloží sám (jako zkratka). Další povely: „Kine, start / stop recording“
+  (nahrávání celého zápasu), „Kine, next scene“ a „Kine, be right back“ / „Kine, I'm back“
+  (ve vysílání). Na rozdíl od Medalu (rozpoznávání řeči z Windows, jen angličtina USA jako jazyk
+  systému) se rozpoznává **přímo v appce** a na jazyku Windows nezáleží:
+  - Model pro hledání klíčových slov (`build/voice`, sherpa-onnx zipformer zh-en 3M, ~5,4 MB,
+    Apache-2.0, fonémy ARPAbet) běží ve vlastním procesu (`utilityProcess`,
+    `src/main/voiceWorker.ts`, WebAssembly z npm `sherpa-onnx`), takže hlavní proces nic nezdrží
+    a pád rozpoznávání appku neshodí (3 pokusy za 10 min, pak stav „nefunguje“).
+  - Poslouchá **jen mikrofon hráče**: snímací stránka z jeho stopy dělá AudioWorkletem 16 kHz
+    po 100 ms (`src/renderer/voiceWorklet.ts`, `voiceTap.ts`, kontext bez výstupu) - zvuk hry a
+    kamarádi z Discordu se k rozpoznávání nedostanou. Ticho se modelu nedává (hlídání hlasitosti
+    s 0,4 s zpětně), takže když hráč mlčí, proces skoro nic nedělá; při řeči ~3 % jednoho jádra.
+  - Fráze jsou zapsané hláskami s víc výslovnostmi („Kine“ jako [kajn], [kyne] i [kíne], „that“
+    i s českým [det], navíc „klipni to“) - `src/shared/voice.ts`. Citlivost nízká / normální /
+    vysoká (`maxActivePaths` 8 / 16 / 24). Ověřeno na stovkách syntetických vět (různé hlasy,
+    šum): normální citlivost chytí ~85 % povelů a hovor bez „Kine“ nespustí.
+  - **Vyslovený povel se v klipu ztlumí** (výchozí zapnuto): model vrátí časy hlásek, z nich se
+    spočítá, kdy fráze zazněla (hodiny počítače), a při slepení klipu dostane mikrofon na tu
+    chvilku `volume` s náběhy 60 ms (`micMuteFilter` v `editPlan.clipMuxArgs`, `voiceMuteWindow`).
+    Hra a obraz zůstanou.
+  - Nic se nenahrává ani neposílá; zvuk žije jen v paměti po dobu rozpoznání. Poslouchá se jen,
+    když běží zásobník (jinak mikrofon není otevřený); proces s modelem se po konci snímání zavře.
+  - V nastavení stav (poslouchám / načítám / chybí mikrofon) a „Slyšel jsem „Kine, clip that“ -
+    hotovo“, takže jde hned vyzkoušet. Okénko u klipu má „· hlasem“.
+- **Export na sítě** (přehrávač -> Export): kopie klipu pro **Shorts · TikTok · Reels**
+  (1080×1920, rozmazané pozadí nebo výřez vlevo / uprostřed / vpravo) nebo **YouTube** (rozměr
+  klipu), do složky `Export` vedle klipů (do knihovny nepatří, jako GIF). V úpravách s vybraným
+  úsekem se exportuje jen ten.
+  - **Vodoznak Kine** v rohu (logo, „Kine“ a **@jméno tvůrce** - Medal má jen svoje logo), roh jde
+    vybrat; na výšku dál od okrajů, kde má TikTok popis a tlačítka. **Závěrečná karta** 2,5 s jako
+    u TikToku: poslední snímek se podrží, rozmaže a ztmaví a rozsvítí se logo se září v barvě Kine,
+    @jméno, „Klipnuto v Kine“ a playkine.com; zvuk klipu krátce dozní. Obojí jde vypnout.
+  - Vodoznak a kartu kreslí okno (písmo appky, barva hráče) a ffmpeg je jen položí do videa
+    (`editPlan.socialExportArgs`: `tpad` + `boxblur` + `drawbox` + `overlay` s `enable`, `fade`
+    karty, `afade` + `apad`), H.264 + AAC s faststart. Náhled v okně počítá polohu stejně jako
+    ffmpeg (`src/shared/social.ts`).
+  - Po exportu: Ukázat ve složce, Zkopírovat popis (název, „Klipnuto v Kine: <profil na Kine>“,
+    #kine #hra #gaming, na výšku #shorts) a tlačítka TikTok / YouTube Shorts / Instagram Reels
+    (YouTube): popis jde do schránky, soubor se ukáže ve složce a otevře se stránka nahrávání.
+    Přímé nahrání přes API YouTube / TikToku by chtělo jejich schválení appky - zatím takhle.
+  - Odkazy a adresa na kartě jsou vždy www.playkine.com (i když appka ještě běží na staré adrese
+    vercel.app - `publicSite`).
+- Testy: `tests/voice.test.mjs` (hlásky v modelu, časy fráze, ztlumení doopravdy ve ffmpeg,
+  **skutečné rozpoznávání** nahrávky `tests/fixtures/voice-commands.wav`: povely ano, hovor ne,
+  časy ±0,45 s), `tests/social.test.mjs` (rozměry, poloha vodoznaku okno = ffmpeg, popis,
+  export doopravdy: pixel vodoznaku, karta, délky). E2E: `KINE_TEST_VOICE=<wav>` (falešný
+  mikrofon Chromia přehrává povely -> model, klip uložený hlasem, úsek ke ztlumení) a
+  `KINE_TEST_SOCIAL=1` (přehrávač -> Export -> soubory na výšku i na šířku, snímky).
 
 ## Novinky 0.14.1
 

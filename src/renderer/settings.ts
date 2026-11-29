@@ -16,6 +16,8 @@ import { LIVE_BITRATES_KBPS, LIVE_QUALITIES, LIVE_THUMBNAIL_HEIGHT, LIVE_THUMBNA
 import { CAMERA_WIDTH_MAX, CAMERA_WIDTH_MIN, cameraRect, cameraWidthFraction } from '../shared/liveLayout';
 import { MAX_SCENES, findScene, mainSource, newSceneId, sameSource, sourceKey, type CaptureSourceRef, type LiveSceneDef, type LiveSceneKind } from '../shared/scenes';
 import { handlePreviewFrame, openSourcePicker, previewImage, syncPreviewWant } from './sourcePicker';
+import { VOICE_PHRASE_TEXT, type VoiceCommandId } from '../shared/voice';
+import { openSocialExport } from './socialExport';
 
 /**
  * Hlavní okno: v režimu "Kine + klipy" první záložka Kine - web Kine přes
@@ -2361,10 +2363,11 @@ function variantPanel() {
  *  - Appka (app): vzhled, obecné (jazyk, start s Windows, oznámení…), o appce.
  * Dřív byl vzhled a obecné mezi nastavením záznamu - nedávalo to smysl.
  */
-type SettingsSection = 'hotkeys' | 'quality' | 'audio' | 'camera' | 'performance' | 'storage';
+type SettingsSection = 'hotkeys' | 'voice' | 'quality' | 'audio' | 'camera' | 'performance' | 'storage';
 type AppSection = 'look' | 'general' | 'about';
 const SETTINGS_SECTIONS: { id: SettingsSection; icon: IconName; key: Key }[] = [
   { id: 'hotkeys', icon: 'keyboard', key: 'hotkeysTitle' },
+  { id: 'voice', icon: 'mic', key: 'voiceTab' },
   { id: 'quality', icon: 'quality', key: 'qualityTitle' },
   { id: 'audio', icon: 'volume', key: 'audioTitle' },
   { id: 'camera', icon: 'camera', key: 'clipCameraTitle' },
@@ -2500,6 +2503,9 @@ function renderSettings() {
     case 'hotkeys':
       body = [hotkeysPanel(win)];
       break;
+    case 'voice':
+      body = [voicePanel()];
+      break;
     case 'quality':
       // Co se nahrává (monitor / aplikace, živý náhled) hned nahoře - dřív to byl jen výběr monitoru dole.
       body = [recordSourcePanel(), qualityPanel()];
@@ -2578,6 +2584,86 @@ function hotkeysPanel(win: boolean) {
         help: t('clipSecondsHint') + ' ' + (clipsPlus() ? t('clipSecondsPlusHint', { max: limit }) : t('clipSecondsFreeHint', { max: limit })),
       }
     )
+  );
+}
+
+/** Co který hlasový povel udělá (texty v nastavení). */
+const VOICE_COMMAND_ROWS: { ids: VoiceCommandId[]; key: Key }[] = [
+  { ids: ['clip'], key: 'voiceDoClip' },
+  { ids: ['rec_start', 'rec_stop'], key: 'voiceDoRecord' },
+  { ids: ['scene'], key: 'voiceDoScene' },
+  { ids: ['brb', 'back'], key: 'voiceDoBrb' },
+];
+
+let voiceHeardTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Stav hlasových povelů jednou větou (poslouchá / načítá / bez mikrofonu…) + poslední slyšený povel. */
+function voiceStateLine(): HTMLElement | null {
+  const v = status.voice;
+  if (!v || v.state === 'off') return null;
+  const heard = v.heard && Date.now() - v.heard.at < 12_000 ? v.heard : null;
+  if (heard && !voiceHeardTimer) {
+    // "Slyšel jsem…" zmizí samo (bez dalšího stavu z hlavního procesu by viselo).
+    voiceHeardTimer = setTimeout(() => {
+      voiceHeardTimer = null;
+      if (tab === 'settings' && settingsSection === 'voice') render();
+    }, Math.max(500, 12_000 - (Date.now() - heard.at) + 100));
+  }
+  if (heard) {
+    const phrase = t('voiceQuote', { text: VOICE_PHRASE_TEXT[heard.id] });
+    return h('p', { class: `voice-state ${heard.done ? 'ok' : 'warn'}`, role: 'status' }, icon(heard.done ? 'check' : 'info', 15), ' ', t(heard.done ? 'voiceHeard' : 'voiceHeardNotNow', { phrase }));
+  }
+  if (v.state === 'listening') return h('p', { class: 'voice-state ok', role: 'status' }, h('span', { class: 'voice-dot' }), t('voiceListening', { phrase: t('voiceQuote', { text: VOICE_PHRASE_TEXT.clip }) }));
+  if (v.state === 'loading') return h('p', { class: 'voice-state', role: 'status' }, icon('refresh', 15), ' ', t('voiceLoading'));
+  if (v.state === 'idle') return h('p', { class: 'voice-state', role: 'status' }, icon('pause', 15), ' ', t('voiceIdle'));
+  if (v.state === 'no-mic')
+    return h(
+      'p',
+      { class: 'voice-state warn', role: 'status' },
+      icon('micOff', 15),
+      ' ',
+      t('voiceNoMic'),
+      ' ',
+      h('button', { class: 'small quiet', onclick: () => navigateTo('settings:audio') }, t('voiceNoMicFix'))
+    );
+  return h('p', { class: 'voice-state warn', role: 'status' }, icon('warning', 15), ' ', t('voiceError', { message: v.error ?? '?' }));
+}
+
+/**
+ * Hlasové povely ("Kine, clip that"): zapnutí, stav (poslouchá / slyšel jsem…),
+ * seznam povelů, citlivost a ztlumení povelu v klipu. Rozpoznává se v počítači.
+ */
+function voicePanel() {
+  const rows = VOICE_COMMAND_ROWS.map((row) =>
+    h(
+      'div',
+      { class: 'voice-command' },
+      h('div', { class: 'voice-phrases' }, ...row.ids.map((id) => h('code', {}, t('voiceQuote', { text: VOICE_PHRASE_TEXT[id] })))),
+      h('div', { class: 'faint' }, t(row.key, { hotkey: hotkeyLabel(settings.clipHotkey) }))
+    )
+  );
+  return h(
+    'div',
+    { class: 'panel stack voice-panel' },
+    ...panelTitle('mic', t('voiceTitle'), { help: t('voiceHelp') }),
+    h('p', { class: 'hint', style: 'margin-top:0' }, t('voiceIntro')),
+    checkbox('voiceCommands', t('voiceEnable'), { help: t('voiceEnableHint'), icon: 'mic' }),
+    voiceStateLine(),
+    h('div', { class: `voice-commands ${settings.voiceCommands ? '' : 'muted'}` }, ...rows),
+    h('p', { class: 'hint' }, icon('sparkle', 14), ' ', t('voiceTip')),
+    field(
+      t('voiceSensitivity'),
+      h(
+        'select',
+        { class: 'voice-sensitivity', disabled: !settings.voiceCommands, onchange: (e: Event) => update({ voiceSensitivity: (e.target as HTMLSelectElement).value as Settings['voiceSensitivity'] }) },
+        h('option', { value: 'low', selected: settings.voiceSensitivity === 'low' }, t('voiceSensLow')),
+        h('option', { value: 'normal', selected: settings.voiceSensitivity === 'normal' }, t('voiceSensNormal')),
+        h('option', { value: 'high', selected: settings.voiceSensitivity === 'high' }, t('voiceSensHigh'))
+      ),
+      { id: 'voiceSensitivity', icon: 'gauge', help: t('voiceSensitivityHint'), style: 'max-width:420px' }
+    ),
+    checkbox('voiceMuteCommand', t('voiceMuteCommand'), { help: t('voiceMuteCommandHint'), icon: 'volumeOff' }),
+    h('p', { class: 'hint' }, icon('lock', 14), ' ', t('voicePrivacy'))
   );
 }
 
@@ -4017,6 +4103,20 @@ function showClip(clip: Clip, edit = false) {
     onFavorite: (c, favorite) => void kine.setFavorite(c.id, favorite),
     onUpload: (c) => startUpload([clips.find((x) => x.id === c.id) ?? c]),
     onCancelUpload: (c) => void kine.cancelUpload(c.id),
+    // Export na sítě s vodoznakem Kine a závěrečnou kartou (socialExport.ts).
+    onSocialExport: (c, range) =>
+      openSocialExport({
+        clip: clips.find((x) => x.id === c.id) ?? c,
+        t,
+        range,
+        username: status.account?.username ?? null,
+        siteUrl: settings.siteUrl,
+        run: (cl, request) => kine.exportSocial(cl.id, request),
+        onProgress: (cb) => kine.onTrimProgress(cb),
+        reveal: (file) => void kine.revealFile(file),
+        copy: (text) => kine.copyText(text),
+        openUrl: (url) => void kine.openExternal(url),
+      }),
     // Kamera zvlášť přetažená v obraze - poloha se uloží ke klipu (i mimo úpravy).
     onCameraLayout: (c, layout) => kine.setClipCamera(c.id, layout),
     edit: {

@@ -21,10 +21,15 @@ files:
   - build/icon.png
   - build/icon-clipper.png
   - build/tray.png
+  # Model pro hlasové povely ("Kine, clip that") - rozpoznává se v počítači, nic se neposílá ven.
+  - build/voice/**
   - package.json
   - "!**/*.map"
 asarUnpack:
   - node_modules/ffmpeg-static/**
+  # Hlasové povely: WebAssembly a model čte proces rozpoznávání přímo z disku (mimo archiv asar).
+  - node_modules/sherpa-onnx/**
+  - build/voice/**
 # Pojistky Electronu (fuses) - běžné zabezpečení zabalené appky: nejde ji spustit jako holý
 # Node (ELECTRON_RUN_AS_NODE), nejde do ní připojit ladicí program (--inspect), nečte
 # NODE_OPTIONS, kód se bere jen z app.asar a jeho neporušenost se při startu kontroluje

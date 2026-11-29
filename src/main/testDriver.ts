@@ -61,9 +61,21 @@ export async function runTestDriver(kine: {
     // KINE_TEST_FAKE_AUDIO=mix: hlasitost mikrofonu 50 % -> při uložení klipu jde mikrofon přes filtr hlasitosti v ffmpeg.
     if (process.env.KINE_TEST_FAKE_AUDIO === 'mix') kine.settings.update({ micGain: 0.5 });
 
+    // KINE_TEST_VOICE=<wav>: hlasové povely doopravdy - falešný mikrofon Chromia přehrává nahrávku
+    // s "Kine, clip that" (a dalšími větami), appka ji musí poznat a klip uložit sama.
+    if (process.env.KINE_TEST_VOICE) kine.settings.update({ voiceCommands: true, microphone: true, voiceSensitivity: 'normal', voiceMuteCommand: true });
+
     await sleep(500);
     await kine.capture.start();
     result.captureState = kine.capture.state;
+    if (process.env.KINE_TEST_VOICE || process.env.KINE_TEST_SOCIAL) {
+      if (process.env.KINE_TEST_VOICE) await runVoiceTest(kine, result, sleep, shot);
+      if (process.env.KINE_TEST_SOCIAL) await runSocialTest(kine, result, sleep, shot, outDir);
+      result.ok = (!process.env.KINE_TEST_VOICE || result.voiceOk === true) && (!process.env.KINE_TEST_SOCIAL || result.socialOk === true);
+      process.stdout.write(`KINE_TEST_RESULT ${JSON.stringify(result)}\n`);
+      setTimeout(() => app.exit(0), 500);
+      return;
+    }
     log(`[test] zásobník běží, čekám ${waitMs} ms`);
     await sleep(waitMs);
     result.bufferedSeconds = kine.capture.bufferedSeconds();
@@ -302,7 +314,7 @@ export async function runTestDriver(kine: {
       const legacy = oldLook.tab === 'app' && oldLook.section === 'look' && oldLook.look && oldAbout.tab === 'app' && oldAbout.section === 'about' && oldAbout.about;
       result.settingsSections = { nav, captureChips, general, helpOpen, emoji, oldLook, oldAbout };
       result.settingsSectionsOk =
-        nav.count === 6 && captureChips === 'hotkeys,quality,audio,camera,performance,storage' && nav.icons && nav.active === 'hotkeys' && nav.panels === 1 && nav.hints === 0 && nav.helpBtns >= 3 &&
+        nav.count === 7 && captureChips === 'hotkeys,voice,quality,audio,camera,performance,storage' && nav.icons && nav.active === 'hotkeys' && nav.panels === 1 && nav.hints === 0 && nav.helpBtns >= 3 &&
         general.active === 'general' && general.appTab && general.chips === 'look,general,about' && general.lang && general.hotkeys === 0 && helpOpen && emoji === '' && legacy;
     }
 
@@ -2694,4 +2706,131 @@ async function rawFrames(file: string, width: number, height: number, fps: numbe
     });
     child.on('error', () => resolve([]));
   });
+}
+
+
+/**
+ * Hlasové povely v celé appce: snímání běží, falešný mikrofon hraje nahrávku s povely
+ * (tests/fixtures/voice-commands.wav, dokola). Musí naběhnout model, appka musí uslyšet
+ * "Kine, clip that", uložit klip a říct snímání, kde v něm ztlumit mikrofon.
+ */
+async function runVoiceTest(kine: any, result: Record<string, unknown>, sleep: (ms: number) => Promise<unknown>, shot: (win: BrowserWindow | null, name: string) => Promise<void>): Promise<void> {
+  const cap = kine.capture;
+  const calls: { at: number; micMute: { startWall: number; endWall: number } | null }[] = [];
+  const origMakeClip = cap.makeClip.bind(cap);
+  cap.makeClip = (...args: any[]) => {
+    calls.push({ at: Date.now(), micMute: args[4]?.micMute ?? null });
+    return origMakeClip(...args);
+  };
+  const before = kine.library.list().length;
+  const states: string[] = [];
+  const started = Date.now();
+  let listeningAt: number | null = null;
+  let heard: any = null;
+  for (let i = 0; i < 160 && !heard; i++) {
+    await sleep(250);
+    const st = kine.voice.status();
+    if (!states.includes(st.state)) states.push(st.state);
+    if (st.state === 'listening' && listeningAt === null) listeningAt = Date.now() - started;
+    if (st.heard && st.heard.id === 'clip') heard = { ...st.heard, afterMs: st.heard.at - started };
+  }
+  // Klip se ukládá chvilku po povelu.
+  for (let i = 0; i < 60 && kine.library.list().length === before; i++) await sleep(250);
+  const clips = kine.library.list();
+  const clip = clips.length > before ? clips.reduce((a: any, b: any) => (a.createdAt > b.createdAt ? a : b)) : null;
+  const call = calls[0] ?? null;
+  const phraseMs = call?.micMute ? call.micMute.endWall - call.micMute.startWall : null;
+  const agoMs = call?.micMute ? call.at - call.micMute.endWall : null;
+  result.voice = { states, listeningAt, heard, calls: calls.length, phraseMs, agoMs, clip: clip ? { file: clip.file, seconds: clip.durationSeconds, tracks: clip.audioTracks } : null };
+  // Okno: Záznam -> Hlasové povely (stav "Slyšel jsem…").
+  kine.openSettings('settings:voice');
+  await sleep(1500);
+  await shot(kine.settingsWindow, 'voice-settings');
+  result.voiceOk =
+    states.includes('listening') &&
+    !!heard &&
+    heard.done === true &&
+    !!clip &&
+    existsSync(clip.file) &&
+    phraseMs !== null &&
+    phraseMs > 300 &&
+    phraseMs < 4000 &&
+    agoMs !== null &&
+    agoMs >= 0 &&
+    agoMs < 3000;
+}
+
+
+/**
+ * Export na sítě v celé appce: klip -> přehrávač -> Export -> na výšku s vodoznakem
+ * a závěrečnou kartou (kreslí okno, skládá ffmpeg) -> soubor 1080×1920 o 2,5 s delší
+ * než klip; pak YouTube (rozměr klipu). Fotky dialogu a snímků z výsledku do KINE_TEST_OUT.
+ */
+async function runSocialTest(kine: any, result: Record<string, unknown>, sleep: (ms: number) => Promise<unknown>, shot: (win: BrowserWindow | null, name: string) => Promise<void>, outDir: string): Promise<void> {
+  await sleep(Number(process.env.KINE_TEST_WAIT_MS ?? 7000));
+  const clip = await kine.onClipHotkey();
+  const out: Record<string, unknown> = { clip: clip ? { seconds: clip.durationSeconds, w: clip.width, h: clip.height } : null };
+  result.social = out;
+  if (!clip) return;
+  kine.openSettings('clips');
+  await sleep(1200);
+  const win: BrowserWindow | null = kine.settingsWindow;
+  if (!win || win.isDestroyed()) return;
+  const js = (code: string) => win.webContents.executeJavaScript(code);
+  await js(`(() => { const t = document.querySelector('.clip .thumb'); if (t) t.click(); return !!t; })()`);
+  await sleep(1500);
+  out.shareButton = await js(`(() => { const b = document.querySelector('.overlay .player-head .player-share'); if (b) b.click(); return !!b; })()`);
+  await sleep(1200);
+  out.dialog = await js(`!!document.querySelector('.social-dialog')`);
+  // Na výšku (výchozí), rozmazané pozadí, vodoznak i karta zapnuté.
+  await js(`(() => { const b = [...document.querySelectorAll('.social-tile')][0]; if (b) b.click(); return !!b; })()`);
+  await sleep(600);
+  await shot(win, 'social-dialog');
+  const exportDir = join(kine.settings.clipsDir(), 'Export');
+  const list = () => (existsSync(exportDir) ? readdirSync(exportDir).filter((f) => f.endsWith('.mp4')) : []);
+  const before = new Set(list());
+  const runOnce = async (label: string) => {
+    await js(`(() => { const b = document.querySelector('.social-run'); if (b) b.click(); return !!b; })()`);
+    let done = false;
+    for (let i = 0; i < 240 && !done; i++) {
+      await sleep(250);
+      done = await js(`!!document.querySelector('.social-done') || !!document.querySelector('.social-dialog .hint.warn[role="alert"]')`);
+    }
+    const error = await js(`(() => { const e = document.querySelector('.social-dialog .hint.warn[role="alert"]'); return e ? e.textContent : null; })()`);
+    const file = list().find((f) => !before.has(f)) ?? null;
+    if (file) before.add(file);
+    const info = file ? await probe(join(exportDir, file)) : null;
+    return { label, error, file, info };
+  };
+  const vertical = await runOnce('vertical');
+  await shot(win, 'social-done');
+  out.vertical = vertical;
+  // Snímek z klipu (vodoznak) a ze závěrečné karty - na kontrolu očima.
+  if (vertical.file) {
+    const file = join(exportDir, vertical.file);
+    await runFfmpeg(['-loglevel', 'error', '-ss', '1', '-i', file, '-frames:v', '1', '-vf', 'scale=540:-2', join(outDir, 'social-vertical-clip.png')]).catch(() => undefined);
+    await runFfmpeg(['-loglevel', 'error', '-ss', String(Math.max(0, (vertical.info?.durationSeconds ?? 3) - 0.8)), '-i', file, '-frames:v', '1', '-vf', 'scale=540:-2', join(outDir, 'social-vertical-outro.png')]).catch(() => undefined);
+  }
+  // YouTube: rozměr klipu, vodoznak vpravo dole.
+  await js(`(() => { const b = [...document.querySelectorAll('.social-tile')][1]; if (b) b.click(); return !!b; })()`);
+  await sleep(500);
+  const youtube = await runOnce('youtube');
+  out.youtube = youtube;
+  if (youtube.file) await runFfmpeg(['-loglevel', 'error', '-ss', '1', '-i', join(exportDir, youtube.file), '-frames:v', '1', '-vf', 'scale=960:-2', join(outDir, 'social-youtube-clip.png')]).catch(() => undefined);
+  const expectLen = (clip.durationSeconds ?? 0) + 2.5;
+  const lenOk = (info: any) => !!info && Math.abs((info.durationSeconds ?? 0) - expectLen) < 0.35;
+  result.socialOk =
+    out.shareButton === true &&
+    out.dialog === true &&
+    !vertical.error &&
+    !!vertical.info &&
+    // Na výšku 1080×1920 z 1080p a víc, z menšího 720×1280 (Xvfb má 1280×800).
+    vertical.info.width === ((clip.height ?? 1080) >= 900 ? 1080 : 720) &&
+    vertical.info.height === ((clip.height ?? 1080) >= 900 ? 1920 : 1280) &&
+    lenOk(vertical.info) &&
+    !youtube.error &&
+    !!youtube.info &&
+    youtube.info.width === clip.width &&
+    youtube.info.height === clip.height &&
+    lenOk(youtube.info);
 }

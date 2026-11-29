@@ -32,6 +32,16 @@ await build({
   loader,
 });
 
+// Hlasové povely: rozpoznávání ve vlastním procesu (utilityProcess) - sherpa-onnx zůstává v node_modules.
+await build({
+  ...common,
+  entryPoints: ['src/main/voiceWorker.ts'],
+  outfile: 'dist/main/voiceWorker.js',
+  platform: 'node',
+  format: 'cjs',
+  packages: 'external',
+});
+
 await build({
   ...common,
   entryPoints: ['src/preload/preload.ts'],
@@ -48,6 +58,8 @@ await build({
     review: 'src/renderer/review.ts',
     toast: 'src/renderer/toast.ts',
     capture: 'src/renderer/capture.ts',
+    // AudioWorklet snímací stránky: mikrofon na 16 kHz pro hlasové povely (načítá se jako samostatný soubor).
+    voiceWorklet: 'src/renderer/voiceWorklet.ts',
   },
   outdir: 'dist/renderer',
   platform: 'browser',
@@ -98,6 +110,8 @@ await build({
     redact: 'src/shared/redact.ts',
     webGuard: 'src/shared/webGuard.ts',
     safePath: 'src/main/safePath.ts',
+    voice: 'src/shared/voice.ts',
+    social: 'src/shared/social.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

@@ -75,6 +75,8 @@ import { initLog, log, logDir, tailLog } from './log';
 import { SettingsStore } from './settings';
 import { ClipLibrary } from './clips';
 import { CaptureManager } from './capture';
+import { VoiceCommands, type VoicePhrase } from './voice';
+import type { VoiceCommandId } from '../shared/voice';
 import { GameWatcher, type DetectedGame } from './games';
 import { GameEvents } from './gameEvents';
 import { KNOWN_GAMES } from './gamesParse';
@@ -100,11 +102,11 @@ import { WinHelper } from './winHelper';
 import { NativeLoopback } from './audioLoopback';
 import { ClipCompressor } from './compress';
 import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/compress';
-import { makeGif, makeThumbnail, mergeClips, trimClip } from './edit';
+import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './edit';
 import { probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { LiveController } from './live';
 import { LIVE_QUALITIES, cleanLiveError, liveElapsed, liveErrorTextKey, looksLikeLiveThumbnail } from '../shared/live';
-import { GIF_MAX_SECONDS, OVERLAY_MAX, normalizeOverlays, normalizeSpeed, shiftMarkers, type CameraBake, type OverlayItem, type TextPosition } from './editPlan';
+import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type CameraBake, type OverlayItem, type SocialCorner, type SocialTarget, type TextPosition } from './editPlan';
 import { APP_USER_MODEL_IDS, PRODUCT_NAMES, detectVariant, modeForVariant, siblingExe } from './variant';
 import { brandIcon, trayIcon } from './icon';
 import { HotkeyManager, type HotkeyId, type HotkeyReason } from './hotkeys';
@@ -126,6 +128,25 @@ import { HotkeyManager, type HotkeyId, type HotkeyReason } from './hotkeys';
 
 const PRELOAD = join(__dirname, '..', 'preload', 'preload.js');
 const RENDERER_DIR = join(__dirname, '..', 'renderer');
+
+/** Mimo archiv asar (asarUnpack): soubory, které čte proces hlasových povelů přímo z disku. */
+function unpacked(path: string): string {
+  return path.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
+}
+
+/** Model hlasových povelů (build/voice). */
+function voiceModelDir(): string {
+  return unpacked(join(app.getAppPath(), 'build', 'voice'));
+}
+
+/** Balíček sherpa-onnx (WebAssembly) pro hlasové povely. */
+function voiceWasmDir(): string {
+  try {
+    return unpacked(dirname(require.resolve('sherpa-onnx/package.json')));
+  } catch {
+    return unpacked(join(app.getAppPath(), 'node_modules', 'sherpa-onnx'));
+  }
+}
 /** Která ze dvou appek běží (Kine do PC / Kine Clipper) - viz variant.ts. */
 const VARIANT = detectVariant();
 const PRODUCT = PRODUCT_NAMES[VARIANT];
@@ -166,6 +187,15 @@ type TrimIpcRequest = {
    * zlomky výsledného obrazu, časy v sekundách výsledku (editPlan.OverlayItem).
    */
   overlays?: { kind: 'text' | 'image' | 'gif'; png?: Uint8Array | ArrayBuffer; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null }[] | null;
+};
+/** Export na sítě z okna (přehrávač): kam, výřez, úsek, vodoznak a závěrečná karta jako PNG (nakreslí okno). */
+type SocialExportIpcRequest = {
+  target: SocialTarget;
+  crop?: 'left' | 'center' | 'right' | 'blur';
+  start?: number;
+  end?: number;
+  watermark?: { png: Uint8Array | ArrayBuffer; corner?: SocialCorner } | null;
+  outro?: { png: Uint8Array | ArrayBuffer } | null;
 };
 const ICON_PNG = join(app.getAppPath(), 'build', VARIANT === 'clipper' ? 'icon-clipper.png' : 'icon.png');
 /** Volné místo na disku, kde leží složka; když to nejde zjistit, -1. */
@@ -234,6 +264,8 @@ class KineApp {
   /** Klip otevřený v přehrávači (okno drží soubor) - zmenšování ho přeskočí. */
   private playerClipId: string | null = null;
   capture!: CaptureManager;
+  /** Hlasové povely ("Kine, clip that") - rozpoznávání v počítači z mikrofonu hráče. */
+  voice!: VoiceCommands;
   /** Živé vysílání z appky na Kine (tlačítko Vysílat). */
   live!: LiveController;
   private kineApi!: KineApi;
@@ -418,9 +450,12 @@ class KineApp {
         // Okénko "Klip uložen" připravené dopředu, dokud se snímá; potom zase pryč (paměť).
         if (state === 'on') this.toast.warm();
         else if (state === 'off') this.toast.releaseSoon();
+        // Hlasové povely poslouchají jen za běhu snímání (mikrofon je otevřený jen tehdy).
+        if (state === 'on' || state === 'off' || state === 'error') this.voice?.sync();
         this.pushStatus();
       },
       onSavingProgress: () => this.pushStatusSoon(),
+      onVoiceTap: (state, message) => this.voice?.onTap(state, message),
       // Nahrávka zápasu přerušená pádem (snímání, appka, Windows) je odložená - slepit ji hned.
       onRecoverable: () => {
         this.pushStatus();
@@ -525,6 +560,17 @@ class KineApp {
         this.syncHotkeyNotices();
         this.pushStatus();
       },
+    });
+
+    this.voice = new VoiceCommands({
+      settings: () => this.settings.get(),
+      captureOn: () => this.capture.state === 'on',
+      setCaptureVoice: (on) => this.capture.setVoice(on),
+      onCommand: (id, phrase) => this.onVoiceCommand(id, phrase),
+      onChange: () => this.pushStatusSoon(),
+      workerPath: join(__dirname, 'voiceWorker.js'),
+      modelDir: voiceModelDir(),
+      wasmDir: voiceWasmDir(),
     });
 
     this.live = new LiveController({
@@ -909,6 +955,40 @@ class KineApp {
     else if (id === 'brb') this.toggleLiveBrb();
     else if (id === 'scene') this.nextLiveScene();
     else void this.onToggleHotkey();
+  }
+
+  /**
+   * Hlasový povel (src/main/voice.ts). Vrací, jestli se něco stalo - povel,
+   * který teď nedává smysl (scéna bez vysílání), jen řekne proč v okénku.
+   */
+  private onVoiceCommand(id: VoiceCommandId, phrase: VoicePhrase): boolean {
+    log(`hlasový povel: ${id}`);
+    if (id === 'clip') {
+      if (this.capture.state !== 'on') return false;
+      void this.onClipHotkey({ voice: phrase });
+      return true;
+    }
+    if (id === 'rec_start' || id === 'rec_stop') {
+      const recording = !!this.capture.recordingInfo();
+      if ((id === 'rec_start') === recording) {
+        void this.toast.show(this.t(recording ? 'toastVoiceAlreadyRecording' : 'toastVoiceNotRecording'), 'warn');
+        return false;
+      }
+      void this.toggleRecording();
+      return true;
+    }
+    if (id === 'scene') {
+      if (!this.live.active()) {
+        void this.toast.show(this.t('toastSceneNotLive'), 'warn');
+        return false;
+      }
+      this.nextLiveScene();
+      return true;
+    }
+    // "Hned jsem zpět" / "Jsem zpět" - jen během vysílání, a jen když to něco změní.
+    const want = id === 'brb';
+    if (this.liveBrb === want && this.live.active()) return false;
+    return this.toggleLiveBrb(want) === want && this.live.active();
   }
 
   /** Značky do rozjeté nahrávky zápasu (klip, zabití) - čas podle hodin, na sekundy se přepočítá při uložení. */
@@ -1827,7 +1907,7 @@ class KineApp {
    * série, třeba "Triple kill"). Klipy se řadí za sebe - dva rychlé stisky
    * = dva klipy. Automatický klip bez běžícího zásobníku se tiše vynechá.
    */
-  onClipHotkey(opts: { auto?: boolean; label?: string } = {}): Promise<Clip | null> {
+  onClipHotkey(opts: { auto?: boolean; label?: string; voice?: VoicePhrase } = {}): Promise<Clip | null> {
     // Čas stisku (klipy se řadí za sebe - značka v nahrávce patří ke stisku, ne k chvíli, kdy na klip přijde řada).
     const pressedAt = Date.now();
     // Okénko a zvuk HNED při stisku ("Ukládám klip…") - dřív přišly až s hotovým souborem, i za 10 s.
@@ -1835,7 +1915,8 @@ class KineApp {
     let pending: ToastHandle | null = null;
     if (this.capture.state === 'on') {
       const saving = this.t('toastClipSaving', { seconds: this.effectiveClipSeconds() });
-      pending = this.toast.pending(opts.label ? `${saving} · ${opts.label}` : saving);
+      const suffix = opts.label ?? (opts.voice ? this.t('toastVoiceSuffix') : null);
+      pending = this.toast.pending(suffix ? `${saving} · ${suffix}` : saving);
       this.clipsSaving += 1;
       this.pushStatusSoon();
     }
@@ -1855,7 +1936,7 @@ class KineApp {
   }
 
   /** Jeden klip ze zásobníku (fronta klipů - viz onClipHotkey). `pending` = okénko, které už visí od stisku. */
-  private async saveClip(opts: { auto?: boolean; label?: string }, pressedAt: number, pending: ToastHandle | null): Promise<Clip | null> {
+  private async saveClip(opts: { auto?: boolean; label?: string; voice?: VoicePhrase }, pressedAt: number, pending: ToastHandle | null): Promise<Clip | null> {
     {
       const s = this.settings.get();
       const toggleLabel = hotkeyLabel(s.toggleHotkey);
@@ -1876,7 +1957,9 @@ class KineApp {
         this.recordingMarkers.push({ at: pressedAt, label: opts.label ?? this.t('markerClip', { n: this.recordingMarkers.length + 1 }) });
       }
       try {
-        const result = await this.capture.makeClip(this.effectiveClipSeconds(), this.settings.clipsDir(), game?.name ?? null, join(app.getPath('userData'), 'thumbs'));
+        // Hlasem: vyslovený povel v klipu ztlumit (mikrofon na tu chvilku), když to hráč nevypnul.
+        const micMute = opts.voice && s.voiceMuteCommand ? opts.voice : undefined;
+        const result = await this.capture.makeClip(this.effectiveClipSeconds(), this.settings.clipsDir(), game?.name ?? null, join(app.getPath('userData'), 'thumbs'), { micMute });
         const baseTitle = defaultClipTitle(result.createdAt, game?.name ?? null, this.t('clipWord'));
         const clip: Clip = {
           id: randomUUID(),
@@ -1967,6 +2050,7 @@ class KineApp {
     // Jiný monitor / aplikace (Záznam) nebo scéna s jiným zdrojem: snímání se přepne bez nového startu (zásobník zůstává).
     const sourceKeys: (keyof Settings)[] = ['displayId', 'captureWindow', 'liveScenes', 'liveSceneId'];
     if (sourceKeys.some((k) => s[k] !== prev[k])) void this.applyCaptureSource();
+    if (s.voiceCommands !== prev.voiceCommands || s.voiceSensitivity !== prev.voiceSensitivity) this.voice.sync();
     if (s.startWithSystem !== prev.startWithSystem) this.applyLoginItem();
     if (s.desktopShortcut !== prev.desktopShortcut) this.ensureShortcuts(true);
     if (s.clipsDir !== prev.clipsDir) {
@@ -2928,6 +3012,7 @@ class KineApp {
       compress: this.compressor.current(),
       windowGlass: this.windowGlassOn(),
       windowGlassSupported: this.windowGlassSupported(),
+      voice: this.voice?.status() ?? { state: 'off', heard: null, error: null },
     };
   }
 
@@ -3447,6 +3532,62 @@ class KineApp {
   }
 
   /**
+   * Export na sítě (YouTube, TikTok, Shorts, Reels): nové video do složky
+   * Export vedle klipů (do knihovny nepatří - jako GIF), s vodoznakem Kine
+   * a závěrečnou kartou, když je hráč nevypne. Obrázky vodoznaku a karty
+   * kreslí okno (písmo appky, @jméno, barva) - sem chodí jako PNG.
+   * Průběh chodí oknům jako "clips:trimProgress" s id "social:<klip>".
+   */
+  async exportSocialClip(id: string, req: SocialExportIpcRequest): Promise<{ file: string; sizeBytes: number; seconds: number; width: number; height: number }> {
+    const clip = this.library.get(id);
+    if (!clip) throw new Error('clip not found');
+    if (!req || typeof req !== 'object') throw new Error('bad request');
+    const target: SocialTarget = req.target === 'vertical' ? 'vertical' : 'youtube';
+    const crop = req.crop === 'left' || req.crop === 'center' || req.crop === 'right' ? req.crop : 'blur';
+    const total = clip.durationSeconds > 0 ? clip.durationSeconds : Infinity;
+    const start = Math.max(0, Number(req.start) || 0);
+    const end = Math.min(total, Number(req.end) || total);
+    if (!Number.isFinite(end)) throw new Error('unknown length');
+    if (end - start < 0.5) throw new Error('too-short');
+    const temp: string[] = [];
+    const pngFile = (data: Uint8Array | ArrayBuffer | undefined): string | null => {
+      if (!data) return null;
+      const png = data instanceof Uint8Array ? data : new Uint8Array(data);
+      const isPng = png.length > 8 && png[0] === 0x89 && png[1] === 0x50 && png[2] === 0x4e && png[3] === 0x47;
+      if (!isPng || png.length > 20 * 1024 * 1024) throw new Error('bad image');
+      const file = join(app.getPath('temp'), `kine-social-${randomUUID()}.png`);
+      writeFileSync(file, png);
+      temp.push(file);
+      return file;
+    };
+    try {
+      const wmFile = req.watermark ? pngFile(req.watermark.png) : null;
+      const corner: SocialCorner = req.watermark && SOCIAL_CORNERS.includes(req.watermark.corner as SocialCorner) ? (req.watermark.corner as SocialCorner) : defaultSocialCorner(target);
+      const outroFile = req.outro ? pngFile(req.outro.png) : null;
+      const dir = join(this.settings.clipsDir(), 'Export');
+      mkdirSync(dir, { recursive: true });
+      const stem = basename(clip.file, extname(clip.file));
+      const label = target === 'vertical' ? 'TikTok' : 'YouTube';
+      let out = join(dir, `${stem} (${label}).mp4`);
+      for (let n = 2; existsSync(out); n++) out = join(dir, `${stem} (${label} ${n}).mp4`);
+      const progress = (percent: number) => this.broadcast('clips:trimProgress', { id: `social:${id}`, percent });
+      // Kamera nahraná zvlášť se zapeče (jako u GIFu a nahrání na Kine).
+      const source = clip.camera ? (await this.bakedFileFor(clip).catch(() => ({ file: clip.file }))).file : clip.file;
+      const result = await exportSocial(source, out, { start, end, target, crop, watermark: wmFile ? { file: wmFile, corner } : null, outro: outroFile ? { file: outroFile } : null }, progress);
+      log(`export na sítě (${label}${wmFile ? ', vodoznak' : ''}${outroFile ? ', závěrečná karta' : ''}): ${out} (${result.seconds.toFixed(1)} s, ${result.width}x${result.height}, ${Math.round(result.sizeBytes / 1024 / 1024)} MB)`);
+      return result;
+    } finally {
+      for (const f of temp) {
+        try {
+          unlinkSync(f);
+        } catch {
+          // dočasný soubor už není
+        }
+      }
+    }
+  }
+
+  /**
    * Náhled klipu ze snímku v čase `atSeconds` (tlačítko v přehrávači). Nový
    * soubor s jiným názvem, ať okno neukazuje starý z mezipaměti; starý se smaže.
    */
@@ -3510,6 +3651,10 @@ class KineApp {
     ipcMain.handle('notice:dismiss', (_e, id: unknown) => this.dismissNotice(String(id ?? '')));
     ipcMain.on('capture:event', (e, event: CaptureEvent) => {
       if (isCaptureSender(e)) this.capture.handleEvent(event);
+    });
+    // Hlasové povely: mikrofon (16 kHz) ze snímací stránky do procesu s modelem.
+    ipcMain.on('voice:audio', (e, data: ArrayBuffer | Uint8Array, wall: number) => {
+      if (isCaptureSender(e)) this.voice.feed(data, wall);
     });
     // Zvuk hry přímo z Windows (pomocník s WASAPI loopbackem, jako OBS) - jen pro snímací stránku.
     const fromCapture = (sender: Electron.WebContents) => {
@@ -3629,6 +3774,7 @@ class KineApp {
     ipcMain.handle('clips:merge', (_e, ids: string[]) => this.mergeSelected(Array.isArray(ids) ? ids.map(String) : []));
     ipcMain.handle('clips:gif', (_e, id: string, range: { start: number; end: number }) => this.gifFromClip(id, range ?? { start: 0, end: 0 }));
     ipcMain.handle('clips:revealFile', (_e, file: string) => this.revealFile(file));
+    ipcMain.handle('clips:exportSocial', (_e, id: string, req: SocialExportIpcRequest) => this.exportSocialClip(String(id), req));
     // Zmenšování klipů (Klipy -> úložiště): odhad, spuštění, zrušení, zavření hlášení.
     const level = (value: unknown): CompressLevel => (COMPRESS_LEVELS.includes(value as CompressLevel) ? (value as CompressLevel) : 'medium');
     ipcMain.handle('clips:compressSummary', (_e, value: unknown) => {
@@ -3913,6 +4059,7 @@ app.on('window-all-closed', () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  kine.voice?.stop();
   kine.helper?.stop();
   kine.loopback?.stop();
 });
@@ -3920,6 +4067,11 @@ app.on('will-quit', () => {
 // Zkouška bez zvukové karty (Xvfb): Chromium podstrčí falešný mikrofon s tónem,
 // ať se dá ověřit míchání zvuku, měřáky a že klip zvuk opravdu má.
 if (!app.isPackaged && process.env.KINE_TEST_FAKE_AUDIO) app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+// Zkouška hlasových povelů: falešný mikrofon přehrává nahrávku s povely (dokola).
+if (!app.isPackaged && process.env.KINE_TEST_VOICE) {
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+  app.commandLine.appendSwitch('use-file-for-fake-audio-capture', process.env.KINE_TEST_VOICE);
+}
 // Linux s Waylandem: snímání obrazovky jde přes PipeWire (portál) - bez téhle volby by Chromium nenašlo žádnou obrazovku.
 if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 

@@ -1,6 +1,7 @@
 import type { KineCaptureBridge } from '../preload/preload';
 import type { CaptureCommand, LiveAudio, LivePreset, LiveScene, PreviewKind, SceneCamera, Settings } from '../shared/types';
 import { LiveCompositor } from './liveCompositor';
+import { VoiceTap } from './voiceTap';
 
 /**
  * Skrytá snímací stránka.
@@ -54,6 +55,10 @@ let clipCompositor: LiveCompositor | null = null;
 let clipCameraReported = '';
 /** Proud jen s mikrofonem pro druhý recorder (null = mikrofon není). */
 let micStream: MediaStream | null = null;
+/** Hlasové povely: hlavní proces chce mikrofon k rozpoznávání (povel "voice"). */
+let voiceWanted = false;
+const voiceTap = new VoiceTap((samples, wall) => bridge.voiceAudio(samples, wall));
+let voiceTapState = '';
 let recorder: MediaRecorder | null = null;
 let micRecorder: MediaRecorder | null = null;
 /** Kamera zvlášť (clipCameraSeparate): vlastní proud kamery a třetí recorder (jen obraz). */
@@ -1128,6 +1133,8 @@ function stopLive() {
 function stopAll() {
   stopLive();
   stopPreviewTap();
+  // Odbočka pro hlasové povely visí na mikrofonu, který se teď zavře (po startu se napojí na nový).
+  voiceTap.stop();
   stopRecorders();
   stopMeters();
   stopNativeLoopback();
@@ -1375,6 +1382,39 @@ async function previewTick(): Promise<void> {
   }
 }
 
+/**
+ * Hlasové povely: odbočka z mikrofonu běží, když ji hlavní proces chce a
+ * mikrofon je (po startu snímání, po povelu "voice"). Restart zásobníku
+ * (klip, nová generace) mikrofon nemění - odbočka jede dál.
+ */
+async function syncVoiceTap(): Promise<void> {
+  const track = micStream?.getAudioTracks()[0] ?? null;
+  const tell = (state: 'on' | 'off' | 'no-mic' | 'error', message?: string) => {
+    const key = `${state}:${message ?? ''}`;
+    if (key === voiceTapState) return;
+    voiceTapState = key;
+    report({ type: 'voice-tap', generation, state, ...(message ? { message } : {}) });
+  };
+  if (!voiceWanted) {
+    voiceTap.stop();
+    tell('off');
+    return;
+  }
+  if (!track || track.readyState !== 'live') {
+    voiceTap.stop();
+    // Bez snímání se o mikrofon nikdo nestará - "není" říkáme jen za běhu.
+    tell(stream ? 'no-mic' : 'off');
+    return;
+  }
+  if (voiceTap.runsOn(track)) return;
+  try {
+    await voiceTap.start(track);
+    tell('on');
+  } catch (e) {
+    tell('error', String((e as Error)?.message ?? e).slice(0, 200));
+  }
+}
+
 let currentSettings: Settings | null = null;
 /** Povely "source" jdou po jednom (rychlé přepínání scén). */
 let sourceChain: Promise<void> = Promise.resolve();
@@ -1382,6 +1422,11 @@ let sourceChain: Promise<void> = Promise.resolve();
 bridge.onCommand(async (command: CaptureCommand) => {
   if (command.type === 'preview') {
     setPreview(command.want);
+    return;
+  }
+  if (command.type === 'voice') {
+    voiceWanted = command.on;
+    await syncVoiceTap();
     return;
   }
   if (command.type === 'source') {
@@ -1416,12 +1461,14 @@ bridge.onCommand(async (command: CaptureCommand) => {
       if (first) watchEnded(first);
       startRecorders(command.settings, command.generation);
       watchSize();
+      void syncVoiceTap();
     } else if (command.type === 'restart') {
       if (!stream || !currentSettings) throw new Error('snímání neběží');
       stopRecorders();
       startRecorders(currentSettings, command.generation);
     } else if (command.type === 'stop') {
       stopAll();
+      void syncVoiceTap();
     } else if (command.type === 'meters') {
       metersFast = command.fast;
     } else if (command.type === 'clip-camera') {

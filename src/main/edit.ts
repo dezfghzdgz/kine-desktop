@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import { spawnFfmpeg, probe, runFfmpeg } from './ffmpeg';
-import { GIF_FPS, GIF_WIDTH, gifArgs, mergePlan, normalizeSpeed, progressPercent, trimArgs, type AudioChoice, type AudioTrackKind, type CameraBake, type MergeInput, type OverlayItem, type TextPosition } from './editPlan';
+import { GIF_FPS, GIF_WIDTH, gifArgs, mergePlan, normalizeSpeed, progressPercent, socialExportArgs, trimArgs, type AudioChoice, type AudioTrackKind, type CameraBake, type MergeInput, type OverlayItem, type SocialExportOptions, type TextPosition } from './editPlan';
 import { log } from './log';
 
 /**
@@ -176,4 +176,23 @@ export async function makeThumbnail(video: string, thumb: string, atSeconds = 0)
   } catch {
     return false;
   }
+}
+
+
+/**
+ * Export na sítě (YouTube / TikTok / Shorts / Reels): výřez, vodoznak Kine
+ * a závěrečná karta (editPlan.socialExportArgs). Rozměry, snímky a zvuk
+ * zdroje se zjistí tady.
+ */
+export async function exportSocial(
+  input: string,
+  output: string,
+  options: Omit<SocialExportOptions, 'sourceWidth' | 'sourceHeight' | 'sourceFps' | 'hasAudio'>,
+  onProgress?: (percent: number) => void
+): Promise<{ file: string; sizeBytes: number; seconds: number; width: number; height: number }> {
+  const info = await probe(input);
+  const plan = socialExportArgs(input, output, { ...options, sourceWidth: info.width, sourceHeight: info.height, sourceFps: info.fps, hasAudio: info.hasAudio });
+  await runWithProgress(plan.args, plan.outputSeconds, 'export na sítě', onProgress);
+  onProgress?.(100);
+  return { file: output, sizeBytes: statSync(output).size, seconds: plan.outputSeconds, width: plan.frame.w, height: plan.frame.h };
 }

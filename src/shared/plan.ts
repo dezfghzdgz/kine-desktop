@@ -27,6 +27,8 @@ export const NO_PRICES: PlanPrices = { kine: null, clips: null, all: null };
 export type AccountInfo = {
   userId: string;
   username: string;
+  /** Přezdívku si hráč vybral (ne náhradní user_xxxxxxxx) - jinak ho appka požádá o vlastní. */
+  usernameChosen?: boolean;
   email: string | null;
   plan: Plan;
   planUntil: string | null;

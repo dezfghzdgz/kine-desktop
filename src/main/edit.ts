@@ -1,6 +1,6 @@
 import { statSync } from 'node:fs';
 import { spawnFfmpeg, probe, runFfmpeg } from './ffmpeg';
-import { GIF_FPS, GIF_WIDTH, gifArgs, mergePlan, normalizeSpeed, progressPercent, socialExportArgs, trimArgs, type AudioChoice, type AudioTrackKind, type CameraBake, type MergeInput, type OverlayItem, type SocialExportOptions, type TextPosition } from './editPlan';
+import { GIF_FPS, GIF_WIDTH, gifArgs, mergePlan, normalizeSpeed, progressPercent, socialExportArgs, trimArgs, type AudioChoice, type AudioTrackKind, type CameraBake, type MergeInput, type OverlayItem, type PipBake, type SocialExportOptions, type TextPosition } from './editPlan';
 import { log } from './log';
 
 /**
@@ -28,6 +28,8 @@ export type TrimOptions = {
    * z téhož snímku (nic se neořízne).
    */
   vertical?: 'left' | 'center' | 'right' | 'blur';
+  /** Vlastní poloha výřezu na výšku (0 = vlevo, 1 = vpravo); null = podle `vertical`. */
+  cropPos?: number | null;
   /** Jaký zvuk nechat (klip se samostatnými stopami hra / mikrofon); bez tohohle všechno. */
   audio?: AudioChoice;
   /** Stopy zdroje (Clip.audioTracks) - podle nich se pozná, kde je hra a kde mikrofon. */
@@ -40,6 +42,8 @@ export type TrimOptions = {
   overlays?: OverlayItem[] | null;
   /** Kamera nahraná zvlášť (Clip.camera) - zapeče se do výsledku. */
   camera?: CameraBake | null;
+  /** Obraz v obraze nahraný zvlášť (Clip.pip) - zapeče se do výsledku (i prohozený s hlavním obrazem). */
+  pip?: PipBake | null;
   /** Jen první (smíchaná) zvuková stopa (kopie k nahrání na Kine). */
   firstAudioOnly?: boolean;
   /** Práce na pozadí (kopie k nahrání): nižší priorita procesu, ať hra nebo přehrávání neseká. */
@@ -108,7 +112,7 @@ export async function trimClip(input: string, output: string, options: TrimOptio
   const overlays = options.overlays ?? [];
   // Po změně rychlosti se výsledek srovná na snímkovou frekvenci zdroje (zrychlení by ze 60 fps udělalo 120);
   // s překryvy je potřeba znát rozměr obrazu (velikost překryvů).
-  const info = speed !== 1 || overlays.length > 0 || options.camera ? await probe(input).catch(() => null) : null;
+  const info = speed !== 1 || overlays.length > 0 || options.camera || options.pip ? await probe(input).catch(() => null) : null;
   const sourceFps = speed !== 1 ? info?.fps ?? null : null;
   const plan = trimArgs(input, output, {
     start: options.start,
@@ -116,6 +120,7 @@ export async function trimClip(input: string, output: string, options: TrimOptio
     mute: options.mute,
     videoMbps: options.videoMbps,
     vertical: options.vertical,
+    cropPos: options.cropPos ?? null,
     audio: options.audio,
     audioTracks: options.audioTracks,
     speed,
@@ -123,6 +128,7 @@ export async function trimClip(input: string, output: string, options: TrimOptio
     overlay: options.overlay ?? null,
     overlays,
     camera: options.camera ?? null,
+    pip: options.pip ?? null,
     firstAudioOnly: options.firstAudioOnly,
     sourceWidth: info?.width ?? null,
     sourceHeight: info?.height ?? null,

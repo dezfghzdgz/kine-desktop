@@ -54,6 +54,7 @@ const kine = {
       mute: boolean;
       mode: 'new' | 'replace';
       vertical?: 'left' | 'center' | 'right' | 'blur';
+      cropPos?: number | null;
       audio?: 'mix' | 'game' | 'mic' | 'none';
       speed?: number;
       overlays?: { kind: 'text' | 'image' | 'gif'; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null }[] | null;
@@ -69,6 +70,10 @@ const kine = {
   pickGif: (gif: { id: string; title: string; full: { url: string } }): Promise<{ file: string; kind: 'gif'; name: string; url: string } | null> => ipcRenderer.invoke('gifs:pick', gif),
   /** Kamera zvlášť (Clip.camera) posunutá / zvětšená v přehrávači: levý horní roh a šířka jako podíly obrazu. */
   setClipCamera: (id: string, layout: { x: number; y: number; w: number }): Promise<Clip | null> => ipcRenderer.invoke('clips:setCamera', id, layout),
+  /** Obraz v obraze / kamera v klipu: poloha, schovat, prohodit s hlavním obrazem. */
+  setClipLayers: (id: string, patch: { pip?: { x?: number; y?: number; w?: number; hidden?: boolean; swapped?: boolean }; camera?: { hidden?: boolean } }): Promise<Clip | null> => ipcRenderer.invoke('clips:setLayers', id, patch),
+  /** Vlastní rámeček (PNG) z dialogu - vrací cestu ke kopii u appky, nebo null. */
+  pickFrameImage: (): Promise<string | null> => ipcRenderer.invoke('frames:pick'),
   copyText: (text: string): Promise<void> => ipcRenderer.invoke('app:copy', text),
   /** Klip na Discord (webhook z nastavení): nahraný jako odkaz, jinak jako soubor do 10 MB. */
   shareToDiscord: (id: string): Promise<void> => ipcRenderer.invoke('clips:discord', id),
@@ -84,10 +89,24 @@ const kine = {
   setThumbnailFrame: (id: string, atSeconds: number): Promise<Clip | null> => ipcRenderer.invoke('clips:thumbFrame', id, atSeconds),
   /** Ukázat soubor ze složky s klipy (třeba GIF) ve složce. */
   revealFile: (file: string): Promise<void> => ipcRenderer.invoke('clips:revealFile', file),
+  /** Vlastní povel: jde fráze použít (není moc krátká)? */
+  voiceCheck: (text: string): Promise<{ ok: boolean; tooShort: boolean; empty: boolean }> => ipcRenderer.invoke('voice:check', text),
+  /** Vlastní povel: naučit frázi ze tří nahrávek (16 kHz mono) - vrátí výslovnosti, které model v hlase slyší. */
+  voiceEnroll: (text: string, takes: ArrayBuffer[]): Promise<{ quality: 'ok' | 'weak' | 'fail' | 'too-short'; prons: string[]; takesHeard: number; takes: number }> =>
+    ipcRenderer.invoke('voice:enroll', text, takes),
   /** Export na sítě (YouTube / TikTok / Shorts / Reels) s vodoznakem a závěrečnou kartou - soubor do složky Export. */
   exportSocial: (
     id: string,
-    req: { target: 'youtube' | 'vertical'; crop?: 'left' | 'center' | 'right' | 'blur'; start?: number; end?: number; watermark?: { png: Uint8Array; corner?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' } | null; outro?: { png: Uint8Array } | null }
+    req: {
+      target: 'youtube' | 'vertical';
+      crop?: 'left' | 'center' | 'right' | 'blur';
+      cropPos?: number | null;
+      layout?: { camera?: { x: number; y: number; w: number } | null; pip?: { x: number; y: number; w: number } | null } | null;
+      start?: number;
+      end?: number;
+      watermark?: { png: Uint8Array; corner?: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' } | null;
+      outro?: { png: Uint8Array } | null;
+    }
   ): Promise<{ file: string; sizeBytes: number; seconds: number; width: number; height: number }> => ipcRenderer.invoke('clips:exportSocial', id, req),
   /** Tažení klipu z knihovny ven (do Discordu, prohlížeče, složky) - volá se z ondragstart, bez čekání. */
   dragClip: (id: string): void => ipcRenderer.send('clips:dragStart', id),
@@ -120,6 +139,10 @@ const kine = {
   liveBrb: (on?: boolean): Promise<boolean> => ipcRenderer.invoke('live:brb', on),
   /** Mikrofon jen ve vysílání ztlumit / zapnout. */
   liveMuteMic: (muted: boolean): Promise<boolean> => ipcRenderer.invoke('live:muteMic', muted),
+  /** Obraz v obraze jen ve vysílání schovat / ukázat. */
+  liveHidePip: (hidden: boolean): Promise<boolean> => ipcRenderer.invoke('live:hidePip', hidden),
+  /** Rychlý ovladač vysílání v malém okně navrchu. */
+  openQuickWindow: (): Promise<void> => ipcRenderer.invoke('live:quickWindow'),
   /** Přepnout scénu vysílání (během vysílání hned; jinak scéna, kterou vysílání začne). */
   setLiveScene: (id: string): Promise<boolean> => ipcRenderer.invoke('live:scene', id),
   /** Monitory a otevřené aplikace s náhledy (okno "Co nahrávat", jako sdílení na Discordu). */
@@ -133,7 +156,10 @@ const kine = {
   /** Schovat upozornění v panelu. */
   dismissNotice: (id: string): Promise<void> => ipcRenderer.invoke('notice:dismiss', id),
 
-  loginBrowser: (): Promise<void> => ipcRenderer.invoke('auth:loginBrowser'),
+  /** Přihlášení přes prohlížeč; signup = hráč účet ještě nemá (stránka nabídne registraci). */
+  loginBrowser: (opts?: { signup?: boolean }): Promise<void> => ipcRenderer.invoke('auth:loginBrowser', opts ?? {}),
+  /** Vlastní přezdívka (@jméno) na Kine - vrací klíč chyby, nebo null. */
+  setUsername: (name: string): Promise<string | null> => ipcRenderer.invoke('auth:setUsername', name),
   cancelBrowserLogin: (): Promise<void> => ipcRenderer.invoke('auth:cancelBrowser'),
   logout: (): Promise<void> => ipcRenderer.invoke('auth:logout'),
   refreshAccount: (): Promise<void> => ipcRenderer.invoke('auth:refresh'),
@@ -209,7 +235,7 @@ const kineCapture = {
   platform: process.platform,
   onCommand: (cb: (c: CaptureCommand) => void) => on<CaptureCommand>('capture:command', cb),
   /** Kousek proudu: 'av' (obraz + zvuk hry, výchozí) nebo 'mic' (samostatný proud mikrofonu). */
-  chunk: (generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' = 'av') => ipcRenderer.send('capture:chunk', generation, data, kind),
+  chunk: (generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' | 'pip' = 'av') => ipcRenderer.send('capture:chunk', generation, data, kind),
   /** Kousek proudu živého vysílání (generace vysílání). */
   liveChunk: (generation: number, data: ArrayBuffer) => ipcRenderer.send('capture:liveChunk', generation, data),
   event: (event: CaptureEvent) => ipcRenderer.send('capture:event', event),

@@ -41,6 +41,9 @@ import {
   type Clip,
   type ClipCamera,
   type ClipCameraStatus,
+  type ClipPip,
+  type FrameStyle,
+  type SceneFrame,
   type DisplayInfo,
   type LiveAfterStream,
   type LiveQuality,
@@ -58,7 +61,7 @@ import {
 import { GB, storageCleanupPlan } from '../shared/storage';
 import { pickScreenSource } from '../shared/displayPick';
 import { composeScene, effectiveSource, findScene, mainSource, nextSceneId, pickWindowSource, sourceKey, type CaptureSourceRef } from '../shared/scenes';
-import { CAMERA_WIDTH_MAX, CAMERA_WIDTH_MIN, cameraRect } from '../shared/liveLayout';
+import { CAMERA_WIDTH_MAX, CAMERA_WIDTH_MIN, PIP_WIDTH_MAX, PIP_WIDTH_MIN, cameraRect } from '../shared/liveLayout';
 import { chaptersText, markerChapters, parseHashtags } from '../shared/upload';
 import { hexToRgbTriplet } from '../shared/plan';
 import { makeT, type Key } from '../shared/i18n';
@@ -68,6 +71,7 @@ import { DISCORD_FILE_MAX_BYTES } from '../shared/settingsSchema';
 import { clipsPlusActive, maxClipSecondsFor } from '../shared/plan';
 import { kineAppHeader, withKineHeader } from '../shared/kineClient';
 import { redactStreamKeys } from '../shared/redact';
+import { maskEmail } from '../shared/username';
 import { isKineSite, isKineUrl as kineUrlMatches, isWebFrameUrl, kineWebPermission } from '../shared/webGuard';
 import { isPathInside } from './safePath';
 import { performanceProfile } from '../shared/performance';
@@ -106,7 +110,7 @@ import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './ed
 import { probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { LiveController } from './live';
 import { LIVE_QUALITIES, cleanLiveError, liveElapsed, liveErrorTextKey, looksLikeLiveThumbnail } from '../shared/live';
-import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type CameraBake, type OverlayItem, type SocialCorner, type SocialTarget, type TextPosition } from './editPlan';
+import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition } from './editPlan';
 import { APP_USER_MODEL_IDS, PRODUCT_NAMES, detectVariant, modeForVariant, siblingExe } from './variant';
 import { brandIcon, trayIcon } from './icon';
 import { HotkeyManager, type HotkeyId, type HotkeyReason } from './hotkeys';
@@ -177,6 +181,8 @@ type TrimIpcRequest = {
   mute: boolean;
   mode: 'new' | 'replace';
   vertical?: 'left' | 'center' | 'right' | 'blur';
+  /** Vlastní poloha výřezu na výšku (0-1). */
+  cropPos?: number | null;
   audio?: 'mix' | 'game' | 'mic' | 'none';
   speed?: number;
   /** Text přes video jako PNG (nakreslené oknem) a kde leží (starší okno). */
@@ -196,7 +202,12 @@ type SocialExportIpcRequest = {
   end?: number;
   watermark?: { png: Uint8Array | ArrayBuffer; corner?: SocialCorner } | null;
   outro?: { png: Uint8Array | ArrayBuffer } | null;
+  /** Vlastní poloha výřezu na výšku (0-1). */
+  cropPos?: number | null;
+  /** Na výšku: kamera a obraz v obraze rozmístěné hráčem (podíl výsledného obrazu); null = vrstva v exportu nebude. */
+  layout?: { camera?: SocialLayerPos | null; pip?: SocialLayerPos | null } | null;
 };
+type SocialLayerPos = { x: number; y: number; w: number };
 const ICON_PNG = join(app.getAppPath(), 'build', VARIANT === 'clipper' ? 'icon-clipper.png' : 'icon.png');
 /** Volné místo na disku, kde leží složka; když to nejde zjistit, -1. */
 function freeDiskBytes(dir: string): number {
@@ -452,10 +463,13 @@ class KineApp {
         else if (state === 'off') this.toast.releaseSoon();
         // Hlasové povely poslouchají jen za běhu snímání (mikrofon je otevřený jen tehdy).
         if (state === 'on' || state === 'off' || state === 'error') this.voice?.sync();
+        // Obraz v obraze: po startu najít zdroj, po konci zapomenout.
+        if (state === 'on' || state === 'off' || state === 'error') void this.applyPip();
         this.pushStatus();
       },
       onSavingProgress: () => this.pushStatusSoon(),
       onVoiceTap: (state, message) => this.voice?.onTap(state, message),
+      onPipState: (state, message) => this.onPipState(state, message),
       // Nahrávka zápasu přerušená pádem (snímání, appka, Windows) je odložená - slepit ji hned.
       onRecoverable: () => {
         this.pushStatus();
@@ -1084,6 +1098,7 @@ class KineApp {
           kind: 'recording',
           markers: markers.length > 0 ? markers : undefined,
           camera: this.clipCameraFor(result.camera),
+          pip: this.clipPipFor(result.pip),
         };
         this.library.add(clip);
         clips.push(clip);
@@ -1264,32 +1279,33 @@ class KineApp {
    */
   private async bakedFileFor(clip: Clip, progress?: (percent: number) => void): Promise<{ file: string; fresh: boolean }> {
     const camera = this.cameraBakeFor(clip);
+    const pip = this.pipBakeFor(clip);
     const mixOnly = (clip.audioTracks?.length ?? 0) > 1;
-    if (!camera && !mixOnly) return { file: clip.file, fresh: false };
+    if (!camera && !pip && !mixOnly) return { file: clip.file, fresh: false };
     const webm = extname(clip.file).toLowerCase() === '.webm';
     const target = join(this.uploadCacheDir(), `${clip.id}${webm ? '.webm' : '.mp4'}`);
     // Jak kamera v kopii leží (poloha, velikost, tvar…) - jiná poloha = kopie znovu, i když soubory nezměnily čas.
-    const signature = camera ? JSON.stringify({ f: basename(camera.file), o: camera.offsetMs, x: camera.x, y: camera.y, w: camera.w, s: camera.shape, m: camera.mirror }) : '';
+    const signature = camera || pip ? JSON.stringify({ c: camera ? { f: basename(camera.file), o: camera.offsetMs, x: camera.x, y: camera.y, w: camera.w, s: camera.shape, m: camera.mirror, fr: camera.frame } : null, p: pip ? { f: basename(pip.file), o: pip.offsetMs, x: pip.x, y: pip.y, w: pip.w, sw: pip.swapped, fr: pip.frame } : null }) : '';
     const sidecar = `${target}.cam.json`;
     try {
       const cached = statSync(target);
-      const sources = [statSync(clip.file).mtimeMs, camera ? statSync(camera.file).mtimeMs : 0];
-      const sameLayout = !camera || (existsSync(sidecar) && readFileSync(sidecar, 'utf8') === signature);
+      const sources = [statSync(clip.file).mtimeMs, camera ? statSync(camera.file).mtimeMs : 0, pip ? statSync(pip.file).mtimeMs : 0];
+      const sameLayout = (!camera && !pip) || (existsSync(sidecar) && readFileSync(sidecar, 'utf8') === signature);
       if (cached.size > 0 && cached.mtimeMs >= Math.max(...sources) && sameLayout) return { file: target, fresh: false };
     } catch {
       // Kopie ještě není.
     }
     mkdirSync(this.uploadCacheDir(), { recursive: true });
     const part = `${target}.part`;
-    if (camera) {
+    if (camera || pip) {
       const total = clip.durationSeconds > 0 ? clip.durationSeconds : (await probe(clip.file).catch(() => null))?.durationSeconds ?? 0;
       if (!(total > 0)) throw new Error('unknown length');
       // Zapečení kamery = překódování celého klipu (edit.ts), zvuk jen smíchaná stopa.
       const tmp = `${part}${webm ? '.webm' : '.mp4'}`;
-      await trimClip(clip.file, tmp, { start: 0, end: total, mute: false, videoMbps: this.settings.get().videoMbps, audio: 'mix', audioTracks: clip.audioTracks, firstAudioOnly: true, camera, low: true }, progress);
+      await trimClip(clip.file, tmp, { start: 0, end: total, mute: false, videoMbps: this.settings.get().videoMbps, audio: 'mix', audioTracks: clip.audioTracks, firstAudioOnly: true, camera, pip, low: true }, progress);
       renameSync(tmp, target);
       writeFileSync(sidecar, signature);
-      log(`${basename(clip.file)}: kamera zapečená do kopie k nahrání (${Math.round(camera.w * 100)} % šířky, ${camera.shape})`);
+      log(`${basename(clip.file)}: zapečeno do kopie k nahrání -${camera ? ` kamera (${Math.round(camera.w * 100)} % šířky, ${camera.shape})` : ''}${pip ? ` obraz v obraze${pip.swapped ? ' (prohozený)' : ''}` : ''}`);
       return { file: target, fresh: true };
     }
     rmSync(sidecar, { force: true });
@@ -1377,9 +1393,10 @@ class KineApp {
     this.settings.update({ liveTitle: title, liveQuality: quality });
     if (!this.live.active()) {
       this.liveStartedCapture = this.capture.state !== 'on';
-      // Každé vysílání začíná se hrou na obrazovce a mikrofonem zapnutým.
+      // Každé vysílání začíná se hrou na obrazovce, mikrofonem zapnutým a obrazem v obraze vidět.
       this.liveBrb = false;
       this.liveMicMuted = false;
+      this.livePipHidden = false;
     }
     // Pozastavené nahrávání (po spuštění / ručně) vysílání zapne - snímání potřebuje.
     if (this.paused) this.paused = false;
@@ -1403,17 +1420,98 @@ class KineApp {
     await this.live.stop('user');
     this.liveBrb = false;
     this.liveMicMuted = false;
+    this.livePipHidden = false;
   }
 
   /** Co je ve vysílání vidět a slyšet (scéna: hra s kamerou / jen kamera / text; "Hned jsem zpět", ztlumený mikrofon). */
   private liveScene(): LiveScene {
     const s = this.settings.get();
-    return composeScene(this.activeScene(), s, {
+    const scene = this.activeScene();
+    const composed = composeScene(scene, s, {
       brb: this.liveBrb,
       brbText: s.liveBrbText.trim() || this.t('liveBrbDefault'),
       micMuted: this.liveMicMuted || (this.liveBrb && s.liveBrbMuteMic),
       defaultText: this.t('sceneStartingText'),
     });
+    // Rámeček kamery podle nastavení; obraz v obraze ve scénách s hrou (když ho hráč nevypnul z panelu).
+    if (composed.camera) composed.camera = { ...composed.camera, frame: this.sceneFrame(s.cameraFrame) };
+    const pipOn = s.clipPip && !!s.clipPipSource && s.livePip && !composed.brb && scene.kind === 'source' && !this.livePipHidden;
+    composed.pip = pipOn ? { x: s.clipPipX, y: s.clipPipY, w: s.clipPipW, frame: this.sceneFrame(s.pipFrame) } : null;
+    return composed;
+  }
+
+  /** Obraz v obraze schovaný jen pro tohle vysílání (tlačítko v ovládání vysílání). */
+  private livePipHidden = false;
+
+  // ---- obraz v obraze (druhý monitor / okno) -----------------------------------------
+
+  private pipState: Status['pip'] = null;
+  private pipRetryTimer: ReturnType<typeof setInterval> | null = null;
+  private pipApplying: Promise<void> = Promise.resolve();
+
+  /**
+   * Srovná obraz v obraze se snímáním: zapnutý a vybraný zdroj + běžící
+   * snímání = najít zdroj (okno podle názvu, jako u hlavního zdroje) a poslat
+   * snímací stránce. Zavřená aplikace = "chybí", zkouší se každých 5 s.
+   */
+  applyPip(): Promise<void> {
+    this.pipApplying = this.pipApplying.then(() => this.doApplyPip()).catch((e) => log(`obraz v obraze: ${(e as Error).message}`));
+    return this.pipApplying;
+  }
+
+  private async doApplyPip(): Promise<void> {
+    const s = this.settings.get();
+    const ref = s.clipPip ? s.clipPipSource : null;
+    if (!ref || this.capture.state !== 'on') {
+      this.capture.setPip(null);
+      this.setPipState(null);
+      return;
+    }
+    let source: Electron.DesktopCapturerSource | null = null;
+    let label: string | null = null;
+    if (ref.kind === 'window') {
+      const own = this.ownMediaSourceIds();
+      const windows = (await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } })).filter((w) => !own.has(w.id));
+      source = pickWindowSource(windows, ref);
+      label = source?.name || ref.name;
+    } else {
+      const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      source = pickScreenSource(screens, this.displayRefs(), ref.displayId);
+      label = source ? this.screenSourceLabel(source, screens) : null;
+    }
+    if (this.capture.state !== 'on') return;
+    if (!source) {
+      this.capture.setPip(null);
+      this.setPipState({ state: 'missing', label: ref.kind === 'window' ? ref.name : label });
+      return;
+    }
+    this.capture.setPip(source.id);
+    if (!this.pipState || this.pipState.state !== 'on' || this.pipState.label !== label) this.setPipState({ state: this.pipState?.state === 'on' ? 'on' : 'starting', label });
+  }
+
+  private setPipState(state: Status['pip']): void {
+    this.pipState = state;
+    const missing = state?.state === 'missing' || state?.state === 'error';
+    if (missing && !this.pipRetryTimer) {
+      this.pipRetryTimer = setInterval(() => void this.applyPip(), 5000);
+      this.pipRetryTimer.unref?.();
+    } else if (!missing && this.pipRetryTimer) {
+      clearInterval(this.pipRetryTimer);
+      this.pipRetryTimer = null;
+    }
+    this.pushStatusSoon();
+  }
+
+  /** Snímací stránka hlásí stav obrazu v obraze. */
+  private onPipState(state: 'on' | 'ended' | 'error', message: string | null): void {
+    if (state === 'on') this.setPipState({ state: 'on', label: this.pipState?.label ?? null });
+    else {
+      // Zavřené okno / nejde otevřít: zdroj se zahodí a za chvíli se hledá znovu.
+      this.capture.setPip(null);
+      this.setPipState({ state: state === 'ended' ? 'missing' : 'error', label: this.pipState?.label ?? null });
+      if (message) log(`obraz v obraze: ${message}`);
+    }
+    if (this.live.active()) this.live.setScene(this.liveScene());
   }
 
   // ---- co se nahrává (monitor / aplikace) a scény vysílání ----------------------------------
@@ -1607,6 +1705,49 @@ class KineApp {
     void this.toast.show(this.t(this.liveBrb ? 'toastBrbOn' : 'toastBrbOff'), 'ok', { sound: true });
     this.pushStatus();
     return this.liveBrb;
+  }
+
+  /** Schová / ukáže obraz v obraze jen ve vysílání (klipy ho nahrávají dál). */
+  setLivePipHidden(hidden: boolean): boolean {
+    if (!this.live.active()) return false;
+    this.livePipHidden = !!hidden;
+    this.live.setScene(this.liveScene());
+    this.pushStatus();
+    return this.livePipHidden;
+  }
+
+  /**
+   * Rychlý ovladač vysílání v malém okně navrchu (scény, "Hned jsem zpět",
+   * mikrofon, kamera, obraz v obraze, klip) - pro hraní na jednom monitoru.
+   * Stejná stránka jako hlavní okno, jen s ?view=quick.
+   */
+  private quickWindow: BrowserWindow | null = null;
+  openQuickWindow(): void {
+    if (this.quickWindow && !this.quickWindow.isDestroyed()) {
+      this.quickWindow.show();
+      this.quickWindow.focus();
+      return;
+    }
+    const win = new BrowserWindow({
+      width: 340,
+      height: 460,
+      minWidth: 260,
+      minHeight: 240,
+      title: this.t('quickWindowTitle'),
+      backgroundColor: '#050506',
+      autoHideMenuBar: true,
+      icon: this.appIcon(),
+      webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, spellcheck: false },
+    });
+    win.setMenuBarVisibility(false);
+    win.setAlwaysOnTop(true, 'floating');
+    this.quickWindow = win;
+    win.on('closed', () => {
+      if (this.quickWindow === win) this.quickWindow = null;
+    });
+    win.on('page-title-updated', (e) => e.preventDefault());
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    void win.loadFile(join(RENDERER_DIR, 'settings.html'), { query: { view: 'quick' } });
   }
 
   /** Ztlumí / zapne mikrofon jen ve vysílání (klipy se nemění). */
@@ -1873,6 +2014,7 @@ class KineApp {
 
   /** Po konci vysílání: zásobník, který rozjelo jen vysílání, se zase vypne. */
   private afterLive(): void {
+    this.livePipHidden = false;
     // Konec vysílání: snímání se vrátí ke zdroji ze Záznamu (scéna mohla nahrávat jiný monitor / aplikaci).
     void this.applyCaptureSource();
     const s = this.settings.get();
@@ -1976,6 +2118,7 @@ class KineApp {
           upload: null,
           audioTracks: result.audioTracks,
           camera: this.clipCameraFor(result.camera),
+          pip: this.clipPipFor(result.pip),
         };
         this.library.add(clip);
         const seconds = Math.round(result.durationSeconds);
@@ -2045,12 +2188,13 @@ class KineApp {
       this.storageLimitTimer.unref?.();
     }
     // Kamera a text "Hned jsem zpět" se dají měnit i za běhu vysílání - projeví se hned.
-    const sceneKeys: (keyof Settings)[] = ['liveCamera', 'liveCameraDevice', 'liveCameraPosition', 'liveCameraSize', 'liveCameraShape', 'liveCameraMirror', 'liveBrbText', 'liveBrbMuteMic', 'lang', 'liveScenes', 'liveSceneId'];
+    const sceneKeys: (keyof Settings)[] = ['liveCamera', 'liveCameraDevice', 'liveCameraPosition', 'liveCameraSize', 'liveCameraShape', 'liveCameraMirror', 'liveBrbText', 'liveBrbMuteMic', 'lang', 'liveScenes', 'liveSceneId', 'clipPip', 'clipPipSource', 'clipPipX', 'clipPipY', 'clipPipW', 'livePip', 'pipFrame', 'cameraFrame'];
     if (this.live.active() && sceneKeys.some((k) => s[k] !== prev[k])) this.live.setScene(this.liveScene());
     // Jiný monitor / aplikace (Záznam) nebo scéna s jiným zdrojem: snímání se přepne bez nového startu (zásobník zůstává).
     const sourceKeys: (keyof Settings)[] = ['displayId', 'captureWindow', 'liveScenes', 'liveSceneId'];
     if (sourceKeys.some((k) => s[k] !== prev[k])) void this.applyCaptureSource();
-    if (s.voiceCommands !== prev.voiceCommands || s.voiceSensitivity !== prev.voiceSensitivity) this.voice.sync();
+    if (s.voiceCommands !== prev.voiceCommands || s.voiceSensitivity !== prev.voiceSensitivity || JSON.stringify(s.voiceCustom) !== JSON.stringify(prev.voiceCustom)) this.voice.sync();
+    if (s.clipPip !== prev.clipPip || JSON.stringify(s.clipPipSource) !== JSON.stringify(prev.clipPipSource)) void this.applyPip();
     if (s.startWithSystem !== prev.startWithSystem) this.applyLoginItem();
     if (s.desktopShortcut !== prev.desktopShortcut) this.ensureShortcuts(true);
     if (s.clipsDir !== prev.clipsDir) {
@@ -2060,7 +2204,7 @@ class KineApp {
     }
     // Kamera v klipech: jiná kamera / poloha / velikost / tvar / zrcadlo se projeví hned (bez restartu
     // zásobníku); zapnutí a vypnutí znamená jiný obraz pro recorder = nový start (jako změna kvality).
-    const clipCameraKeys: (keyof Settings)[] = ['clipCameraDevice', 'clipCameraPosition', 'clipCameraSize', 'clipCameraShape', 'clipCameraMirror', 'clipCameraScale', 'clipCameraX', 'clipCameraY'];
+    const clipCameraKeys: (keyof Settings)[] = ['clipCameraDevice', 'clipCameraPosition', 'clipCameraSize', 'clipCameraShape', 'clipCameraMirror', 'clipCameraScale', 'clipCameraX', 'clipCameraY', 'cameraFrame'];
     if (s.clipCamera && prev.clipCamera && !s.clipCameraSeparate && clipCameraKeys.some((k) => s[k] !== prev[k])) this.capture.setClipCamera(this.clipCameraScene(s));
     if (!s.clipCamera && prev.clipCamera) this.dismissNotice('capture:camera');
     // Kamera zvlášť (vlastní stopa) místo kamery v obraze = jiné recordery - nový start zásobníku.
@@ -2479,7 +2623,7 @@ class KineApp {
 
   /** Kamera v klipech podle nastavení (pro snímací stránku). */
   private clipCameraScene(s: Settings): SceneCamera | null {
-    return s.clipCamera ? { deviceId: s.clipCameraDevice, position: s.clipCameraPosition, size: s.clipCameraSize, shape: s.clipCameraShape, mirror: s.clipCameraMirror, width: s.clipCameraScale, x: s.clipCameraX, y: s.clipCameraY } : null;
+    return s.clipCamera ? { deviceId: s.clipCameraDevice, position: s.clipCameraPosition, size: s.clipCameraSize, shape: s.clipCameraShape, mirror: s.clipCameraMirror, width: s.clipCameraScale, x: s.clipCameraX, y: s.clipCameraY, frame: this.sceneFrame(s.cameraFrame) } : null;
   }
 
   statusLine(): string {
@@ -2981,7 +3125,9 @@ class KineApp {
       account: account
         ? {
             username: account.username,
-            email: account.email,
+            usernameChosen: account.usernameChosen ?? true,
+            // E-mail do okna jen napůl - okno appky bývá vidět ve vysílání.
+            email: maskEmail(account.email),
             plan: account.plan,
             planUntil: account.planUntil,
             clipsPlus: account.clipsPlus,
@@ -3013,6 +3159,8 @@ class KineApp {
       windowGlass: this.windowGlassOn(),
       windowGlassSupported: this.windowGlassSupported(),
       voice: this.voice?.status() ?? { state: 'off', heard: null, error: null },
+      livePipHidden: this.livePipHidden,
+      pip: this.settings.get().clipPip && this.capture.state === 'on' ? this.pipState : null,
     };
   }
 
@@ -3137,13 +3285,15 @@ class KineApp {
       mute: Boolean(opts.mute),
       videoMbps: s.videoMbps,
       vertical,
+      cropPos: vertical && vertical !== 'blur' && Number.isFinite(Number(opts.cropPos)) && opts.cropPos !== null ? Math.min(1, Math.max(0, Number(opts.cropPos))) : null,
       audio: audio as 'mix' | 'game' | 'mic' | 'none',
       audioTracks: clip.audioTracks,
       speed,
       overlay: null as { file: string; position: TextPosition } | null,
       overlays: [] as OverlayItem[],
-      // Kamera zvlášť se do upraveného klipu zapeče (tak, jak leží v přehrávači).
+      // Kamera zvlášť a obraz v obraze se do upraveného klipu zapečou (tak, jak leží v přehrávači).
       camera: this.cameraBakeFor(clip),
+      pip: this.pipBakeFor(clip),
     };
     if (!Number.isFinite(options.end)) throw new Error('unknown length');
     // Výřez na výšku je jiný formát - vždycky jako nový klip vedle původního.
@@ -3229,8 +3379,9 @@ class KineApp {
             // starý náhled už není
           }
         }
-        // Kamera je teď v obraze - soubor kamery vedle klipu už není potřeba.
+        // Kamera a obraz v obraze jsou teď v obraze - soubory vedle klipu už nejsou potřeba.
         if (options.camera) this.dropCameraFile(clip);
+        if (options.pip && clip.pip) rmSync(clip.pip.file, { force: true });
         const updated = this.library.update(id, {
           thumb: thumbOk ? thumb : clip.thumb,
           durationSeconds: result.durationSeconds,
@@ -3240,6 +3391,7 @@ class KineApp {
           audioTracks: result.audioTracks ?? undefined,
           markers,
           camera: options.camera ? null : clip.camera,
+          pip: options.pip ? null : clip.pip,
           // Obsah je jiný než ten na Kine - nahrání začíná znovu.
           upload: null,
         });
@@ -3285,8 +3437,69 @@ class KineApp {
   /** Kamera zvlášť k zapečení (editPlan.CameraBake), když ji klip má a soubor existuje. */
   private cameraBakeFor(clip: Clip): CameraBake | null {
     const cam = clip.camera;
-    if (!cam || !existsSync(cam.file)) return null;
-    return { file: cam.file, offsetMs: cam.offsetMs, x: cam.x, y: cam.y, w: cam.w, shape: cam.shape, mirror: cam.mirror, width: cam.width, height: cam.height };
+    if (!cam || cam.hidden || !existsSync(cam.file)) return null;
+    return { file: cam.file, offsetMs: cam.offsetMs, x: cam.x, y: cam.y, w: cam.w, shape: cam.shape, mirror: cam.mirror, width: cam.width, height: cam.height, frame: this.frameBake(this.settings.get().cameraFrame) };
+  }
+
+  /**
+   * Vrstvy pro export na výšku podle rozložení z okna: poloha a šířka jako
+   * podíl výsledného obrazu 9:16 (kamera i obraz v obraze můžou mít celou
+   * šířku). Vrstva, kterou hráč v exportu vypnul (null), nebude. Schovaná
+   * vrstva v klipu jde do exportu vrátit - soubor je pořád vedle klipu.
+   */
+  private socialLayers(clip: Clip, layout: { camera?: SocialLayerPos | null; pip?: SocialLayerPos | null }): { camera: CameraBake | null; pip: PipBake | null } {
+    const pos = (raw: SocialLayerPos | null | undefined): SocialLayerPos | null => {
+      if (!raw || typeof raw !== 'object') return null;
+      const n = (v: unknown, lo: number, hi: number) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Number(v))) : null);
+      const x = n(raw.x, 0, 1);
+      const y = n(raw.y, 0, 1);
+      const w = n(raw.w, 0.05, 1);
+      return x === null || y === null || w === null ? null : { x, y, w };
+    };
+    const camPos = pos(layout.camera);
+    const pipPos = pos(layout.pip);
+    const cam = clip.camera && existsSync(clip.camera.file) ? clip.camera : null;
+    const pip = clip.pip && existsSync(clip.pip.file) ? clip.pip : null;
+    return {
+      camera: cam && camPos ? { file: cam.file, offsetMs: cam.offsetMs, ...camPos, maxW: 1, shape: cam.shape, mirror: cam.mirror, width: cam.width, height: cam.height, frame: this.frameBake(this.settings.get().cameraFrame) } : null,
+      pip: pip && pipPos ? { file: pip.file, offsetMs: pip.offsetMs, ...pipPos, maxW: 1, width: pip.width, height: pip.height, swapped: false, frame: this.frameBake(this.settings.get().pipFrame) } : null,
+    };
+  }
+
+  /** Obraz v obraze k zapečení (editPlan.PipBake), když ho klip má, není schovaný a soubor existuje. */
+  private pipBakeFor(clip: Clip): PipBake | null {
+    const pip = clip.pip;
+    if (!pip || pip.hidden || !existsSync(pip.file)) return null;
+    return { file: pip.file, offsetMs: pip.offsetMs, x: pip.x, y: pip.y, w: pip.w, width: pip.width, height: pip.height, swapped: !!pip.swapped, frame: this.frameBake(this.settings.get().pipFrame) };
+  }
+
+  /** Rámeček z nastavení pro ffmpeg: vlastní obrázek (když soubor je), jinak čára; nic = null. */
+  private frameBake(style: FrameStyle): FrameBake | null {
+    if (style.image && existsSync(style.image)) return { width: style.width, color: style.color, image: style.image };
+    return style.width > 0 ? { width: style.width, color: style.color, image: null } : null;
+  }
+
+  /** Rámeček pro skládání ve snímací stránce: vlastní obrázek jako data (načtený jednou podle souboru a času změny). */
+  private frameImageCache = new Map<string, { key: string; data: Uint8Array | null }>();
+  private sceneFrame(style: FrameStyle): SceneFrame | null {
+    let image: Uint8Array | null = null;
+    let key = '';
+    if (style.image) {
+      try {
+        const st = statSync(style.image);
+        key = `${style.image}:${st.mtimeMs}:${st.size}`;
+        const cached = this.frameImageCache.get(style.image);
+        if (cached && cached.key === key) image = cached.data;
+        else if (st.size > 0 && st.size < 8 * 1024 * 1024) {
+          image = new Uint8Array(readFileSync(style.image));
+          this.frameImageCache.set(style.image, { key, data: image });
+        }
+      } catch {
+        image = null;
+      }
+    }
+    if (!image && !(style.width > 0)) return null;
+    return { width: style.width, color: style.color, image, key: image ? key : '' };
   }
 
   /** Soubor kamery vedle klipu smazat (kamera je už zapečená v obraze). */
@@ -3310,6 +3523,41 @@ class KineApp {
     return { file: camera.file, offsetMs: camera.offsetMs, x: r.x / 1000, y: r.y / (1000 * 9 / 16), w: r.w / 1000, shape: s.clipCameraShape, mirror: s.clipCameraMirror, width: camera.width, height: camera.height };
   }
 
+  /** Obraz v obraze nahraný zvlášť ke klipu: soubor + poloha a velikost podle nastavení v tu chvíli. */
+  private clipPipFor(pip: { file: string; offsetMs: number; width: number | null; height: number | null } | null | undefined): ClipPip | undefined {
+    if (!pip) return undefined;
+    const s = this.settings.get();
+    return { file: pip.file, offsetMs: pip.offsetMs, x: s.clipPipX, y: s.clipPipY, w: s.clipPipW, width: pip.width, height: pip.height };
+  }
+
+  /**
+   * Přehrávač: obraz v obraze posunutý / zvětšený, schovaný (vyhozený z klipu)
+   * nebo prohozený s hlavním obrazem; kamera schovaná. Uloží se ke klipu,
+   * kopie k nahrání se udělá znovu.
+   */
+  setClipLayers(id: string, patch: { pip?: { x?: unknown; y?: unknown; w?: unknown; hidden?: unknown; swapped?: unknown }; camera?: { hidden?: unknown } }): Clip | null {
+    const clip = this.library.get(id);
+    if (!clip) return null;
+    const f = (v: unknown, fallback: number, min = 0, max = 1) => (v !== undefined && Number.isFinite(Number(v)) ? Math.max(min, Math.min(max, Number(v))) : fallback);
+    const update: Partial<Clip> = {};
+    if (patch?.pip && clip.pip) {
+      const p = patch.pip;
+      update.pip = {
+        ...clip.pip,
+        x: f(p.x, clip.pip.x),
+        y: f(p.y, clip.pip.y),
+        w: f(p.w, clip.pip.w, PIP_WIDTH_MIN, PIP_WIDTH_MAX),
+        hidden: typeof p.hidden === 'boolean' ? p.hidden : clip.pip.hidden,
+        swapped: typeof p.swapped === 'boolean' ? p.swapped : clip.pip.swapped,
+      };
+    }
+    if (patch?.camera && clip.camera && typeof patch.camera.hidden === 'boolean') update.camera = { ...clip.camera, hidden: patch.camera.hidden };
+    if (!update.pip && !update.camera) return clip;
+    const state = clip.upload?.state;
+    if (state !== 'uploading' && state !== 'queued' && state !== 'paused') this.releaseUploadFile(id);
+    return this.library.update(id, update) ?? null;
+  }
+
   /** Přehrávač: kamera zvlášť posunutá / zvětšená (i po uložení klipu) - uloží se ke klipu. */
   setClipCameraLayout(id: string, layout: { x: number; y: number; w: number }): Clip | null {
     const clip = this.library.get(id);
@@ -3321,6 +3569,23 @@ class KineApp {
     const state = clip.upload?.state;
     if (state !== 'uploading' && state !== 'queued' && state !== 'paused') this.releaseUploadFile(id);
     return this.library.update(id, { camera }) ?? null;
+  }
+
+  /** Vlastní rámeček kamery / obrazu v obraze: PNG z dialogu do userData/frames (cesta zůstane platná). */
+  async pickFrameImage(): Promise<string | null> {
+    const result = await dialog.showOpenDialog(this.settingsWindow ?? undefined!, { properties: ['openFile'], filters: [{ name: 'PNG', extensions: ['png'] }] });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const src = result.filePaths[0];
+    const st = statSync(src);
+    if (st.size <= 0 || st.size > 8 * 1024 * 1024) throw new Error('too-large');
+    const head = readFileSync(src).subarray(0, 8);
+    if (head[0] !== 0x89 || head[1] !== 0x50 || head[2] !== 0x4e || head[3] !== 0x47) throw new Error('not-png');
+    const dir = join(app.getPath('userData'), 'frames');
+    mkdirSync(dir, { recursive: true });
+    const target = join(dir, `${Date.now().toString(36)}-${safeFilePart(basename(src, extname(src))).slice(0, 40) || 'frame'}.png`);
+    writeFileSync(target, readFileSync(src));
+    log(`vlastní rámeček: ${basename(target)}`);
+    return target;
   }
 
   /**
@@ -3525,7 +3790,7 @@ class KineApp {
     let out = join(dir, `${stem}.gif`);
     for (let n = 2; existsSync(out); n++) out = join(dir, `${stem} ${n}.gif`);
     const progress = (percent: number) => this.broadcast('clips:trimProgress', { id, percent });
-    const source = clip.camera ? (await this.bakedFileFor(clip).catch(() => ({ file: clip.file }))).file : clip.file;
+    const source = clip.camera || clip.pip ? (await this.bakedFileFor(clip).catch(() => ({ file: clip.file }))).file : clip.file;
     const result = await makeGif(source, out, { start, end }, progress);
     log(`GIF z klipu: ${out} (${result.lengthSeconds.toFixed(1)} s, ${Math.round(result.sizeBytes / 1024)} kB)`);
     return result;
@@ -3571,9 +3836,12 @@ class KineApp {
       let out = join(dir, `${stem} (${label}).mp4`);
       for (let n = 2; existsSync(out); n++) out = join(dir, `${stem} (${label} ${n}).mp4`);
       const progress = (percent: number) => this.broadcast('clips:trimProgress', { id: `social:${id}`, percent });
-      // Kamera nahraná zvlášť se zapeče (jako u GIFu a nahrání na Kine).
-      const source = clip.camera ? (await this.bakedFileFor(clip).catch(() => ({ file: clip.file }))).file : clip.file;
-      const result = await exportSocial(source, out, { start, end, target, crop, watermark: wmFile ? { file: wmFile, corner } : null, outro: outroFile ? { file: outroFile } : null }, progress);
+      const cropPos = target === 'vertical' && crop !== 'blur' && req.cropPos !== null && req.cropPos !== undefined && Number.isFinite(Number(req.cropPos)) ? Math.min(1, Math.max(0, Number(req.cropPos))) : null;
+      // Na výšku s vlastním rozložením: čistý záznam hry a kamera / obraz v obraze položené tam, kam je hráč dal.
+      // Jinak se kamera nahraná zvlášť zapeče do obrazu klipu (jako u GIFu a nahrání na Kine).
+      const layers = target === 'vertical' && req.layout && typeof req.layout === 'object' ? this.socialLayers(clip, req.layout) : null;
+      const source = layers ? clip.file : clip.camera || clip.pip ? (await this.bakedFileFor(clip).catch(() => ({ file: clip.file }))).file : clip.file;
+      const result = await exportSocial(source, out, { start, end, target, crop, cropPos, camera: layers?.camera ?? null, pip: layers?.pip ?? null, watermark: wmFile ? { file: wmFile, corner } : null, outro: outroFile ? { file: outroFile } : null }, progress);
       log(`export na sítě (${label}${wmFile ? ', vodoznak' : ''}${outroFile ? ', závěrečná karta' : ''}): ${out} (${result.seconds.toFixed(1)} s, ${result.width}x${result.height}, ${Math.round(result.sizeBytes / 1024 / 1024)} MB)`);
       return result;
     } finally {
@@ -3626,8 +3894,8 @@ class KineApp {
       const win = BrowserWindow.fromWebContents(e.sender);
       return !!win && win.webContents.getURL().endsWith('capture.html');
     };
-    ipcMain.on('capture:chunk', (e, generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' = 'av') => {
-      if (isCaptureSender(e)) this.capture.handleChunk(generation, data, kind === 'mic' ? 'mic' : kind === 'cam' ? 'cam' : 'av');
+    ipcMain.on('capture:chunk', (e, generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' | 'pip' = 'av') => {
+      if (isCaptureSender(e)) this.capture.handleChunk(generation, data, kind === 'mic' ? 'mic' : kind === 'cam' ? 'cam' : kind === 'pip' ? 'pip' : 'av');
     });
     ipcMain.on('capture:liveChunk', (e, generation: number, data: ArrayBuffer) => {
       if (isCaptureSender(e)) this.live.handleChunk(generation, data);
@@ -3647,6 +3915,8 @@ class KineApp {
     ipcMain.handle('live:removeThumbnail', () => this.removeLiveThumbnail());
     ipcMain.handle('live:brb', (_e, on?: unknown) => this.toggleLiveBrb(typeof on === 'boolean' ? on : undefined));
     ipcMain.handle('live:muteMic', (_e, muted: unknown) => this.setLiveMicMuted(Boolean(muted)));
+    ipcMain.handle('live:hidePip', (_e, hidden: unknown) => this.setLivePipHidden(Boolean(hidden)));
+    ipcMain.handle('live:quickWindow', () => this.openQuickWindow());
     ipcMain.handle('app:usage', () => this.resourceUsage());
     ipcMain.handle('notice:dismiss', (_e, id: unknown) => this.dismissNotice(String(id ?? '')));
     ipcMain.on('capture:event', (e, event: CaptureEvent) => {
@@ -3655,6 +3925,19 @@ class KineApp {
     // Hlasové povely: mikrofon (16 kHz) ze snímací stránky do procesu s modelem.
     ipcMain.on('voice:audio', (e, data: ArrayBuffer | Uint8Array, wall: number) => {
       if (isCaptureSender(e)) this.voice.feed(data, wall);
+    });
+    // Vlastní hlasové povely: kontrola fráze a učení ze tří nahrávek (16 kHz z okna Nastavení).
+    ipcMain.handle('voice:check', (_e, text: unknown) => {
+      const r = this.voice.candidates(String(text ?? '').slice(0, 80));
+      return { ok: r.candidates.length > 0 && !r.tooShort, tooShort: r.tooShort, empty: r.candidates.length === 0 };
+    });
+    ipcMain.handle('voice:enroll', (_e, text: unknown, takes: unknown) => {
+      const list = Array.isArray(takes) ? takes : [];
+      const audio = list
+        .slice(0, 5)
+        .map((t) => (t instanceof Float32Array ? t : t instanceof ArrayBuffer ? new Float32Array(t) : ArrayBuffer.isView(t) && t.byteLength % 4 === 0 ? new Float32Array(t.buffer.slice(t.byteOffset, t.byteOffset + t.byteLength)) : null))
+        .filter((t): t is Float32Array => !!t && t.length <= 16000 * 6);
+      return this.voice.enroll(String(text ?? '').slice(0, 80), audio);
     });
     // Zvuk hry přímo z Windows (pomocník s WASAPI loopbackem, jako OBS) - jen pro snímací stránku.
     const fromCapture = (sender: Electron.WebContents) => {
@@ -3767,6 +4050,10 @@ class KineApp {
     ipcMain.handle('gifs:search', (_e, query: unknown, offset: unknown) => this.searchGifs(query, offset));
     ipcMain.handle('gifs:pick', (_e, gif: unknown) => this.pickGif(gif));
     ipcMain.handle('clips:setCamera', (_e, id: unknown, layout: unknown) => (typeof id === 'string' ? this.setClipCameraLayout(id, (layout ?? {}) as { x: number; y: number; w: number }) : null));
+    // Obraz v obraze a kamera v přehrávači: poloha, schovat (vyhodit z klipu), prohodit s hlavním obrazem.
+    ipcMain.handle('clips:setLayers', (_e, id: unknown, patch: unknown) => (typeof id === 'string' && patch && typeof patch === 'object' ? this.setClipLayers(id, patch as Parameters<KineApp['setClipLayers']>[1]) : null));
+    // Vlastní rámeček (PNG s průhledností): zkopíruje se k appce, ať nezmizí s původním souborem.
+    ipcMain.handle('frames:pick', () => this.pickFrameImage());
     ipcMain.handle('app:copy', (_e, text: string) => clipboard.writeText(String(text ?? '')));
     ipcMain.handle('clips:discord', (_e, id: string) => this.shareToDiscord(id));
     ipcMain.handle('clips:discordFile', (_e, file: string, title: string) => this.shareFileToDiscord(String(file ?? ''), String(title ?? '')));
@@ -3815,17 +4102,23 @@ class KineApp {
     ipcMain.handle('audio:watch', (_e, fast: boolean) => this.capture.setMetersFast(Boolean(fast)));
     ipcMain.handle('capture:record', () => this.toggleRecording());
 
-    ipcMain.handle('auth:loginBrowser', async () => {
+    ipcMain.handle('auth:loginBrowser', async (_e, opts?: { signup?: unknown }) => {
       this.browserLoginWaiting = true;
       this.broadcast('auth:waiting', true);
       try {
-        await this.auth.loginViaBrowser();
+        await this.auth.loginViaBrowser({ signup: opts?.signup === true });
       } finally {
         this.browserLoginWaiting = false;
         this.broadcast('auth:waiting', false);
       }
     });
     ipcMain.handle('auth:cancelBrowser', () => this.auth.cancelBrowserLogin());
+    // Vlastní přezdívka (@jméno) - vrací klíč chyby, nebo null.
+    ipcMain.handle('auth:setUsername', async (_e, name: unknown) => {
+      const error = await this.auth.setUsername(String(name ?? ''));
+      this.pushStatus();
+      return error;
+    });
     ipcMain.handle('auth:logout', async () => {
       await this.auth.logout();
       await this.clearWebLogin();

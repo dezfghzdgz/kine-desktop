@@ -75,6 +75,8 @@ const PATHS = {
   /** Ztlumeno (ovládání videa v přehrávači). */
   volumeOff: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/>',
   /** Pauza plná (ovládání videa - tenké čáry by na obraze zanikly). */
+  pip: '<rect x="3" y="4.5" width="18" height="15" rx="2"/><rect x="12" y="11.5" width="6.5" height="5.5" rx="1" fill="currentColor" stroke="none"/>',
+  stop: '<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor" stroke="none"/>',
   pauseFilled: '<rect x="6.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.5" y="5.5" width="4" height="13" rx="1.2" fill="currentColor" stroke="none"/>',
 } as const;
 

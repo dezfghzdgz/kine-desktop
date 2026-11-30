@@ -1,6 +1,6 @@
-import type { Clip } from '../shared/types';
+import type { Clip, FrameStyle } from '../shared/types';
 import type { Key } from '../shared/i18n';
-import { CAMERA_WIDTH_MAX, CAMERA_WIDTH_MIN, cameraRect } from '../shared/liveLayout';
+import { CAMERA_WIDTH_MAX, CAMERA_WIDTH_MIN, PIP_WIDTH_MAX, PIP_WIDTH_MIN, cameraRect, pipRect } from '../shared/liveLayout';
 import { chapterTime, MARKER_LEAD_SECONDS } from '../shared/upload';
 import { clear, errorText, fileUrl, formatBytes, h } from './ui';
 import { followImage, playerAmbient, type PlayerAmbient } from './ambient';
@@ -33,6 +33,8 @@ export type TrimRequest = {
   mute: boolean;
   mode: 'new' | 'replace';
   vertical?: 'left' | 'center' | 'right' | 'blur';
+  /** Vlastní poloha výřezu na výšku (0 = vlevo, 1 = vpravo); null = podle `vertical`. */
+  cropPos?: number | null;
   audio?: AudioChoice;
   /** Rychlost (0,5 = zpomalení, 2 = dvakrát rychleji). */
   speed?: number;
@@ -139,6 +141,13 @@ export type PlayerOptions = {
    * uloží se ke klipu (hlavní proces vrátí klip s novou polohou). Bez tohohle se kamera jen ukazuje.
    */
   onCameraLayout?: (clip: Clip, layout: { x: number; y: number; w: number }) => Promise<Clip | null>;
+  /**
+   * Obraz v obraze a kamera: poloha obrazu v obraze, schovat (vyhodit z klipu - soubor zůstává),
+   * prohodit s hlavním obrazem. Hlavní proces vrátí uložený klip. Bez tohohle se jen ukazují.
+   */
+  /** Rámečky kamery a obrazu v obraze z nastavení - náhled v přehrávači jako výsledek. */
+  frames?: () => { camera: FrameStyle; pip: FrameStyle };
+  onLayers?: (clip: Clip, patch: { pip?: { x?: number; y?: number; w?: number; hidden?: boolean; swapped?: boolean }; camera?: { hidden?: boolean } }) => Promise<Clip | null>;
   /** Bez tohohle se klip jen přehrává (žádné tlačítko Upravit). */
   edit?: {
     run: (clip: Clip, request: TrimRequest) => Promise<Clip>;
@@ -317,6 +326,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   let audioChoice: AudioChoice = 'mix';
   /** Výřez na výšku 9:16 (TikTok, Shorts); null = původní formát. */
   let vertical: CropAnchor | null = null;
+  /** Vlastní poloha výřezu (hráč ho v náhledu přetáhl): 0 = vlevo, 1 = vpravo; null = podle volby. */
+  let cropPos: number | null = null;
   /** Formát GIF (bez zvuku, soubor vedle klipu, ne do knihovny). */
   let gif = false;
   /** Rychlost výsledku - náhled v úpravách hraje stejnou rychlostí. */
@@ -352,6 +363,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   // Stínování mimo výřez 9:16 (jen v úpravách s formátem na výšku).
   const shadeLeft = h('div', { class: 'crop-shade hidden' });
   const shadeRight = h('div', { class: 'crop-shade hidden' });
+  // Výřez na výšku jde chytit a posunout - hráč má plnou kontrolu nad tím, co v 9:16 bude.
+  const cropWin = h('div', { class: 'crop-window hidden', title: t('trimCropDragHint') }, h('span', { class: 'crop-window-grip' }, icon('chevronLeft', 16), icon('chevronRight', 16)));
   // Překryvy v úpravách (text, obrázky, GIFy): každý jako rámeček přes video - přesně to,
   // co se pak položí do videa; tažením se posouvá, rohem zvětšuje.
   const overlayLayer = h('div', { class: 'overlay-layer hidden' });
@@ -361,6 +374,15 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   camVideo.muted = true;
   const camHandle = h('span', { class: 'player-cam-handle', title: t('trimOverlayResize') });
   const camWrap = h('div', { class: 'player-cam hidden', title: t('playerCameraDragHint') }, camVideo, camHandle) as HTMLElement;
+  // Obraz v obraze nahraný zvlášť (Clip.pip): okénko se dá posunout a zvětšit; prohozený = velký je
+  // obraz v obraze (pipBg přes celý obraz) a v okénku je hra (druhé, ztlumené video klipu).
+  const pipVideo = h('video', { class: 'player-cam-video', preload: 'auto', muted: true, playsinline: true, disablepictureinpicture: true, disableremoteplayback: true }) as HTMLVideoElement;
+  pipVideo.muted = true;
+  const pipHandle = h('span', { class: 'player-cam-handle', title: t('trimOverlayResize') });
+  const pipWrap = h('div', { class: 'player-cam player-pip hidden', title: t('playerPipDragHint') }, pipVideo, pipHandle) as HTMLElement;
+  const pipBgVideo = h('video', { class: 'player-pip-bg-video', preload: 'auto', muted: true, playsinline: true, disablepictureinpicture: true, disableremoteplayback: true }) as HTMLVideoElement;
+  pipBgVideo.muted = true;
+  const pipBg = h('div', { class: 'player-pip-bg hidden' }, pipBgVideo) as HTMLElement;
   // Přes celou obrazovku: šipky po stranách (předchozí / další klip), nahoře název, pozice a zavření.
   const stagePrev = h('button', { class: 'stage-nav prev', title: `${t('playerPrev')} (←)`, 'aria-label': t('playerPrev'), onclick: () => go(-1) }, icon('chevronLeft', 34));
   const stageNext = h('button', { class: 'stage-nav next', title: `${t('playerNext')} (→)`, 'aria-label': t('playerNext'), onclick: () => go(1) }, icon('chevronRight', 34));
@@ -432,9 +454,11 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     h('div', { class: 'pc-row' }, playBtn, h('div', { class: 'pc-vol' }, muteBtn, volumeRange), h('span', { class: 'pc-time' }, timeNow, ' / ', timeAll), h('span', { class: 'pc-spacer' }), tools, fullBtn)
   );
   const stageChrome = [stagePrev, stageNext, stageTop, fullscreenBtn, controls];
-  const stage = h('div', { class: 'player-stage' }, video, camWrap, shadeLeft, shadeRight, overlayLayer, ...stageChrome);
+  const stage = h('div', { class: 'player-stage' }, video, pipBg, pipWrap, camWrap, shadeLeft, shadeRight, cropWin, overlayLayer, ...stageChrome);
   /** Momenty nahrávky (uložené klipy během hraní) - skok kousek před ně. */
   const markersRow = h('div', { class: 'player-markers hidden' });
+  /** Vrstvy klipu (kamera zvlášť, obraz v obraze): ukázat / vyhodit, prohodit s hlavním obrazem. */
+  const layersRow = h('div', { class: 'player-layers hidden' });
   const titleEl = h('div', { class: 'title' });
   /** "3 / 24" - kde v seznamu klip je (jen se sousedy). */
   const positionEl = h('span', { class: 'player-pos faint hidden' });
@@ -529,6 +553,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     ),
     stage,
     markersRow,
+    layersRow,
     trim,
     note
   );
@@ -1222,11 +1247,13 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     editBtn.disabled = false;
     stage.classList.remove('broken');
     clear(stage);
-    stage.append(video, camWrap, shadeLeft, shadeRight, overlayLayer, ...stageChrome);
+    stage.append(video, pipBg, pipWrap, camWrap, shadeLeft, shadeRight, cropWin, overlayLayer, ...stageChrome);
     if (guard) clearTimeout(guard);
     video.src = fileUrl(clip.file) + (bust ? `?v=${Date.now()}` : '');
     video.load();
     loadCamera(bust);
+    loadPip(bust);
+    renderLayers();
     // Soubor se otevřel, ale nic se nerozjelo (žádná metadata do 8 s) - taky chyba.
     guard = setTimeout(() => {
       if (video.readyState === 0 && video.isConnected && !saving) fail('no-metadata');
@@ -1286,6 +1313,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     const on = editing && !!vertical && video.videoWidth > 0 && video.videoHeight > 0;
     shadeLeft.classList.toggle('hidden', !on);
     shadeRight.classList.toggle('hidden', !on);
+    cropWin.classList.toggle('hidden', !on || vertical === 'blur');
     if (!on) return;
     const box = video.getBoundingClientRect();
     const stageBox = stage.getBoundingClientRect();
@@ -1295,8 +1323,12 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     const offX = box.left - stageBox.left + (box.width - dw) / 2;
     const offY = box.top - stageBox.top + (box.height - dh) / 2;
     const cropW = Math.min(video.videoWidth, (video.videoHeight * 9) / 16) * scale;
-    const k = vertical === 'left' ? 0 : vertical === 'right' ? 1 : 0.5;
+    const k = cropK();
     const cropX = (dw - cropW) * k;
+    cropWin.style.left = `${offX + cropX}px`;
+    cropWin.style.top = `${offY}px`;
+    cropWin.style.width = `${cropW}px`;
+    cropWin.style.height = `${dh}px`;
     for (const el of [shadeLeft, shadeRight]) {
       el.style.top = `${offY}px`;
       el.style.height = `${dh}px`;
@@ -1314,7 +1346,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   let camDragging = false;
   /** Druhé video s kamerou podle klipu (nebo nic). */
   function loadCamera(bust: boolean) {
-    const cam = clip.camera;
+    const cam = clip.camera && !clip.camera.hidden ? clip.camera : null;
     camDuration = 0;
     if (!cam) {
       camWrap.classList.add('hidden');
@@ -1355,6 +1387,25 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     camWrap.style.width = `${r.w * g.scale}px`;
     camWrap.style.height = `${r.h * g.scale}px`;
     camWrap.style.borderRadius = cam.shape === 'circle' ? '50%' : cam.shape === 'rounded' ? `${(r.radius / r.w) * 100}% / ${(r.radius / r.h) * 100}%` : '0';
+    showFrame(camWrap, options.frames?.().camera ?? null, g.scale * (g.out.h / 1080));
+  }
+  /** Rámeček v náhledu (jako ve výsledku): vlastní obrázek přes okénko, nebo čára uvnitř. */
+  function showFrame(wrap: HTMLElement, style: FrameStyle | null, pxPerUnit: number) {
+    let img = wrap.querySelector('img.layer-frame') as HTMLImageElement | null;
+    if (style?.image) {
+      if (!img) {
+        img = h('img', { class: 'layer-frame', alt: '', draggable: 'false' }) as HTMLImageElement;
+        wrap.append(img);
+      }
+      const src = fileUrl(style.image);
+      if (img.getAttribute('src') !== src) img.src = src;
+      wrap.style.removeProperty('--frame');
+      return;
+    }
+    img?.remove();
+    const w = style && style.width > 0 ? Math.max(1, style.width * pxPerUnit) : 0;
+    if (w > 0) wrap.style.setProperty('--frame', `inset 0 0 0 ${w.toFixed(1)}px ${style!.color}`);
+    else wrap.style.removeProperty('--frame');
   }
   /** Kamera hraje v rytmu s klipem: stejný čas (posunutý o offset), stejná rychlost, hraje / stojí spolu. */
   function syncCamera(force = false) {
@@ -1446,6 +1497,204 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     camWrap.addEventListener('dblclick', (e) => e.stopPropagation());
   }
 
+  // ---- obraz v obraze (Clip.pip) ------------------------------------------------------
+  let pipDuration = 0;
+  let pipDragging = false;
+  const pipSync = { last: 0, bgLast: 0 };
+  /** Co se u obrazu v obraze změnilo tak, že se musí načíst znovu (soubor, schovaný, prohozený). */
+  function pipKey(p: Clip['pip']): string {
+    return p ? `${p.file}|${p.hidden ? 1 : 0}|${p.swapped ? 1 : 0}` : '';
+  }
+  function loadPip(bust: boolean) {
+    const p = clip.pip && !clip.pip.hidden ? clip.pip : null;
+    pipDuration = 0;
+    const unload = (el: HTMLVideoElement) => {
+      if (el.getAttribute('src')) {
+        el.removeAttribute('src');
+        el.load();
+      }
+    };
+    if (!p) {
+      pipWrap.classList.add('hidden');
+      pipBg.classList.add('hidden');
+      unload(pipVideo);
+      unload(pipBgVideo);
+      return;
+    }
+    const v = bust ? `?v=${Date.now()}` : '';
+    pipWrap.classList.remove('hidden');
+    pipWrap.classList.toggle('swapped', !!p.swapped);
+    if (p.swapped) {
+      // Velký je obraz v obraze, v okénku je hra (druhé video klipu, bez zvuku).
+      pipBg.classList.remove('hidden');
+      pipBgVideo.src = fileUrl(p.file) + v;
+      pipBgVideo.load();
+      pipVideo.src = fileUrl(clip.file) + v;
+    } else {
+      pipBg.classList.add('hidden');
+      unload(pipBgVideo);
+      pipVideo.src = fileUrl(p.file) + v;
+    }
+    pipVideo.load();
+    layoutPip();
+  }
+  pipBgVideo.addEventListener('loadedmetadata', () => {
+    pipDuration = Number.isFinite(pipBgVideo.duration) ? pipBgVideo.duration : 0;
+    syncPip(true);
+  });
+  pipVideo.addEventListener('loadedmetadata', () => {
+    if (!clip.pip?.swapped) pipDuration = Number.isFinite(pipVideo.duration) ? pipVideo.duration : 0;
+    layoutPip();
+    syncPip(true);
+  });
+  for (const el of [pipVideo, pipBgVideo]) {
+    el.addEventListener('error', () => {
+      if (!el.getAttribute('src')) return;
+      pipWrap.classList.add('hidden');
+      pipBg.classList.add('hidden');
+      options.onLog?.(`přehrávač: obraz v obraze nejde přehrát - ${clip.pip?.file ?? ''}`);
+    });
+  }
+  /** Okénko na místě podle klipu (shared/liveLayout.pipRect - stejné jako při zapečení); prohozený = poměr stran hry. */
+  function layoutPip() {
+    const p = clip.pip;
+    if (!p || p.hidden || pipWrap.classList.contains('hidden')) return;
+    const g = frameGeometry();
+    if (!g) return;
+    const aspect = p.swapped ? g.out.w / g.out.h : (pipVideo.videoWidth || p.width || 1280) / (pipVideo.videoHeight || p.height || 720);
+    const r = pipRect(g.out.w, g.out.h, aspect, p);
+    pipWrap.style.left = `${g.left + r.x * g.scale}px`;
+    pipWrap.style.top = `${g.top + r.y * g.scale}px`;
+    pipWrap.style.width = `${r.w * g.scale}px`;
+    pipWrap.style.height = `${r.h * g.scale}px`;
+    showFrame(pipWrap, options.frames?.().pip ?? null, g.scale * (g.out.h / 1080));
+    if (p.swapped) {
+      pipBg.style.left = `${g.left}px`;
+      pipBg.style.top = `${g.top}px`;
+      pipBg.style.width = `${g.out.w * g.scale}px`;
+      pipBg.style.height = `${g.out.h * g.scale}px`;
+    }
+  }
+  /** Jedno video v rytmu s klipem: čas posunutý o `offset` (s), stejná rychlost, hraje / stojí spolu. */
+  function follow(el: HTMLVideoElement, offset: number, duration: number, force: boolean, key: 'last' | 'bgLast'): boolean {
+    if (el.readyState === 0) return true;
+    const target = video.currentTime - offset;
+    const inRange = target >= 0 && (duration <= 0 || target <= duration + 0.05);
+    if (!inRange) {
+      if (!el.paused) el.pause();
+      return false;
+    }
+    const now = performance.now();
+    if ((force || Math.abs(el.currentTime - target) > 0.25) && (force || now - pipSync[key] > 500)) {
+      el.currentTime = Math.max(0, target);
+      pipSync[key] = now;
+    }
+    if (el.playbackRate !== video.playbackRate) el.playbackRate = video.playbackRate;
+    if (video.paused || video.ended) {
+      if (!el.paused) el.pause();
+    } else if (el.paused) void el.play().catch(() => undefined);
+    return true;
+  }
+  function syncPip(force = false) {
+    const p = clip.pip;
+    if (!p || p.hidden || pipWrap.classList.contains('hidden')) return;
+    const offset = p.offsetMs / 1000;
+    if (p.swapped) {
+      follow(pipVideo, 0, 0, force, 'last');
+      follow(pipBgVideo, offset, pipDuration, force, 'bgLast');
+    } else {
+      const inRange = follow(pipVideo, offset, pipDuration, force, 'last');
+      pipWrap.classList.toggle('off-time', !inRange);
+    }
+  }
+  video.addEventListener('play', () => syncPip(true));
+  video.addEventListener('pause', () => syncPip(true));
+  video.addEventListener('seeked', () => syncPip(true));
+  video.addEventListener('ratechange', () => syncPip());
+  video.addEventListener('timeupdate', () => syncPip());
+  video.addEventListener('loadedmetadata', layoutPip);
+  /** Tažení okénka = jiná poloha, roh = jiná šířka (podíl obrazu). Uloží se ke klipu. */
+  {
+    let drag: { mode: 'move' | 'size'; x: number; y: number; cx: number; cy: number; w: number; moved: boolean } | null = null;
+    let draft: { x: number; y: number; w: number } | null = null;
+    const onMove = (e: PointerEvent) => {
+      const p = clip.pip;
+      if (!drag || !p) return;
+      const g = frameGeometry();
+      if (!g) return;
+      if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3) drag.moved = true;
+      if (!drag.moved) return;
+      const dx = (e.clientX - drag.x) / g.scale / g.out.w;
+      const dy = (e.clientY - drag.y) / g.scale / g.out.h;
+      draft = drag.mode === 'move' ? { x: clamp(drag.cx + dx, 0, 1), y: clamp(drag.cy + dy, 0, 1), w: p.w } : { x: p.x, y: p.y, w: clamp(drag.w + dx, PIP_WIDTH_MIN, PIP_WIDTH_MAX) };
+      clip = { ...clip, pip: { ...p, ...draft } };
+      layoutPip();
+    };
+    const onUp = () => {
+      const d = drag;
+      drag = null;
+      pipDragging = false;
+      pipWrap.classList.remove('dragging');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (!d) return;
+      if (!d.moved) {
+        togglePlay();
+        return;
+      }
+      const saved = draft;
+      draft = null;
+      if (saved) saveLayers({ pip: saved }, t('playerPipSaved'));
+    };
+    const begin = (e: PointerEvent, mode: 'move' | 'size') => {
+      const p = clip.pip;
+      if (!p || e.button !== 0 || !options.onLayers) return;
+      e.preventDefault();
+      e.stopPropagation();
+      drag = { mode, x: e.clientX, y: e.clientY, cx: p.x, cy: p.y, w: p.w, moved: false };
+      pipDragging = true;
+      pipWrap.classList.add('dragging');
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    };
+    pipWrap.addEventListener('pointerdown', (e) => begin(e, 'move'));
+    pipHandle.addEventListener('pointerdown', (e) => begin(e, 'size'));
+    pipWrap.addEventListener('dblclick', (e) => e.stopPropagation());
+  }
+  /** Vrstvy uložit v hlavním procesu (poloha, schovat, prohodit) a převzít uložený klip. */
+  function saveLayers(patch: Parameters<NonNullable<PlayerOptions['onLayers']>>[1], okText?: string) {
+    if (!options.onLayers) return;
+    void options.onLayers(clip, patch)
+      .then((saved) => {
+        if (!saved || saved.id !== clip.id || closed) return;
+        const before = clip;
+        clip = { ...saved };
+        if (pipKey(before.pip) !== pipKey(clip.pip)) loadPip(false);
+        else layoutPip();
+        if (!!before.camera?.hidden !== !!clip.camera?.hidden) loadCamera(false);
+        renderLayers();
+        if (okText) showNote(okText, 'ok');
+      })
+      .catch((e: unknown) => showNote(errorText(e, t), 'error'));
+  }
+  /** Lišta pod videem: kamera a obraz v obraze - ukázat / vyhodit z klipu, prohodit. */
+  function renderLayers() {
+    clear(layersRow);
+    const cam = clip.camera;
+    const pip = clip.pip;
+    layersRow.classList.toggle('hidden', !cam && !pip);
+    if (!cam && !pip) return;
+    const can = !!options.onLayers;
+    const chip = (on: boolean, iconName: Parameters<typeof icon>[0], label: string, onClick: () => void, title: string) =>
+      h('button', { class: `layer-chip ${on ? 'on' : 'off'}`, 'aria-pressed': on ? 'true' : 'false', title, disabled: !can, onclick: onClick }, icon(iconName, 14), h('span', {}, label));
+    layersRow.append(h('span', { class: 'faint' }, icon('sliders', 13), ' ', t('playerLayers')));
+    if (cam) layersRow.append(chip(!cam.hidden, 'camera', t(cam.hidden ? 'playerLayerCameraOff' : 'playerLayerCamera'), () => saveLayers({ camera: { hidden: !cam.hidden } }), t(cam.hidden ? 'playerLayerShow' : 'playerLayerHide')));
+    if (pip) {
+      layersRow.append(chip(!pip.hidden, 'monitor', t(pip.hidden ? 'playerLayerPipOff' : 'playerLayerPip'), () => saveLayers({ pip: { hidden: !pip.hidden } }), t(pip.hidden ? 'playerLayerShow' : 'playerLayerHide')));
+      if (!pip.hidden) layersRow.append(h('button', { class: `layer-chip swap ${pip.swapped ? 'on' : ''}`, disabled: !can, title: t('playerLayerSwapHint'), onclick: () => saveLayers({ pip: { swapped: !pip.swapped } }) }, icon('refresh', 14), h('span', {}, t(pip.swapped ? 'playerLayerUnswap' : 'playerLayerSwap'))));
+    }
+  }
+
   // ---- překryvy -----------------------------------------------------------------------
   /** Kde ve scéně leží výsledný obraz (po výřezu na výšku): levý horní roh a měřítko px výsledku -> px okna. */
   function frameGeometry(): { left: number; top: number; scale: number; out: { w: number; h: number } } | null {
@@ -1458,9 +1707,43 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     const offX = box.left - stageBox.left + (box.width - dw) / 2;
     const offY = box.top - stageBox.top + (box.height - dh) / 2;
     const out = outputSize(video.videoWidth, video.videoHeight, !!vertical);
-    const k = vertical === 'left' ? 0 : vertical === 'right' ? 1 : 0.5;
+    const k = cropK();
     return { left: offX + (dw - out.w * scale) * k, top: offY, scale, out };
   }
+  /** Kde je výřez na výšku vodorovně (0 = vlevo, 1 = vpravo): vlastní poloha, nebo podle volby. */
+  function cropK(): number {
+    if (vertical === 'blur' || !vertical) return 0.5;
+    if (cropPos !== null) return cropPos;
+    return vertical === 'left' ? 0 : vertical === 'right' ? 1 : 0.5;
+  }
+  // Tažení výřezu: vodorovně, převede se na polohu 0-1 (výřez se drží uvnitř obrazu).
+  cropWin.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !vertical || vertical === 'blur') return;
+    e.preventDefault();
+    e.stopPropagation();
+    const box = video.getBoundingClientRect();
+    const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
+    const free = (video.videoWidth - Math.min(video.videoWidth, (video.videoHeight * 9) / 16)) * scale;
+    if (free <= 1) return;
+    const startX = e.clientX;
+    const k0 = cropK();
+    cropWin.classList.add('dragging');
+    const move = (ev: PointerEvent) => {
+      cropPos = clamp(k0 + (ev.clientX - startX) / free, 0, 1);
+      layoutCrop();
+      layoutOverlays();
+      layoutCamera();
+      layoutPip();
+    };
+    const up = () => {
+      cropWin.classList.remove('dragging');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      refreshButtons();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
   function overlayById(id: string | null): OverlayItemUi | null {
     return overlays.find((o) => o.id === id) ?? null;
   }
@@ -1804,6 +2087,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   }
   function setVertical(anchor: CropAnchor | null) {
     vertical = anchor;
+    // Tlačítko (vlevo / střed / vpravo) přebije ručně posunutý výřez.
+    cropPos = null;
     if (anchor) gif = false;
     formatBtns.original.classList.toggle('active', !anchor && !gif);
     formatBtns.vertical.classList.toggle('active', !!anchor);
@@ -1845,6 +2130,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     layoutCrop();
     layoutOverlays();
     layoutCamera();
+    layoutPip();
     refreshButtons();
   }
   function setStart(time: number) {
@@ -1955,7 +2241,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   }
   function nothingToDo(): boolean {
     // S kamerou zvlášť je i "nic nezměněno" práce: uložení ji zapeče do obrazu.
-    return start <= 0.05 && end >= duration - 0.05 && !mute && audioChoice === 'mix' && !vertical && !gif && speed === 1 && !hasOverlays() && !clip.camera;
+    return start <= 0.05 && end >= duration - 0.05 && !mute && audioChoice === 'mix' && !vertical && !gif && speed === 1 && !hasOverlays() && !clip.camera && !clip.pip;
   }
   /** GIF: úsek musí být nejvýš GIF_MAX_SECONDS. */
   function gifTooLong(): boolean {
@@ -2086,7 +2372,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     try {
       // Překryvy: text jako PNG (stejný obrázek jako v náhledu), obrázky a GIFy jako soubor; ffmpeg je položí na obraz.
       const overlayList = await overlayRequests();
-      const result = await edit.run(original, { start, end, mute, mode, vertical: vertical ?? undefined, audio: audioChoice, speed, overlays: overlayList });
+      const result = await edit.run(original, { start, end, mute, mode, vertical: vertical ?? undefined, cropPos: vertical && vertical !== 'blur' ? cropPos : null, audio: audioChoice, speed, overlays: overlayList });
       clip = result;
       renderMarkers();
       titleEl.textContent = clip.title;
@@ -2212,13 +2498,17 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
         return;
       }
       const cameraBefore = clip.camera;
+      const pipBefore = clip.pip;
       clip = { ...fresh };
       titleEl.textContent = clip.title;
       titleEl.title = clip.title;
       renderMarkers();
       // Kamera zvlášť přibyla / zmizela (zapečená) / má jiný soubor - načíst znovu; jen jiná poloha - přeskládat.
-      if ((cameraBefore?.file ?? null) !== (clip.camera?.file ?? null)) loadCamera(false);
+      if ((cameraBefore?.file ?? null) !== (clip.camera?.file ?? null) || !!cameraBefore?.hidden !== !!clip.camera?.hidden) loadCamera(false);
       else if (!camDragging) layoutCamera();
+      if (pipKey(pipBefore) !== pipKey(clip.pip)) loadPip(false);
+      else if (!pipDragging) layoutPip();
+      renderLayers();
       uploadedNote.classList.toggle('hidden', clip.upload?.state !== 'done');
       copyBtn.classList.toggle('hidden', clip.upload?.state !== 'done');
       refreshHeadButtons();

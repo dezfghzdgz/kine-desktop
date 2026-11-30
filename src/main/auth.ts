@@ -6,6 +6,7 @@ import { app, safeStorage, shell } from 'electron';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { NO_PRICES, hasClipsPlus, hasKinePlus, normalizePlan, type AccountInfo } from '../shared/plan';
 import { appOutdated } from '../shared/kineClient';
+import { generatedUsername, isGeneratedUsername, validateUsername } from '../shared/username';
 import { log } from './log';
 
 /**
@@ -277,7 +278,10 @@ export class Auth {
     const same = previous?.userId === user.id ? previous : null;
     const account: Account = {
       userId: user.id,
-      username: user.email?.split('@')[0] ?? 'kine',
+      // Nikdy kus e-mailu (jméno je veřejné, okno appky bývá vidět ve vysílání) - do odpovědi Kine
+      // jméno z minula, jinak náhradní z id jako na webu.
+      username: same?.username ?? generatedUsername(user.id),
+      usernameChosen: same?.usernameChosen ?? false,
       email: user.email ?? null,
       plan: same?.plan ?? 'free',
       planUntil: same?.planUntil ?? null,
@@ -304,6 +308,7 @@ export class Auth {
           const me = (await res.json()) as Partial<AccountInfo> & { id?: string; plusPriceLabel?: string | null; updateRequired?: boolean };
           if (me.updateRequired === true) this.updateRequired('/api/desktop/me');
           if (me.username) account.username = me.username;
+          account.usernameChosen = !isGeneratedUsername(account.username);
           account.plan = normalizePlan(me.plan);
           account.planUntil = me.planUntil ?? null;
           account.clipsPlus = typeof me.clipsPlus === 'boolean' ? me.clipsPlus : hasClipsPlus(account.plan);
@@ -332,6 +337,41 @@ export class Auth {
    * má stejnou i web. Stejná cesta jako z prohlížeče (profiles.brand_color,
    * vlastní řádek). Bez přihlášení se nic neposílá.
    */
+  /**
+   * Vlastní přezdívka (@jméno) - stejná cesta jako nastavení na webu: vlastní
+   * řádek v profiles přes relaci hráče, pravidla a jedinečnost hlídá
+   * databáze. Zobrazované jméno se změní taky, když bylo stejné jako staré
+   * jméno (nebo prázdné). Vrací chybu jako klíč překladu, null = uloženo.
+   */
+  async setUsername(raw: string): Promise<string | null> {
+    if (!this.account) return 'usernameNeedLogin';
+    const name = String(raw ?? '').trim();
+    const problem = validateUsername(name);
+    if (problem) return problem;
+    try {
+      const client = await this.getClient();
+      const { data: profile } = await client.from('profiles').select('username, display_name').eq('id', this.account.userId).maybeSingle();
+      const patch: Record<string, string> = { username: name };
+      const display = String(profile?.display_name ?? '').trim();
+      if (!display || display === profile?.username || isGeneratedUsername(display)) patch.display_name = name;
+      const { error } = profile
+        ? await client.from('profiles').update(patch).eq('id', this.account.userId)
+        : await client.from('profiles').insert({ id: this.account.userId, ...patch, display_name: name });
+      if (error) {
+        log(`přezdívka: ${error.code ?? ''} ${error.message}`);
+        if (error.code === '23505') return 'usernameTaken';
+        if (error.code === '23514') return 'usernameBadCharacters';
+        return 'usernameSaveFailed';
+      }
+      this.setAccount({ ...this.account, username: name, usernameChosen: true });
+      log('přezdívka změněna');
+      return null;
+    } catch (e) {
+      log(`přezdívka: ${(e as Error).message}`);
+      return 'usernameSaveFailed';
+    }
+  }
+
   async setBrandColor(color: string | null): Promise<void> {
     if (!this.account) return;
     try {
@@ -428,7 +468,7 @@ export class Auth {
    * Přihlášení přes prohlížeč. Vrací, až přijde token (nebo po 10 minutách
    * skončí chybou). Mezitím appka poslouchá na 127.0.0.1.
    */
-  async loginViaBrowser(): Promise<void> {
+  async loginViaBrowser(opts: { signup?: boolean } = {}): Promise<void> {
     this.closeLinkServer();
     const state = randomBytes(16).toString('hex');
     this.linkState = state;
@@ -443,7 +483,8 @@ export class Auth {
       this.linkServer = server;
     });
 
-    const url = `${this.siteUrl()}/connect?port=${port}&state=${state}`;
+    // signup=1: hráč ještě účet nemá - stránka nabídne rovnou registraci (a po ní se vrátí sem).
+    const url = `${this.siteUrl()}/connect?port=${port}&state=${state}${opts.signup ? '&signup=1' : ''}`;
     log(`přihlášení přes prohlížeč: ${url}`);
     await shell.openExternal(url);
 

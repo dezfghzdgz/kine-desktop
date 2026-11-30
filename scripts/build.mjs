@@ -112,6 +112,8 @@ await build({
     safePath: 'src/main/safePath.ts',
     voice: 'src/shared/voice.ts',
     social: 'src/shared/social.ts',
+    voiceCustom: 'src/shared/voiceCustom.ts',
+    username: 'src/shared/username.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

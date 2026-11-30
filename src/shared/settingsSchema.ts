@@ -1,8 +1,9 @@
-import { CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
+import { type FrameStyle, CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
 import { isHotkey } from './hotkeys';
 import { LIVE_QUALITIES, liveBitrate } from './live';
 import { defaultScenes, sanitizeScenes, sanitizeSourceRef, sceneIdOrFirst } from './scenes';
 import { VOICE_SENSITIVITIES } from './voice';
+import { sanitizeVoiceCustom } from './voiceCustom';
 
 /**
  * Výchozí nastavení a jeho očištění po načtení ze souboru.
@@ -109,7 +110,17 @@ export const DEFAULT_SETTINGS: Settings = {
   uploadThumbnail: true,
   voiceCommands: false,
   voiceSensitivity: 'normal',
+  voiceCustom: [],
+  liveQuickPanel: false,
   voiceMuteCommand: true,
+  cameraFrame: { width: 2, color: '#ffffff', image: '' },
+  clipPip: false,
+  clipPipSource: null,
+  clipPipX: 0.02,
+  clipPipY: 0.03,
+  clipPipW: 0.3,
+  livePip: true,
+  pipFrame: { width: 2, color: '#ffffff', image: '' },
 };
 
 export const CLIP_SECONDS_OPTIONS = [15, 30, 60, 90, 120] as const;
@@ -279,8 +290,36 @@ export function sanitizeSettings(input: unknown): Settings {
     uploadThumbnail: bool(raw.uploadThumbnail, d.uploadThumbnail),
     voiceCommands: bool(raw.voiceCommands, d.voiceCommands),
     voiceSensitivity: oneOf(raw.voiceSensitivity, VOICE_SENSITIVITIES, d.voiceSensitivity),
+    voiceCustom: sanitizeVoiceCustom(raw.voiceCustom),
+    liveQuickPanel: bool(raw.liveQuickPanel, d.liveQuickPanel),
     voiceMuteCommand: bool(raw.voiceMuteCommand, d.voiceMuteCommand),
+    cameraFrame: sanitizeFrame(raw.cameraFrame, d.cameraFrame),
+    clipPip: bool(raw.clipPip, d.clipPip),
+    clipPipSource: raw.clipPipSource ? sanitizeSourceRef(raw.clipPipSource) : null,
+    clipPipX: fraction(raw.clipPipX, d.clipPipX),
+    clipPipY: fraction(raw.clipPipY, d.clipPipY),
+    clipPipW: Math.min(0.8, Math.max(0.1, fraction(raw.clipPipW, d.clipPipW))),
+    livePip: bool(raw.livePip, d.livePip),
+    pipFrame: sanitizeFrame(raw.pipFrame, d.pipFrame),
   };
+}
+
+/** Podíl 0-1 (poloha, šířka); nesmysl = výchozí. */
+function fraction(value: unknown, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback;
+}
+
+/** Nejširší rámeček (px při výšce obrazu 1080). */
+export const FRAME_WIDTH_MAX = 24;
+
+/** Rámeček kamery / obrazu v obraze: šířka 0-24 px, barva #rrggbb, vlastní obrázek (cesta k PNG). */
+export function sanitizeFrame(value: unknown, fallback: FrameStyle): FrameStyle {
+  const raw = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  const width = Number(raw.width);
+  const color = typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color.trim()) ? raw.color.trim().toLowerCase() : fallback.color;
+  const image = typeof raw.image === 'string' && raw.image.length < 1000 && /\.png$/i.test(raw.image) ? raw.image : '';
+  return { width: Number.isFinite(width) ? Math.round(Math.min(FRAME_WIDTH_MAX, Math.max(0, width))) : fallback.width, color, image };
 }
 
 /** Největší soubor, který Discord vezme přes webhook bez vylepšeného serveru (10 MB). */

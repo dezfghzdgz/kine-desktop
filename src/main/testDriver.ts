@@ -64,14 +64,17 @@ export async function runTestDriver(kine: {
     // KINE_TEST_VOICE=<wav>: hlasové povely doopravdy - falešný mikrofon Chromia přehrává nahrávku
     // s "Kine, clip that" (a dalšími větami), appka ji musí poznat a klip uložit sama.
     if (process.env.KINE_TEST_VOICE) kine.settings.update({ voiceCommands: true, microphone: true, voiceSensitivity: 'normal', voiceMuteCommand: true });
+    // KINE_TEST_PIP=1: obraz v obraze (druhý zdroj = stejná obrazovka) a rámeček kamery.
+    if (process.env.KINE_TEST_PIP) kine.settings.update({ clipPip: true, clipPipSource: { kind: 'screen', displayId: '' }, clipPipX: 0.05, clipPipY: 0.08, clipPipW: 0.3, pipFrame: { width: 8, color: '#ff0000', image: '' } });
 
     await sleep(500);
     await kine.capture.start();
     result.captureState = kine.capture.state;
-    if (process.env.KINE_TEST_VOICE || process.env.KINE_TEST_SOCIAL) {
+    if (process.env.KINE_TEST_VOICE || process.env.KINE_TEST_SOCIAL || process.env.KINE_TEST_PIP) {
       if (process.env.KINE_TEST_VOICE) await runVoiceTest(kine, result, sleep, shot);
       if (process.env.KINE_TEST_SOCIAL) await runSocialTest(kine, result, sleep, shot, outDir);
-      result.ok = (!process.env.KINE_TEST_VOICE || result.voiceOk === true) && (!process.env.KINE_TEST_SOCIAL || result.socialOk === true);
+      if (process.env.KINE_TEST_PIP) await runPipTest(kine, result, sleep, shot, outDir);
+      result.ok = (!process.env.KINE_TEST_VOICE || result.voiceOk === true) && (!process.env.KINE_TEST_SOCIAL || result.socialOk === true) && (!process.env.KINE_TEST_PIP || result.pipOk === true);
       process.stdout.write(`KINE_TEST_RESULT ${JSON.stringify(result)}\n`);
       setTimeout(() => app.exit(0), 500);
       return;
@@ -288,7 +291,7 @@ export async function runTestDriver(kine: {
     if (kine.settingsWindow && !kine.settingsWindow.isDestroyed()) {
       const sw = kine.settingsWindow;
       const nav = await sw.webContents.executeJavaScript(
-        `(() => { const chips = [...document.querySelectorAll('.section-nav .section-chip')]; return { count: chips.length, icons: chips.every((c) => c.querySelector('svg.icon')), active: (document.querySelector('.section-chip.active') || {}).dataset?.section, panels: document.querySelectorAll('.settings-page > .panel').length, hints: document.querySelectorAll('.settings-page .help-text').length, helpBtns: document.querySelectorAll('.settings-page .help-btn').length }; })()`
+        `(() => { const chips = [...document.querySelectorAll('.section-nav .section-chip')]; return { count: chips.length, icons: chips.every((c) => c.querySelector('svg.icon')), active: (document.querySelector('.section-chip.active') || {}).dataset?.section, panels: document.querySelectorAll('.settings-page > .panel').length, hints: document.querySelectorAll('.settings-page .help-text').length, helpBtns: document.querySelectorAll('.settings-page .help-btn').length, groups: document.querySelectorAll('.section-nav .section-group').length }; })()`
       );
       const captureChips = await sw.webContents.executeJavaScript(`[...document.querySelectorAll('.section-nav .section-chip')].map((c) => c.dataset.section).join(',')`);
       await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.side .tab[data-tab="app"]'); if (c) c.click(); return !!c; })()`);
@@ -314,7 +317,7 @@ export async function runTestDriver(kine: {
       const legacy = oldLook.tab === 'app' && oldLook.section === 'look' && oldLook.look && oldAbout.tab === 'app' && oldAbout.section === 'about' && oldAbout.about;
       result.settingsSections = { nav, captureChips, general, helpOpen, emoji, oldLook, oldAbout };
       result.settingsSectionsOk =
-        nav.count === 7 && captureChips === 'hotkeys,voice,quality,audio,camera,performance,storage' && nav.icons && nav.active === 'hotkeys' && nav.panels === 1 && nav.hints === 0 && nav.helpBtns >= 3 &&
+        nav.count === 8 && nav.groups === 3 && captureChips === 'hotkeys,voice,quality,audio,camera,pip,performance,storage' && nav.icons && nav.active === 'hotkeys' && nav.panels === 1 && nav.hints === 0 && nav.helpBtns >= 3 &&
         general.active === 'general' && general.appTab && general.chips === 'look,general,about' && general.lang && general.hotkeys === 0 && helpOpen && emoji === '' && legacy;
     }
 
@@ -2746,7 +2749,43 @@ async function runVoiceTest(kine: any, result: Record<string, unknown>, sleep: (
   kine.openSettings('settings:voice');
   await sleep(1500);
   await shot(kine.settingsWindow, 'voice-settings');
+
+  // Vlastní povel: učení ve vlastním procesu (utilityProcess) ze 3 nahrávek "Save that clip" (tests/fixtures).
+  let custom: any = null;
+  const fixture = join(app.getAppPath(), 'tests', 'fixtures', 'voice-custom.wav');
+  if (existsSync(fixture)) {
+    const b = readFileSync(fixture);
+    const pcm = b.subarray(44);
+    const samples = new Float32Array(pcm.length / 2);
+    for (let i = 0; i < samples.length; i++) samples[i] = pcm.readInt16LE(i * 2) / 32768;
+    const marks = [[8000, 19517], [27517, 42006], [50006, 63194]];
+    const takes = marks.map(([a, z]) => samples.slice(Math.max(0, a - 3200), z + 3200));
+    const t0 = Date.now();
+    try {
+      const r = await kine.voice.enroll('Save that clip', takes);
+      custom = { quality: r.quality, prons: r.prons.length, ms: Date.now() - t0 };
+      if (r.prons.length) kine.settings.update({ voiceCustom: [{ id: 'p1', text: 'Save that clip', action: 'clip', prons: r.prons }] });
+    } catch (e) {
+      custom = { error: (e as Error).message };
+    }
+    const short = await kine.voice.enroll('pog', takes).catch((e: Error) => ({ quality: e.message }));
+    custom.short = short.quality;
+  }
+  // Okno: seznam vlastních povelů a rozdělaný nový povel.
+  const win: BrowserWindow | null = kine.settingsWindow;
+  if (win && !win.isDestroyed()) {
+    await sleep(800);
+    await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.voice-custom-add'); if (b) b.click(); const i = document.querySelector('.voice-custom-text'); if (i) { i.value = 'Kine, ulož to'; i.dispatchEvent(new Event('input', { bubbles: true })); } return !!b; })()`);
+    await sleep(500);
+    custom = { ...custom, ui: await win.webContents.executeJavaScript(`({ items: document.querySelectorAll('.voice-custom-item').length, form: !!document.querySelector('.voice-custom-form'), record: !!document.querySelector('.voice-custom-form button.primary') })`) };
+    await shot(win, 'voice-custom');
+  }
+  result.voiceCustom = custom;
   result.voiceOk =
+    custom?.quality === 'ok' &&
+    custom.short === 'too-short' &&
+    custom.ui?.items === 1 &&
+    custom.ui.form === true &&
     states.includes('listening') &&
     !!heard &&
     heard.done === true &&
@@ -2833,4 +2872,154 @@ async function runSocialTest(kine: any, result: Record<string, unknown>, sleep: 
     youtube.info.width === clip.width &&
     youtube.info.height === clip.height &&
     lenOk(youtube.info);
+}
+
+
+/**
+ * Obraz v obraze v celé appce: zdroj se otevře, klip dostane "<klip>.pip.webm",
+ * přehrávač ukáže okénko a lištu vrstev, prohození a vyhození se uloží, kopie
+ * k nahrání má obraz v obraze zapečený (i prohozený) s červeným rámečkem.
+ */
+async function runPipTest(kine: any, result: Record<string, unknown>, sleep: (ms: number) => Promise<unknown>, shot: (win: BrowserWindow | null, name: string) => Promise<void>, outDir: string): Promise<void> {
+  const out: Record<string, unknown> = {};
+  result.pip = out;
+  let st: any = null;
+  for (let i = 0; i < 60; i++) {
+    await sleep(250);
+    st = kine.status().pip;
+    if (st?.state === 'on') break;
+  }
+  out.state = st;
+  await sleep(6000);
+  const clip = await kine.onClipHotkey();
+  out.clip = clip ? { pip: clip.pip, seconds: clip.durationSeconds } : null;
+  if (!clip?.pip) return;
+  const info = await probe(clip.pip.file);
+  out.pipInfo = info;
+  kine.openSettings('clips');
+  await sleep(1200);
+  const win: BrowserWindow | null = kine.settingsWindow;
+  if (!win || win.isDestroyed()) return;
+  const js = (code: string) => win.webContents.executeJavaScript(code);
+  await js(`(() => { const t = document.querySelector('.clip .thumb'); if (t) t.click(); return !!t; })()`);
+  await sleep(2000);
+  out.ui = await js(`({ pip: !!document.querySelector('.player-pip:not(.hidden)'), layers: [...document.querySelectorAll('.player-layers .layer-chip')].map((b) => b.textContent) })`);
+  await shot(win, 'pip-player');
+  // Prohodit s hrou.
+  await js(`(() => { const b = document.querySelector('.player-layers .layer-chip.swap'); if (b) b.click(); return !!b; })()`);
+  await sleep(1500);
+  const swapped = kine.library.get(clip.id);
+  out.swapped = !!swapped?.pip?.swapped;
+  out.swapUi = await js(`!!document.querySelector('.player-pip.swapped') && !document.querySelector('.player-pip-bg').classList.contains('hidden')`);
+  await shot(win, 'pip-player-swapped');
+  // Kopie k nahrání: zapečený prohozený obraz v obraze.
+  const baked = await kine.bakedFileFor(swapped);
+  const bakedInfo = await probe(baked.file);
+  out.baked = { file: baked.file, fresh: baked.fresh, info: bakedInfo };
+  await runFfmpeg(['-loglevel', 'error', '-y', '-ss', '1.5', '-i', baked.file, '-frames:v', '1', '-vf', 'scale=640:-2', join(outDir, 'pip-baked-swapped.png')]).catch(() => undefined);
+  // Zpátky a vyhodit z klipu.
+  await js(`(() => { const b = document.querySelector('.player-layers .layer-chip.swap'); if (b) b.click(); return !!b; })()`);
+  await sleep(1200);
+  const normal = kine.library.get(clip.id);
+  const bakedNormal = await kine.bakedFileFor(normal);
+  await runFfmpeg(['-loglevel', 'error', '-y', '-ss', '1.5', '-i', bakedNormal.file, '-frames:v', '1', '-vf', 'scale=640:-2', join(outDir, 'pip-baked.png')]).catch(() => undefined);
+  // Pixel rámečku (červený, 8 px při 1080 = ~6 px při 800): levý okraj okénka v půlce výšky.
+  const rawPx = await runFfmpeg(['-loglevel', 'error', '-ss', '1.5', '-i', bakedNormal.file, '-frames:v', '1', '-vf', `crop=2:2:${Math.round(normal.pip.x * (bakedInfo.width ?? 1280)) + 2}:${Math.round(normal.pip.y * (bakedInfo.height ?? 800)) + 20},format=rgb24`, '-f', 'rawvideo', '-']).catch(() => '');
+  out.framePixel = typeof rawPx === 'string' ? rawPx.length : 0;
+  await js(`(() => { const b = [...document.querySelectorAll('.player-layers .layer-chip')].find((x) => !x.classList.contains('swap') && x.querySelector('svg')); const pipChip = [...document.querySelectorAll('.player-layers .layer-chip')].filter((x) => !x.classList.contains('swap')).pop(); if (pipChip) pipChip.click(); return !!pipChip; })()`);
+  await sleep(1200);
+  const hidden = kine.library.get(clip.id);
+  out.hidden = !!hidden?.pip?.hidden;
+  const bakedHidden = await kine.bakedFileFor(hidden);
+  out.hiddenBakedIsOriginal = bakedHidden.file === hidden.file;
+  await shot(win, 'pip-player-hidden');
+
+  // Export na výšku s vlastním rozložením: obraz v obraze (v klipu schovaný) jde do exportu vrátit
+  // a roztáhnout přes celou šířku, výřez hry vlevo. Vrstva se položí do hotového 9:16 (s rámečkem).
+  await js(`(() => { const b = document.querySelector('.overlay .player-head .player-share'); if (b) b.click(); return !!b; })()`);
+  await sleep(1200);
+  await js(`(() => { const b = [...document.querySelectorAll('.social-tile')][0]; if (b) b.click(); return !!b; })()`);
+  await sleep(400);
+  await js(`(() => { const b = [...document.querySelectorAll('.social-crop button')][1]; if (b) b.click(); return !!b; })()`);
+  await sleep(400);
+  const layersUi = await js(`(() => { const box = document.querySelector('.social-layers'); const cb = document.querySelector('.social-layer[data-layer="pip"] input[type="checkbox"]'); const was = cb ? cb.checked : null; if (cb && !cb.checked) cb.click(); return { box: !!box, was }; })()`);
+  await sleep(400);
+  await js(`(() => { const r = document.querySelector('.social-layer[data-layer="pip"] input[type="range"]'); if (!r) return false; r.value = '100'; r.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await sleep(400);
+  await shot(win, 'pip-social-layers');
+  const exportDir = join(kine.settings.clipsDir(), 'Export');
+  const mp4s = () => (existsSync(exportDir) ? readdirSync(exportDir).filter((f) => f.endsWith('.mp4')) : []);
+  const beforeExport = new Set(mp4s());
+  await js(`(() => { const b = document.querySelector('.social-run'); if (b) b.click(); return !!b; })()`);
+  let exportDone = false;
+  for (let i = 0; i < 240 && !exportDone; i++) {
+    await sleep(250);
+    exportDone = await js(`!!document.querySelector('.social-done') || !!document.querySelector('.social-dialog .hint.warn[role="alert"]')`);
+  }
+  const exportError = await js(`(() => { const e = document.querySelector('.social-dialog .hint.warn[role="alert"]'); return e ? e.textContent : null; })()`);
+  const exported = mp4s().find((f) => !beforeExport.has(f)) ?? null;
+  const exportInfo = exported ? await probe(join(exportDir, exported)) : null;
+  // Rámeček obrazu v obraze (červený): ve sloupci uprostřed obrazu musí být červené řádky (vrstva přes celou šířku).
+  let framePx: number[] | null = null;
+  if (exported && exportInfo?.width && exportInfo.height) {
+    const W = exportInfo.width;
+    const H = exportInfo.height;
+    const raw = join(outDir, 'pip-social-px.raw');
+    await runFfmpeg(['-loglevel', 'error', '-ss', '1', '-i', join(exportDir, exported), '-frames:v', '1', '-vf', `crop=2:${H}:${Math.round(W / 2)}:0,format=rgb24`, '-f', 'rawvideo', raw]).catch(() => undefined);
+    if (existsSync(raw)) {
+      const px = readFileSync(raw);
+      for (let y = 0; y < H && !framePx; y++) {
+        const i = y * 2 * 3;
+        if (px[i] > 150 && px[i + 1] < 90 && px[i + 2] < 90) framePx = [px[i], px[i + 1], px[i + 2], y];
+      }
+    }
+    await runFfmpeg(['-loglevel', 'error', '-ss', '1', '-i', join(exportDir, exported), '-frames:v', '1', '-vf', 'scale=360:-2', join(outDir, 'pip-social-vertical.png')]).catch(() => undefined);
+  }
+  out.socialLayers = { ui: layersUi, error: exportError, file: exported, info: exportInfo, framePx };
+  await js(`(() => { const b = document.querySelector('.social-dialog .player-close'); if (b) b.click(); return !!b; })()`);
+  await sleep(400);
+
+  // Rychlý ovladač vysílání: zapnout v záložce Živě a otevřít malé okno.
+  await js(`(() => { const b = document.querySelector('.overlay .player-close'); if (b) b.click(); return !!b; })()`);
+  await sleep(400);
+  kine.settings.update({ liveQuickPanel: true });
+  kine.openSettings('live');
+  await sleep(1200);
+  const quickTab = await js(`(() => ({ panel: !!document.querySelector('.quick-panel'), tiles: document.querySelectorAll('.quick-panel .quick-tile').length, pip: [...document.querySelectorAll('.quick-panel .quick-tile')].some((b) => b.querySelector('.quick-label') && b.textContent && b.textContent.length > 0) }))()`);
+  await shot(win, 'quick-panel');
+  kine.openQuickWindow();
+  await sleep(2000);
+  const qw: BrowserWindow | null = kine.quickWindow;
+  const quickWin = qw && !qw.isDestroyed() ? await qw.webContents.executeJavaScript(`({ only: !!document.querySelector('.main.quick-only'), tiles: document.querySelectorAll('.quick-tile').length, side: !!document.querySelector('.side'), onTop: true })`) : null;
+  if (qw && !qw.isDestroyed()) {
+    out.quickOnTop = qw.isAlwaysOnTop();
+    await shot(qw, 'quick-window');
+    qw.close();
+  }
+  out.quick = { tab: quickTab, win: quickWin };
+  result.pipOk =
+    st?.state === 'on' &&
+    !!clip.pip &&
+    !!info.width &&
+    (out.ui as any)?.pip === true &&
+    out.swapped === true &&
+    out.swapUi === true &&
+    !!bakedInfo.width &&
+    bakedInfo.width === clip.width &&
+    out.hidden === true &&
+    out.hiddenBakedIsOriginal === true &&
+    layersUi?.box === true &&
+    !exportError &&
+    !!exportInfo &&
+    exportInfo.height === (exportInfo.width === 1080 ? 1920 : 1280) &&
+    !!framePx &&
+    framePx[0] > 150 &&
+    framePx[1] < 90 &&
+    framePx[2] < 90 &&
+    quickTab?.panel === true &&
+    quickTab.tiles >= 5 &&
+    quickWin?.only === true &&
+    quickWin.side === false &&
+    quickWin.tiles >= 5 &&
+    out.quickOnTop === true;
 }

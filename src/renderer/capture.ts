@@ -65,6 +65,12 @@ let micRecorder: MediaRecorder | null = null;
 let camRecorder: MediaRecorder | null = null;
 let camFeed: ClipCameraFeed | null = null;
 let camSendChain: Promise<void> = Promise.resolve();
+/** Obraz v obraze (druhý monitor / okno): vlastní snímání a čtvrtý recorder (jen obraz), stopa i pro vysílání. */
+let pipFeed: PipFeed | null = null;
+let pipRecorder: MediaRecorder | null = null;
+let pipSendChain: Promise<void> = Promise.resolve();
+/** Spustí recorder obrazu v obraze v běžící generaci (nastaví startRecorders). */
+let startPipRecorder: ((track: MediaStreamTrack) => void) | null = null;
 let generation = 0;
 let sendChain: Promise<void> = Promise.resolve();
 let micSendChain: Promise<void> = Promise.resolve();
@@ -692,6 +698,72 @@ class ClipCameraFeed {
   }
 }
 
+/**
+ * Obraz v obraze: druhé snímání (monitor / okno podle id zdroje z hlavního
+ * procesu), menší (nejvýš 1280×720, 30 fps) - je to okénko v rohu, ať
+ * kódování nebere výkon hře. Zavřené okno řekne hlavnímu procesu (ten
+ * počká, až se aplikace zase otevře, a pošle nové id).
+ */
+class PipFeed {
+  private track: MediaStreamTrack | null = null;
+  private stopped = false;
+  constructor(readonly sourceId: string) {}
+
+  async start(): Promise<MediaStreamTrack | null> {
+    const mandatory: Record<string, unknown> = { chromeMediaSource: 'desktop', chromeMediaSourceId: this.sourceId, maxWidth: 1280, maxHeight: 720, maxFrameRate: 30 };
+    try {
+      const media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory } as unknown as MediaTrackConstraints });
+      const track = media.getVideoTracks()[0] ?? null;
+      if (this.stopped) {
+        track?.stop();
+        return null;
+      }
+      this.track = track;
+      if (track) {
+        track.contentHint = 'detail';
+        const st = track.getSettings();
+        report({ type: 'pip-state', generation, state: 'on', width: st.width, height: st.height });
+        track.addEventListener('ended', () => {
+          if (this.stopped || this.track !== track) return;
+          report({ type: 'pip-state', generation, state: 'ended' });
+          live?.compositor?.setPipTrack(null);
+        });
+      }
+      return track;
+    } catch (e) {
+      if (!this.stopped) report({ type: 'pip-state', generation, state: 'error', message: String((e as Error)?.message ?? e).slice(0, 200) });
+      return null;
+    }
+  }
+
+  current(): MediaStreamTrack | null {
+    return this.track && this.track.readyState === 'live' ? this.track : null;
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.track?.stop();
+    this.track = null;
+  }
+}
+
+/** Obraz v obraze: jiný zdroj (nebo vypnout). Recorder a vysílání si vezmou novou stopu. */
+async function setPipSource(sourceId: string | null): Promise<void> {
+  if (pipFeed && pipFeed.sourceId === sourceId && pipFeed.current()) return;
+  if (pipRecorder && pipRecorder.state !== 'inactive') pipRecorder.stop();
+  pipRecorder = null;
+  pipFeed?.stop();
+  pipFeed = null;
+  live?.compositor?.setPipTrack(null);
+  if (!sourceId || !stream) return;
+  const feed = new PipFeed(sourceId);
+  pipFeed = feed;
+  const track = await feed.start();
+  if (!track || pipFeed !== feed) return;
+  startPipRecorder?.(track);
+  if (live?.compositor && live.scene.pip) live.compositor.setPipTrack(track);
+}
+
 /** Text chyby kamery (stejné klíče jako kompozitor: obsazená, není, zakázaná…). */
 function cameraErrorMessage(e: unknown): string {
   const name = (e as { name?: string })?.name ?? '';
@@ -875,12 +947,35 @@ function startRecorders(settings: Settings, gen: number) {
     // Od kdy kamera jede (může být později než obraz) - podle toho se její kousky srovnají s obrazem.
     report({ type: 'camera-started', generation: myGen, at: Date.now() });
   };
+  // Obraz v obraze: čtvrtý recorder (jen obraz, VP9/VP8 jako kamera), když je zdroj - nebo až přijde.
+  let pip: MediaRecorder | null = null;
+  let pipStopped: Promise<void> = Promise.resolve();
+  startPipRecorder = (track: MediaStreamTrack) => {
+    if (generation !== myGen || recorder !== rec) return;
+    if (pipRecorder && pipRecorder.state !== 'inactive') return;
+    const pipMime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : MediaRecorder.isTypeSupported('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8' : 'video/webm';
+    const r = new MediaRecorder(new MediaStream([track]), { mimeType: pipMime, videoBitsPerSecond: 3_000_000, videoKeyFrameIntervalDuration: 2000 } as MediaRecorderOptions);
+    r.ondataavailable = (e) => {
+      if (!e.data || e.data.size === 0) return;
+      const blob = e.data;
+      pipSendChain = pipSendChain.then(async () => {
+        const buffer = await blob.arrayBuffer();
+        bridge.chunk(myGen, buffer, 'pip');
+      });
+    };
+    r.onerror = (e) => report({ type: 'pip-state', generation: myGen, state: 'error', message: String((e as ErrorEvent).error ?? e) });
+    pipStopped = new Promise<void>((resolve) => (r.onstop = () => resolve()));
+    r.start(1000);
+    pip = r;
+    pipRecorder = r;
+    report({ type: 'pip-started', generation: myGen, at: Date.now() });
+  };
   // "stopped" až když dorazily poslední kousky VŠECH proudů - jinak by hlavní proces zavřel roury dřív.
   const stoppedMain = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
   const stoppedMic = mic ? new Promise<void>((resolve) => (mic!.onstop = () => resolve())) : Promise.resolve();
   void Promise.all([stoppedMain, stoppedMic])
-    .then(() => (cam ? camStopped : Promise.resolve()))
-    .then(() => Promise.all([sendChain, micSendChain, camSendChain]))
+    .then(() => Promise.all([cam ? camStopped : Promise.resolve(), pip ? pipStopped : Promise.resolve()]))
+    .then(() => Promise.all([sendChain, micSendChain, camSendChain, pipSendChain]))
     .then(() => report({ type: 'stopped', generation: myGen, at: Date.now() }));
 
   // Oba naráz, ať mají společný začátek (rozdíl se při stavbě klipu dorovná z časů kousků).
@@ -895,6 +990,9 @@ function startRecorders(settings: Settings, gen: number) {
     if (track) startCam(track);
     camFeed.onTrack = (t) => startCam(t);
   }
+  // Obraz v obraze, který už běží (nová generace po klipu) - recorder hned.
+  const pipTrack = pipFeed?.current();
+  if (pipTrack) startPipRecorder(pipTrack);
   const size = videoSize();
   report({
     type: 'started',
@@ -954,10 +1052,13 @@ function stopRecorders() {
   if (recorder && recorder.state !== 'inactive') recorder.stop();
   if (micRecorder && micRecorder.state !== 'inactive') micRecorder.stop();
   if (camRecorder && camRecorder.state !== 'inactive') camRecorder.stop();
+  if (pipRecorder && pipRecorder.state !== 'inactive') pipRecorder.stop();
   if (camFeed) camFeed.onTrack = null;
+  startPipRecorder = null;
   recorder = null;
   micRecorder = null;
   camRecorder = null;
+  pipRecorder = null;
 }
 
 // ---- živé vysílání ----------------------------------------------------------------------------
@@ -986,7 +1087,11 @@ const EMPTY_SCENE: LiveScene = { camera: null, brb: false, brbText: '', micMuted
 /** Změna scény za běhu: kamera, "Hned jsem zpět", ztlumený mikrofon - bez nového recorderu. */
 function applyLiveScene(session: LiveSession, scene: LiveScene) {
   session.scene = scene;
-  if (session.compositor) session.compositor.setScene(scene);
+  if (session.compositor) {
+    session.compositor.setScene(scene);
+    // Obraz v obraze jen ve scénách, které ho chtějí (a když běží).
+    session.compositor.setPipTrack(scene.pip ? pipFeed?.current() ?? null : null);
+  }
   else {
     // Bez skládání: "Hned jsem zpět" / scéna s textem / jen kamera = černý obraz (hra není vidět); kamera nejde.
     session.video.enabled = !scene.brb && typeof scene.screenText !== 'string' && !scene.cameraFull;
@@ -1037,6 +1142,7 @@ async function startLive(gen: number, preset: LivePreset, wanted: LiveAudio = { 
       if (scene.camera) report({ type: 'live-warning', generation: gen, kind: 'camera', message: `camera-unsupported: ${String(e)}` });
     }
   }
+  if (compositor && scene.pip) compositor.setPipTrack(pipFeed?.current() ?? null);
   const outVideo = compositor ? compositor.track : video;
   // Zvuk: hra + mikrofon do jedné stopy (RTMP má jen jednu), hlasitosti jako u klipů.
   const ctx = new AudioContext({ sampleRate: 48000 });
@@ -1135,6 +1241,9 @@ function stopAll() {
   stopPreviewTap();
   // Odbočka pro hlasové povely visí na mikrofonu, který se teď zavře (po startu se napojí na nový).
   voiceTap.stop();
+  // Obraz v obraze se po startu otevře znovu (hlavní proces pošle povel "pip").
+  pipFeed?.stop();
+  pipFeed = null;
   stopRecorders();
   stopMeters();
   stopNativeLoopback();
@@ -1427,6 +1536,10 @@ bridge.onCommand(async (command: CaptureCommand) => {
   if (command.type === 'voice') {
     voiceWanted = command.on;
     await syncVoiceTap();
+    return;
+  }
+  if (command.type === 'pip') {
+    await setPipSource(command.sourceId).catch((e) => report({ type: 'pip-state', generation, state: 'error', message: String((e as Error)?.message ?? e) }));
     return;
   }
   if (command.type === 'source') {

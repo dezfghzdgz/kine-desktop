@@ -1,20 +1,25 @@
 import type { Clip } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import {
+  SOCIAL_LAYER_DEFAULTS,
+  SOCIAL_LAYER_MIN_W,
   SOCIAL_OUTRO_SECONDS,
   SOCIAL_UPLOAD_URLS,
   SOCIAL_VERTICAL_MAX_SECONDS,
   defaultSocialCorner,
   socialDescription,
   socialFrameSize,
+  socialLayerPos,
   socialSiteHost,
   socialWatermarkRect,
   type SocialCorner,
+  type SocialLayerPos,
   type SocialSite,
   type SocialTarget,
 } from '../shared/social';
 import { clear, errorText, fileUrl, formatBytes, h } from './ui';
 import { icon, type IconName } from './icons';
+import { cameraRect, pipRect } from '../shared/liveLayout';
 
 /**
  * Export na sítě: klip pro YouTube (16:9) nebo na výšku pro Shorts /
@@ -33,11 +38,16 @@ import { icon, type IconName } from './icons';
  */
 type T = (key: Key, vars?: Record<string, string | number>) => string;
 type Crop = 'blur' | 'left' | 'center' | 'right';
+type LayerKey = 'camera' | 'pip';
 type Result = { file: string; sizeBytes: number; seconds: number; width: number; height: number };
 
 export type SocialExportRequest = {
   target: SocialTarget;
   crop?: Crop;
+  /** Vlastní poloha výřezu na výšku (0 = vlevo, 1 = vpravo). */
+  cropPos?: number | null;
+  /** Na výšku: kamera a obraz v obraze, jak je hráč rozmístil; null = vrstva v exportu nebude. */
+  layout?: { camera: SocialLayerPos | null; pip: SocialLayerPos | null };
   start?: number;
   end?: number;
   watermark?: { png: Uint8Array; corner?: SocialCorner } | null;
@@ -51,6 +61,10 @@ export type SocialExportOptions = {
   range?: { start: number; end: number } | null;
   /** Přihlášený hráč (na vodoznak a kartu); null = jen Kine a playkine.com. */
   username: string | null;
+  /** Účet: přihlášený s přezdívkou / jen s náhradním jménem / nepřihlášený - podle toho výzva v dialogu. */
+  account?: 'ok' | 'pick' | 'none';
+  /** Otevřít Účet (přihlášení, přezdívka) - dialog se zavře. */
+  onAccount?: () => void;
   siteUrl: string;
   run: (clip: Clip, request: SocialExportRequest) => Promise<Result>;
   onProgress: (cb: (p: { id: string; percent: number }) => void) => () => void;
@@ -60,11 +74,11 @@ export type SocialExportOptions = {
   onClose?: () => void;
 };
 
-type Prefs = { target: SocialTarget; crop: Crop; watermark: boolean; outro: boolean; corner: Record<SocialTarget, SocialCorner> };
+type Prefs = { target: SocialTarget; crop: Crop; watermark: boolean; outro: boolean; corner: Record<SocialTarget, SocialCorner>; layout: Record<LayerKey, SocialLayerPos> };
 const PREFS_KEY = 'kine.socialExport';
 
 function loadPrefs(): Prefs {
-  const base: Prefs = { target: 'vertical', crop: 'blur', watermark: true, outro: true, corner: { youtube: defaultSocialCorner('youtube'), vertical: defaultSocialCorner('vertical') } };
+  const base: Prefs = { target: 'vertical', crop: 'blur', watermark: true, outro: true, corner: { youtube: defaultSocialCorner('youtube'), vertical: defaultSocialCorner('vertical') }, layout: { camera: { ...SOCIAL_LAYER_DEFAULTS.camera }, pip: { ...SOCIAL_LAYER_DEFAULTS.pip } } };
   try {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null');
     if (!raw || typeof raw !== 'object') return base;
@@ -78,6 +92,8 @@ function loadPrefs(): Prefs {
         youtube: corners.includes(raw.corner?.youtube) ? raw.corner.youtube : base.corner.youtube,
         vertical: corners.includes(raw.corner?.vertical) ? raw.corner.vertical : base.corner.vertical,
       },
+      // Rozložení kamery a obrazu v obraze na výšku si appka pamatuje - streamer ho nastaví jednou.
+      layout: { camera: socialLayerPos(raw.layout?.camera, SOCIAL_LAYER_DEFAULTS.camera), pip: socialLayerPos(raw.layout?.pip, SOCIAL_LAYER_DEFAULTS.pip) },
     };
   } catch {
     return base;
@@ -261,6 +277,14 @@ export function openSocialExport(o: SocialExportOptions): { close: () => void } 
   const brand = brandColor();
   let watermark: HTMLCanvasElement | null = null;
   let thumb: HTMLImageElement | null = null;
+  /** Vlastní poloha výřezu na výšku (hráč posunul obraz v náhledu); null = podle tlačítka. */
+  let cropPos: number | null = null;
+  /** Kamera / obraz v obraze nahrané zvlášť - na výšku si je hráč rozmístí sám. */
+  const hasLayer: Record<LayerKey, boolean> = { camera: !!clip.camera, pip: !!clip.pip };
+  const layerOn: Record<LayerKey, boolean> = { camera: !!clip.camera && !clip.camera.hidden, pip: !!clip.pip && !clip.pip.hidden };
+  let selected: LayerKey | null = null;
+  /** Snímek z kamery / obrazu v obraze do náhledu (video zastavené na začátku výběru). */
+  const layerMedia: Partial<Record<LayerKey, HTMLVideoElement>> = {};
 
   const overlay = h('div', { class: 'overlay upload-overlay social-overlay', onclick: (e: Event) => e.target === overlay && !busy && close() });
   const box = h('div', { class: 'player-box upload-dialog social-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('socialTitle') });
@@ -274,6 +298,10 @@ export function openSocialExport(o: SocialExportOptions): { close: () => void } 
   function close() {
     if (!overlay.isConnected) return;
     overlay.remove();
+    for (const v of Object.values(layerMedia)) {
+      v.removeAttribute('src');
+      v.load();
+    }
     unsubscribe();
     window.removeEventListener('keydown', onKey, true);
     if (current === handle) current = null;
@@ -299,7 +327,8 @@ export function openSocialExport(o: SocialExportOptions): { close: () => void } 
   /** Náhled: snímek klipu ve formátu výsledku a vodoznak tam, kam ho dá ffmpeg; vedle závěrečná karta. */
   function drawPreviews() {
     const f = frame();
-    const boxH = 240;
+    // Na výšku větší náhled - kameru a obraz v obraze v něm jde tahat myší.
+    const boxH = prefs.target === 'vertical' ? 340 : 240;
     const scale = boxH / f.h;
     const pw = Math.round(f.w * scale);
     for (const c of [previewCanvas, outroCanvas]) {
@@ -324,10 +353,12 @@ export function openSocialExport(o: SocialExportOptions): { close: () => void } 
         const fh = (c.width / thumb.naturalWidth) * thumb.naturalHeight;
         ctx.drawImage(thumb, 0, (c.height - fh) / 2, c.width, fh);
       } else {
-        drawCover(ctx, thumb, 0, 0, c.width, c.height, prefs.crop === 'left' ? 0 : prefs.crop === 'right' ? 1 : 0.5);
+        drawCover(ctx, thumb, 0, 0, c.width, c.height, cropK());
       }
+      if (useLayers()) drawLayers(ctx, k, f, c === previewCanvas);
       return ctx;
     };
+    previewCanvas.classList.toggle('interactive', useLayers() || (prefs.target === 'vertical' && prefs.crop !== 'blur'));
     const ctx = drawBase(previewCanvas);
     if (prefs.watermark) {
       watermark ??= drawWatermark(o.username, o.siteUrl, brand);
@@ -352,7 +383,182 @@ export function openSocialExport(o: SocialExportOptions): { close: () => void } 
     } else drawBase(outroCanvas);
   }
 
+  /** Kde se obraz hry vodorovně řízne (0 = vlevo, 1 = vpravo). */
+  function cropK(): number {
+    if (cropPos !== null) return cropPos;
+    return prefs.crop === 'left' ? 0 : prefs.crop === 'right' ? 1 : 0.5;
+  }
+  /** Vrstvy zvlášť (jen na výšku a jen když klip kameru / obraz v obraze má). */
+  function useLayers(): boolean {
+    return prefs.target === 'vertical' && (hasLayer.camera || hasLayer.pip);
+  }
+  /** Obdélník vrstvy ve výsledném obrazu (px) - stejné funkce jako ffmpeg v hlavním procesu. */
+  function layerRect(key: LayerKey, f: { w: number; h: number }): { x: number; y: number; w: number; h: number; radius: number; sx: number; sy: number; sw: number; sh: number; cw: number; ch: number } | null {
+    const p = prefs.layout[key];
+    if (key === 'camera' && clip.camera) {
+      const cw = clip.camera.width ?? 1280;
+      const ch = clip.camera.height ?? 720;
+      return { ...cameraRect(f.w, f.h, cw, ch, { position: 'bottom-right', size: 'medium', shape: clip.camera.shape, width: p.w, x: p.x, y: p.y, maxWidth: 1 }), cw, ch };
+    }
+    if (key === 'pip' && clip.pip) {
+      const cw = clip.pip.width ?? 1280;
+      const ch = clip.pip.height ?? 720;
+      const r = pipRect(f.w, f.h, cw / ch, { ...p, maxW: 1 });
+      return { ...r, radius: 0, sx: 0, sy: 0, sw: cw, sh: ch, cw, ch };
+    }
+    return null;
+  }
+  function drawLayers(ctx: CanvasRenderingContext2D, k: number, f: { w: number; h: number }, live: boolean) {
+    for (const key of ['pip', 'camera'] as LayerKey[]) {
+      if (!layerOn[key]) continue;
+      const r = layerRect(key, f);
+      if (!r) continue;
+      const v = layerMedia[key];
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(r.x * k, r.y * k, r.w * k, r.h * k, r.radius * k);
+      ctx.clip();
+      if (v && v.readyState >= 2 && v.videoWidth > 0) {
+        if (key === 'camera' && clip.camera?.mirror) {
+          ctx.translate((2 * r.x + r.w) * k, 0);
+          ctx.scale(-1, 1);
+        }
+        // Výřez kamery (kruh = čtverec ze středu) je v px záznamu - přepočet na skutečný rozměr videa.
+        const fx = v.videoWidth / r.cw;
+        const fy = v.videoHeight / r.ch;
+        ctx.drawImage(v, r.sx * fx, r.sy * fy, r.sw * fx, r.sh * fy, r.x * k, r.y * k, r.w * k, r.h * k);
+      } else {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+        ctx.fillRect(r.x * k, r.y * k, r.w * k, r.h * k);
+      }
+      ctx.restore();
+      if (live) {
+        ctx.save();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = selected === key ? brand : 'rgba(255, 255, 255, 0.75)';
+        ctx.setLineDash(selected === key ? [] : [6, 4]);
+        ctx.beginPath();
+        ctx.roundRect(r.x * k + 1, r.y * k + 1, r.w * k - 2, r.h * k - 2, Math.max(0, r.radius * k - 1));
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+  function loadLayer(key: LayerKey, file: string, offsetMs: number) {
+    const v = document.createElement('video');
+    v.muted = true;
+    v.preload = 'auto';
+    v.addEventListener('loadeddata', () => {
+      // Čas v záznamu vrstvy = čas v klipu minus kde vrstva začíná.
+      v.currentTime = Math.max(0, Math.min((v.duration || 1) - 0.05, start + 0.5 - offsetMs / 1000));
+    });
+    v.addEventListener('seeked', () => {
+      if (overlay.isConnected) drawPreviews();
+    });
+    v.src = fileUrl(file);
+    layerMedia[key] = v;
+  }
+  if (clip.camera) loadLayer('camera', clip.camera.file, clip.camera.offsetMs);
+  if (clip.pip) loadLayer('pip', clip.pip.file, clip.pip.offsetMs);
+
+  /**
+   * Tažení v náhledu: chytit kameru / obraz v obraze = přesunout (kolečko
+   * = velikost), chytit hru = posunout výřez do strany. Plná kontrola nad
+   * tím, co ve videu na výšku bude.
+   */
+  function previewPoint(e: { clientX: number; clientY: number }): { x: number; y: number; scale: number } {
+    const box = previewCanvas.getBoundingClientRect();
+    const scale = box.height / frame().h;
+    return { x: (e.clientX - box.left) / scale, y: (e.clientY - box.top) / scale, scale };
+  }
+  function layerAt(x: number, y: number): LayerKey | null {
+    if (!useLayers()) return null;
+    for (const key of ['camera', 'pip'] as LayerKey[]) {
+      if (!layerOn[key]) continue;
+      const r = layerRect(key, frame());
+      if (r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return key;
+    }
+    return null;
+  }
+  previewCanvas.addEventListener('pointerdown', (e) => {
+    if (busy || e.button !== 0 || prefs.target !== 'vertical') return;
+    const f = frame();
+    const p0 = previewPoint(e);
+    const key = layerAt(p0.x, p0.y);
+    let move: ((ev: PointerEvent) => void) | null = null;
+    if (key) {
+      selected = key;
+      const r0 = layerRect(key, f)!;
+      move = (ev) => {
+        const p = previewPoint(ev);
+        const pos = prefs.layout[key];
+        pos.x = Math.min(Math.max(0, (f.w - r0.w) / f.w), Math.max(0, (r0.x + p.x - p0.x) / f.w));
+        pos.y = Math.min(Math.max(0, (f.h - r0.h) / f.h), Math.max(0, (r0.y + p.y - p0.y) / f.h));
+        drawPreviews();
+      };
+    } else if (prefs.crop !== 'blur' && thumb && thumb.naturalWidth > 0) {
+      selected = null;
+      // Hra přes celou výšku: přebývá (šířka obrazu - šířka 9:16) - o tolik jde výřez posunout.
+      const shownW = (f.h * thumb.naturalWidth) / thumb.naturalHeight;
+      const free = shownW - f.w;
+      if (free <= 1) return;
+      const k0 = cropK();
+      // Obraz se táhne "za ruku": doprava = víc z levé části.
+      move = (ev) => {
+        cropPos = Math.min(1, Math.max(0, k0 - (previewPoint(ev).x - p0.x) / free));
+        drawPreviews();
+      };
+    } else return;
+    e.preventDefault();
+    previewCanvas.setPointerCapture(e.pointerId);
+    previewCanvas.classList.add('dragging');
+    drawPreviews();
+    const up = () => {
+      previewCanvas.classList.remove('dragging');
+      previewCanvas.removeEventListener('pointermove', move!);
+      previewCanvas.removeEventListener('pointerup', up);
+      previewCanvas.removeEventListener('pointercancel', up);
+      savePrefs(prefs);
+      result = null;
+      render();
+    };
+    previewCanvas.addEventListener('pointermove', move!);
+    previewCanvas.addEventListener('pointerup', up);
+    previewCanvas.addEventListener('pointercancel', up);
+  });
+  previewCanvas.addEventListener(
+    'wheel',
+    (e) => {
+      if (busy) return;
+      const p = previewPoint(e);
+      const key = layerAt(p.x, p.y);
+      if (!key) return;
+      e.preventDefault();
+      selected = key;
+      resizeLayer(key, prefs.layout[key].w * (e.deltaY < 0 ? 1.06 : 1 / 1.06));
+    },
+    { passive: false }
+  );
+  /** Nová šířka vrstvy; střed zůstane, kde byl. */
+  function resizeLayer(key: LayerKey, w: number) {
+    const f = frame();
+    const before = layerRect(key, f);
+    const pos = prefs.layout[key];
+    pos.w = Math.min(1, Math.max(SOCIAL_LAYER_MIN_W, w));
+    const after = layerRect(key, f);
+    if (before && after) {
+      pos.x = Math.min(Math.max(0, (f.w - after.w) / f.w), Math.max(0, (before.x + before.w / 2 - after.w / 2) / f.w));
+      pos.y = Math.min(Math.max(0, (f.h - after.h) / f.h), Math.max(0, (before.y + before.h / 2 - after.h / 2) / f.h));
+    }
+    savePrefs(prefs);
+    result = null;
+    drawPreviews();
+    const slider = box.querySelector(`.social-layer[data-layer="${key}"] input[type="range"]`) as HTMLInputElement | null;
+    if (slider) slider.value = String(Math.round(pos.w * 100));
+  }
+
   function setPrefs(patch: Partial<Prefs>) {
+    if ('crop' in patch) cropPos = null;
     Object.assign(prefs, patch);
     savePrefs(prefs);
     if (!descriptionEdited) description = socialDescription({ title: clip.title, game: clip.game, target: prefs.target, siteUrl: o.siteUrl, username: o.username, line: t('socialDescLine') });
@@ -375,6 +581,10 @@ export function openSocialExport(o: SocialExportOptions): { close: () => void } 
       const request: SocialExportRequest = {
         target: prefs.target,
         crop: prefs.target === 'vertical' ? prefs.crop : undefined,
+        cropPos: prefs.target === 'vertical' && prefs.crop !== 'blur' ? cropPos : null,
+        layout: useLayers()
+          ? { camera: hasLayer.camera && layerOn.camera ? { ...prefs.layout.camera } : null, pip: hasLayer.pip && layerOn.pip ? { ...prefs.layout.pip } : null }
+          : undefined,
         start,
         end,
         watermark: prefs.watermark ? { png: await pngBytes(watermark), corner: prefs.corner[prefs.target] } : null,
@@ -441,6 +651,59 @@ export function openSocialExport(o: SocialExportOptions): { close: () => void } 
           )
         )
       : null;
+    const layerNames: Record<LayerKey, Key> = { camera: 'socialLayerCamera', pip: 'socialLayerPip' };
+    const layersBox =
+      vertical && useLayers()
+        ? h(
+            'div',
+            { class: 'social-layers' },
+            h('div', { class: 'row social-layers-head' }, h('b', {}, t('socialLayers')), h('button', {
+              class: 'small quiet',
+              disabled: busy,
+              onclick: () => {
+                prefs.layout = { camera: { ...SOCIAL_LAYER_DEFAULTS.camera }, pip: { ...SOCIAL_LAYER_DEFAULTS.pip } };
+                cropPos = null;
+                setPrefs({});
+              },
+            }, icon('refresh', 13), t('socialLayersReset'))),
+            ...(['camera', 'pip'] as LayerKey[])
+              .filter((key) => hasLayer[key])
+              .map((key) =>
+                h(
+                  'div',
+                  { class: `social-layer ${selected === key ? 'selected' : ''}`, 'data-layer': key },
+                  h('label', { class: 'check' }, h('input', {
+                    type: 'checkbox',
+                    checked: layerOn[key],
+                    disabled: busy,
+                    onchange: (e: Event) => {
+                      layerOn[key] = (e.target as HTMLInputElement).checked;
+                      selected = layerOn[key] ? key : null;
+                      result = null;
+                      render();
+                    },
+                  }), h('span', {}, t(layerNames[key]))),
+                  h('input', {
+                    type: 'range',
+                    min: String(Math.round(SOCIAL_LAYER_MIN_W * 100)),
+                    max: '100',
+                    step: '1',
+                    value: String(Math.round(prefs.layout[key].w * 100)),
+                    disabled: busy || !layerOn[key],
+                    title: t('socialLayerSize'),
+                    'aria-label': `${t(layerNames[key])}: ${t('socialLayerSize')}`,
+                    oninput: (e: Event) => {
+                      selected = key;
+                      resizeLayer(key, Number((e.target as HTMLInputElement).value) / 100);
+                    },
+                  })
+                )
+              ),
+            h('p', { class: 'hint', style: 'margin:0' }, t('socialLayersHint'))
+          )
+        : vertical && prefs.crop !== 'blur'
+          ? h('p', { class: 'hint', style: 'margin:0' }, t('socialCropDragHint'))
+          : null;
     const tooLong = vertical && length > SOCIAL_VERTICAL_MAX_SECONDS + 0.5;
     const status = busy
       ? h('div', { class: 'social-progress', role: 'status' }, h('div', { class: 'bar' }, h('span', { style: `width:${percent}%` })), h('span', { class: 'faint' }, t('socialWorking', { percent })))
@@ -503,6 +766,16 @@ export function openSocialExport(o: SocialExportOptions): { close: () => void } 
           h('figure', {}, previewCanvas, h('figcaption', { class: 'faint' }, t('socialPreviewClip'))),
           h('figure', { class: prefs.outro ? '' : 'off' }, outroCanvas, h('figcaption', { class: 'faint' }, t('socialPreviewOutro', { seconds: SOCIAL_OUTRO_SECONDS })))
         ),
+        layersBox,
+        o.account && o.account !== 'ok' && o.onAccount
+          ? h(
+              'div',
+              { class: 'social-account-note' },
+              icon('user', 15),
+              h('span', {}, t(o.account === 'none' ? 'socialNeedLogin' : 'socialNeedName')),
+              h('button', { class: 'small', disabled: busy, onclick: () => { close(); o.onAccount?.(); } }, t(o.account === 'none' ? 'socialLoginButton' : 'socialNameButton'))
+            )
+          : null,
         flag(
           t('socialWatermark'),
           o.username ? t('socialWatermarkHint', { name: `@${o.username}` }) : t('socialWatermarkHintAnon'),

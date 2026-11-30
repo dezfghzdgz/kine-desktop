@@ -11,6 +11,25 @@ import { OFFICIAL_SITE, isOfficialSite } from './kineClient';
 export type SocialTarget = 'youtube' | 'vertical';
 export type SocialCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 export const SOCIAL_CORNERS: readonly SocialCorner[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
+/** Poloha vrstvy ve videu na výšku: levý horní roh a šířka jako podíl obrazu 9:16. */
+export type SocialLayerPos = { x: number; y: number; w: number };
+/**
+ * Výchozí rozložení na výšku: kamera nahoře uprostřed (nad hrou, pod
+ * vodoznakem), obraz v obraze dole nad popisem TikToku. Hráč si je pak
+ * v náhledu přetáhne, kam chce (pamatuje se).
+ */
+export const SOCIAL_LAYER_DEFAULTS: Readonly<Record<'camera' | 'pip', SocialLayerPos>> = {
+  camera: { x: 0.275, y: 0.17, w: 0.45 },
+  pip: { x: 0.2, y: 0.66, w: 0.6 },
+};
+/** Šířka vrstvy na výšku: od 10 % do celé šířky. */
+export const SOCIAL_LAYER_MIN_W = 0.1;
+/** Srovná polohu vrstvy z uložených voleb (rozbitá čísla = výchozí). */
+export function socialLayerPos(raw: unknown, fallback: SocialLayerPos): SocialLayerPos {
+  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const n = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+  return { x: n(r.x, 0, 1, fallback.x), y: n(r.y, 0, 1, fallback.y), w: n(r.w, SOCIAL_LAYER_MIN_W, 1, fallback.w) };
+}
 /** Délka závěrečné karty (s). */
 export const SOCIAL_OUTRO_SECONDS = 2.5;
 /** Nejdelší video na výšku, které vezmou Shorts a Reels (TikTok víc) - jen upozornění v okně. */

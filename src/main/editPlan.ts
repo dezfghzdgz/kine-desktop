@@ -3,7 +3,7 @@
  * argumentů pro sestřih několika klipů do jednoho a pro export GIFu.
  */
 
-import { cameraRect, type CameraRect } from '../shared/liveLayout';
+import { cameraRect, pipRect, type CameraRect } from '../shared/liveLayout';
 import { SOCIAL_OUTRO_SECONDS, socialFrameSize, socialWatermarkLayout, type SocialCorner, type SocialTarget } from '../shared/social';
 import type { LiveCameraShape } from '../shared/types';
 
@@ -150,7 +150,7 @@ export function progressPercent(line: string, totalSeconds: number): number | nu
 export type VerticalMode = 'left' | 'center' | 'right' | 'blur';
 
 /** Filtr ffmpeg pro výřez na výšku; null = bez výřezu. */
-export function verticalCropFilter(anchor: VerticalMode | undefined | null): string | null {
+export function verticalCropFilter(anchor: VerticalMode | undefined | null, pos?: number | null): string | null {
   if (!anchor) return null;
   // Šířka 9:16 sudá (yuv420p chce sudé rozměry); když je obraz už užší, nechá se celý.
   const w = "'trunc(min(iw,ih*9/16)/2)*2'";
@@ -162,7 +162,9 @@ export function verticalCropFilter(anchor: VerticalMode | undefined | null): str
       "[bgb][fgs]overlay=x='(W-w)/2':y='(H-h)/2'",
     ].join(';');
   }
-  const k = anchor === 'left' ? '0' : anchor === 'right' ? '1' : '0.5';
+  // Vlastní poloha výřezu (hráč ho v náhledu posunul): 0 = úplně vlevo, 1 = vpravo.
+  const custom = typeof pos === 'number' && Number.isFinite(pos) ? Math.min(1, Math.max(0, pos)) : null;
+  const k = custom !== null ? custom.toFixed(4) : anchor === 'left' ? '0' : anchor === 'right' ? '1' : '0.5';
   // ow = šířka výstupu.
   return `crop=w=${w}:h=ih:x='(iw-ow)*${k}':y=0`;
 }
@@ -447,6 +449,8 @@ export type TrimPlanOptions = {
   /** Datový tok obrazu (Mb/s) pro WebM - stejný jako při nahrávání. */
   videoMbps: number;
   vertical?: VerticalMode;
+  /** Vlastní vodorovná poloha výřezu na výšku (0-1); null = podle `vertical`. */
+  cropPos?: number | null;
   audio?: AudioChoice;
   audioTracks?: AudioTrackKind[];
   /** Rychlost (0,5 = zpomalení na polovinu, 2 = dvakrát rychleji). */
@@ -462,6 +466,8 @@ export type TrimPlanOptions = {
   sourceHeight?: number | null;
   /** Kamera nahraná zvlášť (Clip.camera) - zapeče se do obrazu podle polohy a velikosti. */
   camera?: CameraBake | null;
+  /** Obraz v obraze nahraný zvlášť (Clip.pip) - pod kamerou; prohozený = velký je on a hra v okénku. */
+  pip?: PipBake | null;
   /** Jen první (smíchaná) zvuková stopa - kopie k nahrání na Kine z klipu se samostatnými stopami. */
   firstAudioOnly?: boolean;
   webm: boolean;
@@ -483,11 +489,113 @@ export type CameraBake = {
   /** Rozměr obrazu kamery (px), když je známý - jinak se počítá 16:9. */
   width?: number | null;
   height?: number | null;
+  /** Rámeček (šířka px při výšce 1080, barva, vlastní obrázek); null = bez. */
+  frame?: FrameBake | null;
+  /** Největší šířka (podíl obrazu) - export na výšku dovolí celou šířku. */
+  maxW?: number | null;
 };
+
+/** Rámeček k zapečení: čára v barvě, nebo vlastní obrázek (PNG přes celý obdélník). */
+export type FrameBake = { width: number; color: string; image: string | null };
+
+/** Obraz v obraze k zapečení (Clip.pip). */
+export type PipBake = {
+  file: string;
+  offsetMs: number;
+  x: number;
+  y: number;
+  w: number;
+  width?: number | null;
+  height?: number | null;
+  /** Prohozený s hlavním obrazem: velký je obraz v obraze a hra je v jeho okénku. */
+  swapped?: boolean;
+  frame?: FrameBake | null;
+  /** Největší šířka (podíl obrazu) - export na výšku dovolí celou šířku. */
+  maxW?: number | null;
+};
+
+/** Barva pro ffmpeg (0xRRGGBB) z #rrggbb; nesmysl = bílá. */
+export function ffColor(color: string | null | undefined): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(color ?? '').trim());
+  return m ? `0x${m[1].toLowerCase()}` : '0xffffff';
+}
+
+/** Šířka čáry rámečku v px výsledku (nastavení je px při výšce 1080). */
+export function frameLineWidth(frame: FrameBake | null | undefined, frameH: number): number {
+  if (!frame || !(frame.width > 0)) return 0;
+  return Math.max(1, Math.round((frame.width * frameH) / 1080));
+}
+
+/**
+ * Filtry rámečku kolem obdélníku (kamera / obraz v obraze), řetězené za `inLabel`:
+ * vlastní obrázek (vstup `imageIndex`) se natáhne přes obdélník, jinak čára
+ * uvnitř obdélníku (drawbox), u kruhu a zaoblených rohů prstenec kolem (barevný
+ * tvar o kousek větší pod kamerou - to řeší `ringFilter`). Vrací nové řetězy a výstupní štítek.
+ */
+export function frameFilters(inLabel: string, outLabel: string, rect: { x: number; y: number; w: number; h: number; radius: number }, frame: FrameBake | null | undefined, frameH: number, imageIndex: number | null, tag: string): { chains: string[]; label: string } {
+  if (!frame) return { chains: [], label: inLabel };
+  if (frame.image && imageIndex !== null) {
+    return {
+      chains: [
+        `[${imageIndex}:v]format=rgba,scale=${Math.max(2, Math.round(rect.w))}:${Math.max(2, Math.round(rect.h))}[${tag}img]`,
+        `${inLabel}[${tag}img]overlay=x=${Math.round(rect.x)}:y=${Math.round(rect.y)}:eof_action=repeat:format=auto${outLabel}`,
+      ],
+      label: outLabel,
+    };
+  }
+  const t = frameLineWidth(frame, frameH);
+  if (t <= 0 || rect.radius > 0) return { chains: [], label: inLabel };
+  return { chains: [`${inLabel}drawbox=x=${Math.round(rect.x)}:y=${Math.round(rect.y)}:w=${Math.round(rect.w)}:h=${Math.round(rect.h)}:color=${ffColor(frame.color)}:t=${t}${outLabel}`], label: outLabel };
+}
+
+/**
+ * Prstenec kolem kulaté / zaoblené kamery: barevný tvar o šířku čáry větší
+ * (maska jako u kamery), položí se POD kameru. null = není potřeba (obdélník
+ * má čáru přes drawbox, vlastní obrázek jde navrch).
+ */
+export function ringFilter(rect: { x: number; y: number; w: number; h: number; radius: number }, frame: FrameBake | null | undefined, frameH: number, tag: string): { filter: string; x: number; y: number } | null {
+  if (!frame || frame.image || rect.radius <= 0) return null;
+  const t = frameLineWidth(frame, frameH);
+  if (t <= 0) return null;
+  const w = Math.max(2, Math.round(rect.w) + 2 * t);
+  const h = Math.max(2, Math.round(rect.h) + 2 * t);
+  const alpha = roundedAlphaExpr(w, h, rect.radius + t);
+  return {
+    filter: [
+      `color=c=${ffColor(frame.color)}:s=${w}x${h}:r=1:d=1,format=rgba[${tag}col]`,
+      `color=c=black:s=${w}x${h}:r=1:d=1,format=gray,geq=lum='${alpha}'[${tag}mask]`,
+      `[${tag}col][${tag}mask]alphamerge,loop=loop=-1:size=1:start=0[${tag}ring]`,
+    ].join(';'),
+    x: Math.round(rect.x) - t,
+    y: Math.round(rect.y) - t,
+  };
+}
+
+/**
+ * Filtry obrazu v obraze: čas (kde v klipu začíná, posun o začátek výběru,
+ * rychlost) a velikost - `[N:v]` -> `[outLabel]`. `fill` = přes celý obraz
+ * (prohozený: velký je on) - pak se doplní černou před začátkem a podrží po konci.
+ */
+export function pipChain(pip: PipBake, inputIndex: number, outLabel: string, size: { w: number; h: number }, startSeconds = 0, speed = 1, fill = false, totalSeconds = 0): string {
+  const k = normalizeSpeed(speed);
+  const shift = (Number.isFinite(pip.offsetMs) ? pip.offsetMs : 0) / 1000 - Math.max(0, startSeconds);
+  const steps: string[] = [];
+  if (shift < 0) steps.push(`trim=start=${(-shift).toFixed(3)}`, `setpts=(PTS-STARTPTS)/${k}`);
+  else steps.push(`setpts=(PTS-STARTPTS)/${k}`);
+  if (fill) {
+    steps.push(`scale=${size.w}:${size.h}:force_original_aspect_ratio=decrease`, `pad=${size.w}:${size.h}:(ow-iw)/2:(oh-ih)/2:color=black`, 'setsar=1', 'fps=30');
+    if (shift > 0) steps.push(`tpad=start_duration=${(shift / k).toFixed(3)}:color=black`);
+    steps.push(`tpad=stop_mode=clone:stop_duration=${Math.max(1, Math.ceil(totalSeconds + 1))}`, 'format=yuv420p');
+  } else {
+    if (shift > 0) steps.push(`setpts=PTS+${(shift / k).toFixed(3)}/TB`);
+    steps.push(`scale=${size.w}:${size.h}`, 'format=rgba');
+  }
+  return `[${inputIndex}:v]${steps.join(',')}${outLabel}`;
+}
 
 /** Kde a jak velká je kamera ve výsledném obrazu (px) - stejná funkce jako pro živé vysílání a pro přehrávač. */
 export function cameraBakeRect(cam: CameraBake, frameW: number, frameH: number): CameraRect {
-  return cameraRect(frameW, frameH, cam.width ?? 1280, cam.height ?? 720, { position: 'bottom-right', size: 'medium', shape: cam.shape, width: cam.w, x: cam.x, y: cam.y });
+  return cameraRect(frameW, frameH, cam.width ?? 1280, cam.height ?? 720, { position: 'bottom-right', size: 'medium', shape: cam.shape, width: cam.w, x: cam.x, y: cam.y, maxWidth: cam.maxW ?? null });
 }
 
 /**
@@ -563,19 +671,33 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   const args = ['-y', '-ss', start.toFixed(3), '-t', length.toFixed(3), '-i', input];
   const overlays = o.overlays ?? [];
   const camera = o.camera ?? null;
+  const pip = o.pip ?? null;
+  // Vstupy: 0 klip, text, překryvy, kamera, obraz v obraze, obrázky rámečků (smyčka).
+  let nextInput = 1;
   if (o.overlay) args.push('-i', o.overlay.file);
+  const textIndex = o.overlay ? nextInput++ : -1;
   for (const item of overlays) args.push(...overlayInputArgs(item));
+  const overlayBase = nextInput;
+  nextInput += overlays.length;
   if (camera) args.push('-i', camera.file);
+  const cameraIndex = camera ? nextInput++ : -1;
+  if (pip) args.push('-i', pip.file);
+  const pipIndex = pip ? nextInput++ : -1;
+  if (camera?.frame?.image) args.push('-loop', '1', '-i', camera.frame.image);
+  const cameraFrameIndex = camera?.frame?.image ? nextInput++ : null;
+  if (pip?.frame?.image) args.push('-loop', '1', '-i', pip.frame.image);
+  const pipFrameIndex = pip?.frame?.image ? nextInput++ : null;
   args.push('-progress', 'pipe:1', '-nostats', '-loglevel', 'error');
 
-  // Obraz: [výřez] -> [rychlost] -> [text] -> [překryvy]. Bez nich stačí jednoduchý filtr.
-  const crop = verticalCropFilter(o.vertical);
+  // Obraz: [výřez] -> [rychlost] -> [text] -> [překryvy] -> [obraz v obraze] -> [kamera]. Bez nich stačí jednoduchý filtr.
+  const crop = verticalCropFilter(o.vertical, o.cropPos);
   const speedFilters: string[] = [];
   if (speed !== 1) {
     // Po setpts neví kodér snímkovou frekvenci (a vzal by 25 fps, zpomalení by ztrácelo snímky) - srovná se na frekvenci zdroje.
     speedFilters.push(`setpts=(PTS-STARTPTS)/${speed}`, `fps=${Math.min(120, Math.max(1, Math.round(o.sourceFps ?? 60)))}`);
   }
-  if (o.overlay || overlays.length > 0 || camera) {
+  const layered = !!(o.overlay || overlays.length > 0 || camera || pip);
+  if (layered) {
     const chains: string[] = [];
     let label = '[0:v:0]';
     if (crop) {
@@ -586,28 +708,56 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
       chains.push(`${label}${speedFilters.join(',')}[vs]`);
       label = '[vs]';
     }
-    let inputIndex = 1;
-    if (o.overlay) {
-      const next = overlays.length > 0 || camera ? '[vt]' : '[vout]';
-      chains.push(`${label}[${inputIndex}:v]overlay=${textOverlayPosition(o.overlay.position)}${next}`);
-      label = next;
-      inputIndex += 1;
-    }
     // Šířka výsledného obrazu (po výřezu na výšku) - podle ní se překryvy zmenší.
     const srcW = o.sourceWidth && o.sourceWidth > 0 ? o.sourceWidth : 1920;
     const srcH = o.sourceHeight && o.sourceHeight > 0 ? o.sourceHeight : 1080;
     const frameWidth = o.vertical ? Math.max(2, Math.floor(Math.min(srcW, (srcH * 9) / 16) / 2) * 2) : srcW;
+    // Prohozený obraz v obraze: velký je on, hra jde do jeho okénka (poměr stran hry).
+    if (pip && pip.swapped) {
+      const rect = pipRect(frameWidth, srcH, frameWidth / srcH, pip);
+      chains.push(pipChain(pip, pipIndex, '[pipbase]', { w: frameWidth - (frameWidth % 2), h: srcH - (srcH % 2) }, start, speed, true, outputSeconds));
+      chains.push(`${label}scale=${rect.w}:${rect.h},format=yuv420p[gamesmall]`);
+      chains.push(`[pipbase][gamesmall]overlay=x=${rect.x}:y=${rect.y}:eof_action=pass[vsw]`);
+      const framed = frameFilters('[vsw]', '[vswf]', { ...rect, radius: 0 }, pip.frame, srcH, pipFrameIndex, 'pf');
+      chains.push(...framed.chains);
+      label = framed.label;
+    }
+    if (o.overlay) {
+      chains.push(`${label}[${textIndex}:v]overlay=${textOverlayPosition(o.overlay.position)}[vt]`);
+      label = '[vt]';
+    }
     overlays.forEach((item, i) => {
-      const next = i === overlays.length - 1 && !camera ? '[vout]' : `[vo${i}]`;
-      chains.push(overlayFilter(item, inputIndex + i, label, next, `o${i}`, frameWidth));
+      const next = `[vo${i}]`;
+      chains.push(overlayFilter(item, overlayBase + i, label, next, `o${i}`, frameWidth));
       label = next;
     });
+    if (pip && !pip.swapped) {
+      const aspect = pip.width && pip.height ? pip.width / pip.height : 16 / 9;
+      const rect = pipRect(frameWidth, srcH, aspect, pip);
+      chains.push(pipChain(pip, pipIndex, '[pipv]', { w: rect.w, h: rect.h }, start, speed));
+      chains.push(`${label}[pipv]overlay=x=${rect.x}:y=${rect.y}:eof_action=pass:format=auto[vp]`);
+      const framed = frameFilters('[vp]', '[vpf]', { ...rect, radius: 0 }, pip.frame, srcH, pipFrameIndex, 'pf');
+      chains.push(...framed.chains);
+      label = framed.label;
+    }
     if (camera) {
       // Kamera zvlášť až navrch (nad překryvy), podle polohy v hotovém obraze; čas se posune o začátek výběru a rychlost.
-      const cam = cameraChain(camera, inputIndex + overlays.length, '[cam]', frameWidth, srcH, start, speed);
-      chains.push(cam.filter, cameraOverlayFilter(label, '[cam]', '[vout]', cam.rect));
-      label = '[vout]';
+      const cam = cameraChain(camera, cameraIndex, '[cam]', frameWidth, srcH, start, speed);
+      chains.push(cam.filter);
+      const ring = ringFilter(cam.rect, camera.frame, srcH, 'cr');
+      if (ring) {
+        chains.push(ring.filter, `${label}[crring]overlay=x=${ring.x}:y=${ring.y}:eof_action=repeat[vring]`);
+        label = '[vring]';
+      }
+      chains.push(cameraOverlayFilter(label, '[cam]', '[vcam]', cam.rect));
+      const framed = frameFilters('[vcam]', '[vcamf]', cam.rect, camera.frame, srcH, cameraFrameIndex, 'cf');
+      chains.push(...framed.chains);
+      label = framed.label;
     }
+    // Poslední řetěz končí štítkem výsledku [vout].
+    const last = chains[chains.length - 1];
+    if (last && last.endsWith(label)) chains[chains.length - 1] = last.slice(0, -label.length) + '[vout]';
+    else chains.push(`${label}null[vout]`);
     args.push('-filter_complex', chains.join(';'), '-map', '[vout]');
   } else {
     const vf = [crop, ...speedFilters].filter((f): f is string => !!f);
@@ -628,8 +778,8 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
     if (tempo) args.push('-af', tempo);
     args.push('-c:a', o.webm ? 'libopus' : 'aac', '-b:a', o.webm ? '128k' : '192k');
   }
-  // Překryvy (a maska kamery) jsou nekonečné vstupy (smyčka) - výsledek se pro jistotu usekne na délku videa.
-  if (overlays.length > 0 || camera) args.push('-t', (outputSeconds + 0.05).toFixed(3));
+  // Překryvy (a maska kamery, rámečky, podržený obraz v obraze) jsou nekonečné vstupy - výsledek se usekne na délku videa.
+  if (overlays.length > 0 || camera || pip) args.push('-t', (outputSeconds + 0.05).toFixed(3));
   args.push(output);
   return { args, outputSeconds, tracks: audio.tracks };
 }
@@ -662,6 +812,15 @@ export type SocialExportOptions = {
   watermark?: { file: string; corner: SocialCorner } | null;
   /** Závěrečná karta: PNG přes celý obraz (průhledné, pod ní poslední snímek rozmazaný a ztmavený). */
   outro?: { file: string } | null;
+  /** Vlastní poloha výřezu na výšku (0 = vlevo, 1 = vpravo); null = podle `crop`. */
+  cropPos?: number | null;
+  /**
+   * Vrstvy položené zvlášť do hotového obrazu (na výšku si je hráč rozmístí
+   * sám): kamera a obraz v obraze, poloha jako podíl výsledného obrazu.
+   * Bez nich se bere vstup tak, jak je (zapečený).
+   */
+  camera?: CameraBake | null;
+  pip?: PipBake | null;
 };
 
 /** Vodoznak pro ffmpeg: výška a poloha jako výrazy overlay (podle shared/social.ts - stejně jako náhled v okně). */
@@ -692,14 +851,54 @@ export function socialExportArgs(input: string, output: string, o: SocialExportO
   const outroIndex = o.outro ? next++ : -1;
   if (o.watermark) args.push('-loop', '1', '-i', o.watermark.file);
   if (o.outro) args.push('-loop', '1', '-i', o.outro.file);
+  const camera = o.camera ?? null;
+  const pip = o.pip ?? null;
+  const cameraIndex = camera ? next++ : -1;
+  if (camera) args.push('-i', camera.file);
+  const pipIndex = pip ? next++ : -1;
+  if (pip) args.push('-i', pip.file);
+  const cameraFrameIndex = camera?.frame?.image ? next++ : null;
+  if (camera?.frame?.image) args.push('-loop', '1', '-i', camera.frame.image);
+  const pipFrameIndex = pip?.frame?.image ? next++ : null;
+  if (pip?.frame?.image) args.push('-loop', '1', '-i', pip.frame.image);
   args.push('-progress', 'pipe:1', '-nostats', '-loglevel', 'error');
 
   const chains: string[] = [];
   let label = '[0:v:0]';
-  const crop = o.target === 'vertical' ? verticalCropFilter(o.crop ?? 'blur') : null;
+  const crop = o.target === 'vertical' ? verticalCropFilter(o.crop ?? 'blur', o.cropPos) : null;
   // Pevný rozměr a snímky (záznam z MediaRecorderu má proměnlivou frekvenci) - sítě to mají rády.
   chains.push(`${label}${crop ? `${crop},` : ''}scale=${frame.w}:${frame.h},setsar=1,fps=${fps}[vb]`);
   label = '[vb]';
+  // Vrstvy do hotového obrazu (před podržením posledního snímku, ať jsou vidět i pod kartou).
+  if (pip) {
+    const aspect = pip.width && pip.height ? pip.width / pip.height : 16 / 9;
+    const rect = pipRect(frame.w, frame.h, aspect, pip);
+    chains.push(pipChain(pip, pipIndex, '[pipv]', { w: rect.w, h: rect.h }, start));
+    chains.push(`${label}[pipv]overlay=x=${rect.x}:y=${rect.y}:eof_action=pass:format=auto[vlp]`);
+    label = '[vlp]';
+    const framed = frameFilters(label, '[vlpf]', { ...rect, radius: 0 }, pip.frame, frame.h, pipFrameIndex, 'pf');
+    chains.push(...framed.chains);
+    label = framed.label;
+  }
+  if (camera) {
+    const cam = cameraChain(camera, cameraIndex, '[cam]', frame.w, frame.h, start);
+    chains.push(cam.filter);
+    const ring = ringFilter(cam.rect, camera.frame, frame.h, 'cr');
+    if (ring) {
+      chains.push(ring.filter, `${label}[crring]overlay=x=${ring.x}:y=${ring.y}:eof_action=repeat[vlr]`);
+      label = '[vlr]';
+    }
+    chains.push(cameraOverlayFilter(label, '[cam]', '[vlc]', cam.rect));
+    label = '[vlc]';
+    const framed = frameFilters(label, '[vlcf]', cam.rect, camera.frame, frame.h, cameraFrameIndex, 'cf');
+    chains.push(...framed.chains);
+    label = framed.label;
+  }
+  if (camera || pip) {
+    // Smyčky (maska, rámečky) jsou nekonečné - obraz se zastaví s klipem.
+    chains.push(`${label}trim=duration=${D}[vlt]`);
+    label = '[vlt]';
+  }
   if (o.outro) {
     // Poslední snímek se podrží na délku karty.
     chains.push(`${label}tpad=stop_mode=clone:stop_duration=${outroSeconds.toFixed(2)}[vp]`);
@@ -719,7 +918,7 @@ export function socialExportArgs(input: string, output: string, o: SocialExportO
     chains.push(`[vx][card]overlay=x=0:y=0:eof_action=repeat:${on}[vout]`);
     label = '[vout]';
   } else if (label !== '[vout]') {
-    chains[chains.length - 1] = chains[chains.length - 1].replace(/\[(vb|vw)\]$/, '[vout]');
+    chains[chains.length - 1] = chains[chains.length - 1].replace(/\[(vb|vw|vlt)\]$/, '[vout]');
     label = '[vout]';
   }
   // Zvuk ve stejném grafu (ffmpeg bere jen jeden -filter_complex): klip krátce dozní, pod kartou ticho.

@@ -16,8 +16,11 @@ import { LIVE_BITRATES_KBPS, LIVE_QUALITIES, LIVE_THUMBNAIL_HEIGHT, LIVE_THUMBNA
 import { CAMERA_WIDTH_MAX, CAMERA_WIDTH_MIN, cameraRect, cameraWidthFraction } from '../shared/liveLayout';
 import { MAX_SCENES, findScene, mainSource, newSceneId, sameSource, sourceKey, type CaptureSourceRef, type LiveSceneDef, type LiveSceneKind } from '../shared/scenes';
 import { handlePreviewFrame, openSourcePicker, previewImage, syncPreviewWant } from './sourcePicker';
-import { VOICE_PHRASE_TEXT, type VoiceCommandId } from '../shared/voice';
+import { VOICE_COMMANDS, VOICE_PHRASE_TEXT, type VoiceCommandId } from '../shared/voice';
+import { VOICE_CUSTOM_MAX, VOICE_ENROLL_SECONDS, VOICE_ENROLL_TAKES, newCustomId, normalizePhraseText } from '../shared/voiceCustom';
+import { VoiceTap } from './voiceTap';
 import { openSocialExport } from './socialExport';
+import { validateUsername } from '../shared/username';
 
 /**
  * Hlavní okno: v režimu "Kine + klipy" první záložka Kine - web Kine přes
@@ -114,8 +117,12 @@ let liveError: string | null = null;
 
 const t = (key: Key, vars?: Record<string, string | number>) => makeT(settings.lang)(key, vars);
 
+/** Malé okno rychlého ovladače vysílání (settings.html?view=quick) - jen velká tlačítka. */
+let quickOnly = false;
+
 async function init() {
   const params = new URLSearchParams(location.search);
+  quickOnly = params.get('view') === 'quick';
   let allClips: Clip[];
   [settings, status, allClips, displays] = await Promise.all([kine.getSettings(), kine.getStatus(), kine.listClips(), kine.listDisplays()]);
   clips = allClips.filter((c) => !c.deletedAt);
@@ -131,6 +138,7 @@ async function init() {
   else if (settings.appMode === 'full') tab = 'kine';
   document.documentElement.lang = settings.lang;
   document.title = status.variant === 'clipper' ? 'Kine Clipper' : 'Kine';
+  if (quickOnly) document.title = t('quickWindowTitle');
   render();
   void refreshGameNames();
 
@@ -631,6 +639,10 @@ function render() {
   // Karta s náhledem se právě zahodí - video pustit z ruky, ať nehraje v odpojeném prvku.
   stopPreview();
   clear(app);
+  if (quickOnly) {
+    app.append(h('div', { class: 'main quick-only' }, quickPanel(true)));
+    return;
+  }
   if (wizardStep !== null) {
     app.append(h('div', { class: 'main' }, renderWizard()));
     syncKineView();
@@ -1734,6 +1746,81 @@ function liveChatRecordingPanel() {
   );
 }
 
+/**
+ * Rychlý ovladač vysílání: velká tlačítka na to, co se za vysílání přepíná
+ * nejčastěji - scény, "Hned jsem zpět", mikrofon, kamera ve scéně, obraz
+ * v obraze, klip a nahrávka zápasu, chat. Zapíná se v záložce Živě (volba),
+ * jde i do malého okna navrchu (mini = to okno).
+ */
+function quickPanel(mini: boolean): HTMLElement {
+  const live = status.live;
+  const onAir = live.state === 'live' || live.state === 'reconnecting';
+  const brb = !!live.scene?.brb;
+  const micMuted = !!live.scene?.micMuted;
+  const scene = settings.liveScenes.find((x) => x.id === settings.liveSceneId) ?? settings.liveScenes[0] ?? null;
+  const capturing = status.capture === 'on';
+  const recording = !!status.recordingSince;
+  const micInLive = settings.liveMic && settings.microphone;
+  const pipAvailable = settings.clipPip && !!settings.clipPipSource && settings.livePip;
+  const pipShown = !status.livePipHidden;
+  const tile = (o: { icon: IconName; label: string; active?: boolean; disabled?: boolean; tone?: 'warn' | 'live'; hint?: string; onclick: () => void; cls?: string }) =>
+    h(
+      'button',
+      {
+        class: `quick-tile ${o.active ? 'active' : ''} ${o.tone ?? ''} ${o.cls ?? ''}`,
+        'aria-pressed': o.active === undefined ? null : o.active ? 'true' : 'false',
+        disabled: !!o.disabled,
+        title: o.hint ?? o.label,
+        onclick: o.onclick,
+      },
+      icon(o.icon, mini ? 20 : 22),
+      h('span', { class: 'quick-label' }, o.label)
+    );
+  const scenes =
+    settings.liveScenes.length > 1
+      ? h(
+          'div',
+          { class: 'quick-group' },
+          h('div', { class: 'quick-group-label faint' }, t('quickScenes')),
+          h(
+            'div',
+            { class: 'quick-grid scenes', role: 'radiogroup', 'aria-label': t('scenesLabel') },
+            ...settings.liveScenes.map((sc, i) =>
+              tile({ icon: sceneIcon(sc), label: sceneLabel(sc), active: sc.id === settings.liveSceneId, tone: 'live', hint: `${sceneLabel(sc)} (${i + 1})`, onclick: () => selectScene(sc.id), cls: 'scene' })
+            )
+          )
+        )
+      : null;
+  const controls = h(
+    'div',
+    { class: 'quick-grid' },
+    tile({ icon: brb ? 'play' : 'pauseFilled', label: brb ? t('liveBrbBack') : t('liveBrbOn'), active: brb, tone: 'warn', disabled: !onAir, hint: onAir ? undefined : t('quickNeedLive'), onclick: () => void kine.liveBrb() }),
+    micInLive
+      ? tile({ icon: micMuted ? 'micOff' : 'mic', label: micMuted ? t('liveMicUnmute') : t('liveMicMute'), active: micMuted, tone: 'warn', disabled: !onAir, hint: onAir ? undefined : t('quickNeedLive'), onclick: () => void kine.liveMuteMic(!micMuted) })
+      : null,
+    settings.liveCamera && scene && scene.kind === 'source'
+      ? tile({ icon: 'camera', label: t('quickCamera'), active: scene.camera, onclick: () => changeScene(scene.id, { camera: !scene.camera }) })
+      : null,
+    pipAvailable
+      ? tile({ icon: 'pip', label: t('quickPip'), active: onAir && pipShown, disabled: !onAir, hint: onAir ? undefined : t('quickNeedLive'), onclick: () => void kine.liveHidePip(pipShown) })
+      : null,
+    tile({ icon: 'scissors', label: t('quickClip'), disabled: !capturing, hint: capturing ? hotkeyLabel(settings.clipHotkey) : t('quickNeedCapture'), onclick: () => void kine.clipNow() }),
+    tile({ icon: recording ? 'stop' : 'record', label: recording ? t('quickRecStop') : t('quickRecStart'), active: recording, tone: 'warn', disabled: !capturing && !recording, hint: capturing || recording ? undefined : t('quickNeedCapture'), onclick: () => void kine.toggleRecording() }),
+    onAir ? tile({ icon: 'chat', label: t('liveChatWindowShort'), onclick: () => void kine.openLiveChat() }) : null
+  );
+  const stateLine = h(
+    'div',
+    { class: 'row quick-state' },
+    onAir ? h('span', { class: 'rec-dot' }) : icon('broadcast', 14),
+    h('b', {}, onAir ? t('liveNow') : live.state === 'idle' ? t('quickOffAir') : t('sideLiveConnecting')),
+    onAir && live.since ? h('span', { class: 'live-time' }, liveElapsed(live.since)) : null,
+    live.viewers !== null && onAir ? h('span', { class: 'faint' }, icon('eye', 13), ' ', String(live.viewers)) : null,
+    h('span', { class: 'grow' }),
+    mini ? null : h('button', { class: 'small quiet', title: t('quickPopOutHint'), onclick: () => void kine.openQuickWindow() }, icon('external', 14), t('quickPopOut'))
+  );
+  return h('div', { class: `panel stack quick-panel ${mini ? 'mini' : ''}` }, stateLine, scenes, controls);
+}
+
 function renderLive() {
   const live = status.live;
   const idle = live.state === 'idle';
@@ -1846,8 +1933,18 @@ function renderLive() {
   return h(
     'div',
     { class: 'stack' },
-    ...pageTitle(t('tabLive'), { id: 'live', help: t('liveDialogIntro') }),
+    ...pageTitle(t('tabLive'), {
+      id: 'live',
+      help: t('liveDialogIntro'),
+      right: h(
+        'label',
+        { class: 'check quick-toggle', title: t('quickToggleHint') },
+        h('input', { type: 'checkbox', checked: settings.liveQuickPanel, onchange: (e: Event) => update({ liveQuickPanel: (e.target as HTMLInputElement).checked }) }),
+        h('span', {}, icon('sliders', 14), ' ', t('quickToggle'))
+      ),
+    }),
     statusPanel,
+    settings.liveQuickPanel ? quickPanel(false) : null,
     // Po skončení vysílání: záznam na Kine (zveřejnit / otevřít).
     idle && live.ended ? liveEndedCard(live.ended) : null,
 
@@ -2158,7 +2255,9 @@ function renderSide() {
             { class: 'side-account', onclick: goAccount, title: t('tabAccount') },
             h('span', { class: 'avatar' }, account.username.slice(0, 1).toUpperCase()),
             h('span', { class: 'who' }, `@${account.username}`),
-            account.plan !== 'free' ? h('span', { class: 'plan-pill' }, 'PLUS') : null
+            account.plan !== 'free' ? h('span', { class: 'plan-pill' }, 'PLUS') : null,
+            // Jen náhradní jméno (user_xxxxxxxx) - tečka, ať si hráč vybere přezdívku.
+            account.usernameChosen ? null : h('span', { class: 'side-account-warn', title: t('usernamePickTitle'), 'aria-label': t('usernamePickTitle') })
           )
         : h('button', { class: 'side-account', onclick: goAccount }, h('span', { class: 'avatar guest' }, '?'), h('span', { class: 'who dim' }, t('sideSignIn')))
     )
@@ -2241,6 +2340,82 @@ function planName(): string {
   return base;
 }
 
+/** Přihlášení přes prohlížeč; `signup` = hráč účet ještě nemá (stránka Kine nabídne registraci). */
+function startBrowserLogin(signup: boolean) {
+  authError = null;
+  void kine.loginBrowser({ signup }).catch((err: Error) => {
+    authError = t('accountLinkFailed', { message: errorText(err, t) });
+    render();
+  });
+}
+
+let usernameDraft: string | null = null;
+let usernameMessage: { text: string; kind: 'ok' | 'error' } | null = null;
+let usernameSaving = false;
+
+/**
+ * Přezdívka (@jméno na Kine, na vodoznaku a v závěrečné kartě exportu).
+ * Kdo má jen náhradní user_xxxxxxxx (účet bez vybraného jména), dostane
+ * výzvu nahoře; jinak jde přezdívka jen změnit. Pravidla jako na webu.
+ */
+function usernamePanel(current: string, chosen: boolean) {
+  const value = usernameDraft ?? (chosen ? current : '');
+  const problem = value.trim() ? validateUsername(value) : null;
+  const input = h('input', {
+    type: 'text',
+    class: 'username-input',
+    value,
+    maxlength: '20',
+    spellcheck: 'false',
+    autocomplete: 'off',
+    placeholder: t('usernamePlaceholder'),
+    oninput: (e: Event) => {
+      usernameDraft = (e.target as HTMLInputElement).value;
+      usernameMessage = null;
+      const hint = (e.target as HTMLElement).closest('.username-panel')?.querySelector('.username-hint');
+      const p = usernameDraft.trim() ? validateUsername(usernameDraft) : null;
+      if (hint) {
+        hint.textContent = p ? t(p) : t('usernameRules');
+        hint.classList.toggle('warn', !!p);
+      }
+    },
+  }) as HTMLInputElement;
+  const save = async () => {
+    const name = (usernameDraft ?? input.value).trim();
+    const p = validateUsername(name);
+    if (p) {
+      usernameMessage = { text: t(p), kind: 'error' };
+      render();
+      return;
+    }
+    usernameSaving = true;
+    render();
+    const error = await kine.setUsername(name).catch(() => 'usernameSaveFailed');
+    usernameSaving = false;
+    usernameMessage = error ? { text: t(error as Key), kind: 'error' } : { text: t('usernameSaved', { name: `@${name}` }), kind: 'ok' };
+    if (!error) usernameDraft = null;
+    render();
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') void save();
+  });
+  return h(
+    'div',
+    { class: `panel stack username-panel ${chosen ? '' : 'needs-name'}` },
+    ...panelTitle('user', chosen ? t('usernameTitle') : t('usernamePickTitle')),
+    chosen ? null : h('p', { class: 'hint', style: 'margin-top:0' }, t('usernamePickHint', { name: `@${current}` })),
+    h(
+      'div',
+      { class: 'row', style: 'flex-wrap:nowrap' },
+      h('span', { class: 'username-at' }, '@'),
+      input,
+      h('button', { class: chosen ? '' : 'primary', disabled: usernameSaving, onclick: () => void save() }, usernameSaving ? h('span', { class: 'spin' }) : null, t('usernameSave'))
+    ),
+    h('p', { class: `hint username-hint ${problem ? 'warn' : ''}`, style: 'margin:0' }, problem ? t(problem) : t('usernameRules')),
+    usernameMessage ? h('p', { class: usernameMessage.kind === 'ok' ? 'ok' : 'error', role: 'status', style: 'margin:0' }, usernameMessage.text) : null
+  );
+}
+
 function renderAccount(inWizard = false) {
   const account = status.account;
   const container = h('div', { class: 'stack' });
@@ -2253,9 +2428,11 @@ function renderAccount(inWizard = false) {
       h(
         'div',
         { class: 'panel spread' },
+        // Přezdívka místo e-mailu (okno appky bývá vidět ve vysílání); e-mail jen napůl.
         h('div', {}, h('div', {}, t('accountLoggedIn', { username: '@' + account.username })), account.email ? h('div', { class: 'faint' }, account.email) : null),
         h('button', { onclick: () => void kine.logout() }, t('accountLogout'))
       ),
+      usernamePanel(account.username, account.usernameChosen),
       h(
         'div',
         { class: 'panel stack' },
@@ -2284,22 +2461,16 @@ function renderAccount(inWizard = false) {
             )
           : h(
               'div',
-              { class: 'row' },
+              { class: 'stack', style: 'gap:10px' },
               h(
-                'button',
-                {
-                  class: 'primary',
-                  onclick: () => {
-                    authError = null;
-                    void kine.loginBrowser().catch((err: Error) => {
-                      authError = t('accountLinkFailed', { message: errorText(err, t) });
-                      render();
-                    });
-                  },
-                },
-                t('accountConnectBrowser')
+                'div',
+                { class: 'row' },
+                h('button', { class: 'primary account-login', onclick: () => startBrowserLogin(false) }, t('accountConnectBrowser')),
+                // Kdo účet ještě nemá: registrace na Kine (přezdívka, e-mail, heslo) a appka se připojí sama.
+                h('button', { class: 'account-signup', onclick: () => startBrowserLogin(true) }, icon('user', 15), t('accountCreate'))
               ),
-              h('span', { class: 'faint' }, t('accountConnectBrowserHint'))
+              h('span', { class: 'faint' }, t('accountConnectBrowserHint')),
+              h('p', { class: 'hint', style: 'margin:0' }, t('accountCreateHint'))
             ),
         authError ? h('p', { class: 'error' }, authError) : null
       )
@@ -2363,7 +2534,7 @@ function variantPanel() {
  *  - Appka (app): vzhled, obecné (jazyk, start s Windows, oznámení…), o appce.
  * Dřív byl vzhled a obecné mezi nastavením záznamu - nedávalo to smysl.
  */
-type SettingsSection = 'hotkeys' | 'voice' | 'quality' | 'audio' | 'camera' | 'performance' | 'storage';
+type SettingsSection = 'hotkeys' | 'voice' | 'quality' | 'audio' | 'camera' | 'pip' | 'performance' | 'storage';
 type AppSection = 'look' | 'general' | 'about';
 const SETTINGS_SECTIONS: { id: SettingsSection; icon: IconName; key: Key }[] = [
   { id: 'hotkeys', icon: 'keyboard', key: 'hotkeysTitle' },
@@ -2371,8 +2542,19 @@ const SETTINGS_SECTIONS: { id: SettingsSection; icon: IconName; key: Key }[] = [
   { id: 'quality', icon: 'quality', key: 'qualityTitle' },
   { id: 'audio', icon: 'volume', key: 'audioTitle' },
   { id: 'camera', icon: 'camera', key: 'clipCameraTitle' },
+  { id: 'pip', icon: 'pip', key: 'pipTab' },
   { id: 'performance', icon: 'gauge', key: 'secPerformance' },
   { id: 'storage', icon: 'drive', key: 'secStorage' },
+];
+/**
+ * Oddíly Záznamu ve skupinách, ať je hned vidět, kde co hledat: ovládání
+ * (zkratky, hlas), co je v klipu (obraz, zvuk, kamera, obraz v obraze)
+ * a počítač (výkon, místo na disku).
+ */
+const SETTINGS_GROUPS: { key: Key; ids: SettingsSection[] }[] = [
+  { key: 'secGroupControl', ids: ['hotkeys', 'voice'] },
+  { key: 'secGroupClip', ids: ['quality', 'audio', 'camera', 'pip'] },
+  { key: 'secGroupPc', ids: ['performance', 'storage'] },
 ];
 const APP_SECTIONS: { id: AppSection; icon: IconName; key: Key }[] = [
   { id: 'look', icon: 'palette', key: 'lookTitle' },
@@ -2468,14 +2650,12 @@ function sectionWarn(kind: 'settings' | 'app', id: string): boolean {
 function sectionNav(kind: 'settings' | 'app') {
   const list: { id: string; icon: IconName; key: Key }[] = kind === 'settings' ? SETTINGS_SECTIONS : APP_SECTIONS;
   const active = kind === 'settings' ? settingsSection : appSection;
-  return h(
-    'div',
-    { class: 'section-nav', role: 'tablist', 'aria-label': t(kind === 'settings' ? 'tabSettings' : 'tabApp') },
-    ...list.map((x) =>
+  const chip = (x: { id: string; icon: IconName; key: Key }) =>
       h(
         'button',
         {
           class: `section-chip ${active === x.id ? 'active' : ''}`,
+          title: t(x.key),
           role: 'tab',
           'aria-selected': String(active === x.id),
           'data-section': x.id,
@@ -2490,6 +2670,18 @@ function sectionNav(kind: 'settings' | 'app') {
         icon(x.icon, 20),
         h('span', { class: 'section-label' }, t(x.key)),
         sectionWarn(kind, x.id) ? h('span', { class: 'section-warn', 'aria-hidden': 'true' }) : null
+      );
+  const label = t(kind === 'settings' ? 'tabSettings' : 'tabApp');
+  if (kind === 'app') return h('div', { class: 'section-nav', role: 'tablist', 'aria-label': label }, ...list.map(chip));
+  return h(
+    'div',
+    { class: 'section-nav grouped', role: 'tablist', 'aria-label': label },
+    ...SETTINGS_GROUPS.map((g) =>
+      h(
+        'div',
+        { class: 'section-group', style: `flex-grow:${g.ids.length};min-width:min(100%, ${g.ids.length * 72 + (g.ids.length - 1) * 6}px)`, role: 'presentation' },
+        h('div', { class: 'section-group-label', 'aria-hidden': 'true' }, t(g.key)),
+        h('div', { class: 'section-group-chips', role: 'presentation' }, ...g.ids.map((id) => chip(list.find((x) => x.id === id)!)))
       )
     )
   );
@@ -2515,6 +2707,9 @@ function renderSettings() {
       break;
     case 'camera':
       body = [cameraPanel()];
+      break;
+    case 'pip':
+      body = [pipPanel()];
       break;
     case 'performance':
       body = [performancePanel()];
@@ -2610,7 +2805,7 @@ function voiceStateLine(): HTMLElement | null {
     }, Math.max(500, 12_000 - (Date.now() - heard.at) + 100));
   }
   if (heard) {
-    const phrase = t('voiceQuote', { text: VOICE_PHRASE_TEXT[heard.id] });
+    const phrase = t('voiceQuote', { text: heard.text ?? VOICE_PHRASE_TEXT[heard.id] });
     return h('p', { class: `voice-state ${heard.done ? 'ok' : 'warn'}`, role: 'status' }, icon(heard.done ? 'check' : 'info', 15), ' ', t(heard.done ? 'voiceHeard' : 'voiceHeardNotNow', { phrase }));
   }
   if (v.state === 'listening') return h('p', { class: 'voice-state ok', role: 'status' }, h('span', { class: 'voice-dot' }), t('voiceListening', { phrase: t('voiceQuote', { text: VOICE_PHRASE_TEXT.clip }) }));
@@ -2627,6 +2822,271 @@ function voiceStateLine(): HTMLElement | null {
       h('button', { class: 'small quiet', onclick: () => navigateTo('settings:audio') }, t('voiceNoMicFix'))
     );
   return h('p', { class: 'voice-state warn', role: 'status' }, icon('warning', 15), ' ', t('voiceError', { message: v.error ?? '?' }));
+}
+
+// ---- vlastní hlasové povely -----------------------------------------------------------
+
+const VOICE_ACTION_KEYS: Record<VoiceCommandId, Key> = {
+  clip: 'voiceActClip',
+  rec_start: 'voiceActRecStart',
+  rec_stop: 'voiceActRecStop',
+  scene: 'voiceActScene',
+  brb: 'voiceActBrb',
+  back: 'voiceActBack',
+};
+
+type VoiceEnroll = { quality: 'ok' | 'weak' | 'fail' | 'too-short'; prons: string[]; takesHeard: number; takes: number };
+/** Rozdělaný vlastní povel: text, akce, nahrávky (16 kHz) a stav učení. */
+let voiceDraft: {
+  text: string;
+  action: VoiceCommandId;
+  takes: Float32Array[];
+  recording: { left: number; level: number } | null;
+  training: boolean;
+  result: VoiceEnroll | null;
+  message: Key | null;
+} | null = null;
+
+/** Překreslit jen box vlastních povelů (nahrávání tiká 10× za sekundu - celé nastavení se kvůli tomu nepřekresluje). */
+function redrawVoiceCustom() {
+  const old = document.querySelector('.voice-custom');
+  if (old) old.replaceWith(voiceCustomBox());
+}
+
+/**
+ * Jedna nahrávka fráze: mikrofon z nastavení (jako při nahrávání klipů),
+ * 3 s převzorkované na 16 kHz stejně jako pro poslech povelů (voiceWorklet).
+ * Nikam se neposílá - jen do procesu s modelem na naučení.
+ */
+async function recordVoiceTake(onTick: (left: number, level: number) => void): Promise<Float32Array> {
+  const base: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true };
+  let stream: MediaStream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: settings.microphoneDevice ? { ...base, deviceId: { exact: settings.microphoneDevice } } : base });
+  } catch {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: base });
+  }
+  const track = stream.getAudioTracks()[0];
+  if (!track) throw new Error('no-mic');
+  const chunks: Float32Array[] = [];
+  let level = 0;
+  const tap = new VoiceTap((buf) => {
+    const c = new Float32Array(buf);
+    chunks.push(c);
+    let sum = 0;
+    for (let i = 0; i < c.length; i++) sum += c[i] * c[i];
+    level = Math.sqrt(sum / Math.max(1, c.length));
+  });
+  try {
+    await tap.start(track);
+    const started = Date.now();
+    const total = VOICE_ENROLL_SECONDS * 1000;
+    while (Date.now() - started < total) {
+      onTick(Math.max(0, total - (Date.now() - started)), level);
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  } finally {
+    tap.stop();
+    track.stop();
+  }
+  const length = chunks.reduce((n, c) => n + c.length, 0);
+  const out = new Float32Array(length);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
+async function voiceRecordNext() {
+  const d = voiceDraft;
+  if (!d || d.recording || d.training) return;
+  d.text = normalizePhraseText(d.text);
+  d.result = null;
+  d.message = null;
+  if (d.takes.length === 0) {
+    const check = await kine.voiceCheck(d.text).catch(() => ({ ok: false, tooShort: false, empty: true }));
+    if (!check.ok) {
+      d.message = check.empty ? 'voiceCustomEmpty' : 'voiceCustomTooShort';
+      redrawVoiceCustom();
+      return;
+    }
+  }
+  d.recording = { left: VOICE_ENROLL_SECONDS * 1000, level: 0 };
+  redrawVoiceCustom();
+  try {
+    const take = await recordVoiceTake((left, level) => {
+      if (voiceDraft !== d || !d.recording) return;
+      d.recording = { left, level };
+      const bar = document.querySelector('.voice-rec-level > span') as HTMLElement | null;
+      if (bar) bar.style.width = `${Math.min(100, Math.round(level * 900))}%`;
+      const sec = document.querySelector('.voice-rec-left');
+      if (sec) sec.textContent = t('voiceCustomSpeakNow', { seconds: Math.ceil(left / 1000) });
+    });
+    if (voiceDraft !== d) return;
+    // Ticho = mikrofon nic neslyšel (vypnutý, jiný) - nahrávka se nepočítá.
+    let peak = 0;
+    for (let i = 0; i < take.length; i += 160) {
+      let sum = 0;
+      const n = Math.min(160, take.length - i);
+      for (let j = 0; j < n; j++) sum += take[i + j] * take[i + j];
+      peak = Math.max(peak, Math.sqrt(sum / n));
+    }
+    if (peak < 0.004) d.message = 'voiceCustomSilent';
+    else d.takes.push(take);
+  } catch {
+    if (voiceDraft === d) d.message = 'voiceCustomNoMic';
+  } finally {
+    if (voiceDraft === d) d.recording = null;
+  }
+  if (voiceDraft !== d) return;
+  if (d.takes.length >= VOICE_ENROLL_TAKES) await voiceTrain();
+  else redrawVoiceCustom();
+}
+
+async function voiceTrain() {
+  const d = voiceDraft;
+  if (!d) return;
+  d.training = true;
+  redrawVoiceCustom();
+  try {
+    d.result = await kine.voiceEnroll(d.text, d.takes.map((x) => x.buffer.slice(0) as ArrayBuffer));
+  } catch {
+    d.result = { quality: 'fail', prons: [], takesHeard: 0, takes: d.takes.length };
+  }
+  d.training = false;
+  if (voiceDraft !== d) return;
+  if (d.result.quality === 'ok') voiceSaveDraft();
+  else redrawVoiceCustom();
+}
+
+function voiceSaveDraft() {
+  const d = voiceDraft;
+  if (!d?.result || d.result.prons.length === 0) return;
+  const list = settings.voiceCustom ?? [];
+  if (list.length >= VOICE_CUSTOM_MAX) return;
+  update({ voiceCustom: [...list, { id: newCustomId(list), text: d.text, action: d.action, prons: d.result.prons }] });
+  voiceDraft = null;
+  voiceSavedText = d.text;
+  render();
+}
+let voiceSavedText: string | null = null;
+
+/** Vlastní povely: seznam (fráze -> co udělá, smazat) a přidání nové - napsat, 3× říct, appka se ji naučí. */
+function voiceCustomBox(): HTMLElement {
+  const list = settings.voiceCustom ?? [];
+  const items = list.map((p) =>
+    h(
+      'div',
+      { class: 'voice-custom-item' },
+      h('code', {}, t('voiceQuote', { text: p.text })),
+      h('span', { class: 'faint' }, '→ ', t(VOICE_ACTION_KEYS[p.action])),
+      h('button', {
+        class: 'small quiet voice-custom-del',
+        title: t('voiceCustomDelete'),
+        'aria-label': `${t('voiceCustomDelete')}: ${p.text}`,
+        onclick: () => update({ voiceCustom: list.filter((x) => x.id !== p.id) }),
+      }, icon('trash', 14))
+    )
+  );
+  const d = voiceDraft;
+  let form: HTMLElement | null = null;
+  if (d) {
+    const busy = !!d.recording || d.training;
+    const dots = h('div', { class: 'voice-rec-dots', 'aria-label': t('voiceCustomTakes', { n: d.takes.length, total: VOICE_ENROLL_TAKES }) }, ...Array.from({ length: VOICE_ENROLL_TAKES }, (_, i) => h('span', { class: i < d.takes.length ? 'done' : d.recording && i === d.takes.length ? 'now' : '' })));
+    const r = d.result;
+    const resultLine = r
+      ? r.quality === 'weak'
+        ? h('p', { class: 'hint warn', role: 'status' }, icon('warning', 14), ' ', t('voiceCustomWeak', { n: r.takesHeard, total: r.takes }))
+        : r.quality === 'too-short'
+          ? h('p', { class: 'hint warn', role: 'status' }, icon('warning', 14), ' ', t('voiceCustomTooShort'))
+          : r.quality === 'fail'
+            ? h('p', { class: 'hint warn', role: 'status' }, icon('warning', 14), ' ', t('voiceCustomFail'))
+            : null
+      : null;
+    form = h(
+      'div',
+      { class: 'voice-custom-form stack' },
+      h(
+        'div',
+        { class: 'row field-row' },
+        field(
+          t('voiceCustomPhrase'),
+          h('input', {
+            type: 'text',
+            class: 'voice-custom-text',
+            maxlength: '40',
+            placeholder: t('voiceCustomPlaceholder'),
+            value: d.text,
+            disabled: busy || d.takes.length > 0,
+            oninput: (e: Event) => {
+              d.text = (e.target as HTMLInputElement).value;
+              d.message = null;
+            },
+          }),
+          { cls: 'grow' }
+        ),
+        field(
+          t('voiceCustomAction'),
+          h(
+            'select',
+            { disabled: busy, onchange: (e: Event) => (d.action = (e.target as HTMLSelectElement).value as VoiceCommandId) },
+            ...VOICE_COMMANDS.map((id) => h('option', { value: id, selected: d.action === id }, t(VOICE_ACTION_KEYS[id])))
+          )
+        )
+      ),
+      h('p', { class: 'hint', style: 'margin:0' }, t('voiceCustomHowTo', { n: VOICE_ENROLL_TAKES })),
+      h(
+        'div',
+        { class: 'row voice-rec-row' },
+        dots,
+        d.recording
+          ? h('div', { class: 'voice-rec-live' }, h('span', { class: 'voice-rec-left' }, t('voiceCustomSpeakNow', { seconds: Math.ceil(d.recording.left / 1000) })), h('div', { class: 'voice-rec-level' }, h('span', { style: 'width:0%' })))
+          : d.training
+            ? h('span', { class: 'faint', role: 'status' }, h('span', { class: 'spin' }), ' ', t('voiceCustomTraining'))
+            : r && r.quality !== 'ok'
+              ? null
+              : h(
+                  'button',
+                  { class: 'small primary', disabled: busy || !normalizePhraseText(d.text), onclick: () => void voiceRecordNext() },
+                  icon('mic', 14),
+                  t('voiceCustomRecord', { n: d.takes.length + 1, total: VOICE_ENROLL_TAKES })
+                )
+      ),
+      d.message ? h('p', { class: 'hint warn', role: 'status' }, icon('warning', 14), ' ', t(d.message)) : null,
+      resultLine,
+      h(
+        'div',
+        { class: 'row', style: 'gap:6px;justify-content:flex-end' },
+        r && r.quality === 'weak' ? h('button', { class: 'small', onclick: () => voiceSaveDraft() }, t('voiceCustomSaveAnyway')) : null,
+        (r && r.quality !== 'ok') || (d.takes.length > 0 && !busy)
+          ? h('button', { class: 'small', disabled: busy, onclick: () => { d.takes = []; d.result = null; d.message = null; redrawVoiceCustom(); } }, icon('refresh', 14), t('voiceCustomAgain'))
+          : null,
+        h('button', { class: 'small quiet', disabled: busy, onclick: () => { voiceDraft = null; redrawVoiceCustom(); } }, t('cancel'))
+      )
+    );
+  }
+  return h(
+    'div',
+    { class: 'voice-custom stack' },
+    h('div', { class: 'row voice-custom-head' }, h('b', {}, t('voiceCustomTitle')), h('span', { class: 'faint' }, `${list.length}/${VOICE_CUSTOM_MAX}`)),
+    h('p', { class: 'hint', style: 'margin:0' }, t('voiceCustomIntro')),
+    ...items,
+    voiceSavedText ? h('p', { class: 'voice-state ok', role: 'status' }, icon('check', 15), ' ', t('voiceCustomSaved', { phrase: t('voiceQuote', { text: voiceSavedText }) })) : null,
+    form ??
+      (list.length < VOICE_CUSTOM_MAX
+        ? h('button', {
+            class: 'small voice-custom-add',
+            onclick: () => {
+              voiceSavedText = null;
+              voiceDraft = { text: '', action: 'clip', takes: [], recording: null, training: false, result: null, message: null };
+              redrawVoiceCustom();
+              (document.querySelector('.voice-custom-text') as HTMLInputElement | null)?.focus();
+            },
+          }, icon('plus', 14), t('voiceCustomAdd'))
+        : null)
+  );
 }
 
 /**
@@ -2651,6 +3111,7 @@ function voicePanel() {
     voiceStateLine(),
     h('div', { class: `voice-commands ${settings.voiceCommands ? '' : 'muted'}` }, ...rows),
     h('p', { class: 'hint' }, icon('sparkle', 14), ' ', t('voiceTip')),
+    voiceCustomBox(),
     field(
       t('voiceSensitivity'),
       h(
@@ -2845,6 +3306,8 @@ function cameraPanel() {
               )
             ),
             checkbox('clipCameraMirror', t('liveCameraMirror'), { help: t('liveCameraMirrorHint') }),
+            // Rámeček kamery (v klipu i ve vysílání): šířka, barva, nebo vlastní obrázek.
+            frameEditor('cameraFrame'),
             // Kamera zvlášť: vlastní soubor vedle klipu, v přehrávači jde posouvat a zvětšovat i po uložení;
             // do obrazu se zapeče až při nahrání na Kine / sdílení / úpravě.
             checkbox('clipCameraSeparate', t('clipCameraSeparate'), { help: t('clipCameraSeparateHint'), icon: 'film' }),
@@ -2948,6 +3411,181 @@ function clipCameraPreview() {
   // Poloha až po vložení do stránky (počítá se z nastavení, ne z rozměrů - jde to i hned).
   queueMicrotask(placeClipCameraPreview);
   return box;
+}
+
+/** Barvy rámečku jedním klikem (k tomu barva Kine hráče). */
+const FRAME_SWATCHES = ['#ffffff', '#0a0a0b', '#ff4d6d', '#ffd23f', '#4dabf7'];
+
+/**
+ * Rámeček kamery / obrazu v obraze: šířka (0 = bez), barva (výběr + pár barev
+ * a barva Kine) nebo vlastní obrázek (PNG s průhledností jako rámečky kamer
+ * na Twitchi - natáhne se přes celý obdélník). Náhled hned vedle.
+ */
+function frameEditor(field: 'cameraFrame' | 'pipFrame') {
+  const f = settings[field];
+  const set = (patch: Partial<Settings['cameraFrame']>) => update({ [field]: { ...settings[field], ...patch } } as Partial<Settings>);
+  const brand = getComputedStyle(document.documentElement).getPropertyValue('--brand').trim() || '#00c9a7';
+  const preview = h('div', { class: 'frame-preview', 'aria-hidden': 'true' }, h('div', { class: 'frame-preview-shot' }));
+  const shot = preview.firstChild as HTMLElement;
+  if (f.image) {
+    shot.append(h('img', { src: fileUrl(f.image), alt: '' }));
+  } else if (f.width > 0) {
+    shot.style.boxShadow = `inset 0 0 0 ${Math.max(1, Math.round(f.width / 2))}px ${f.color}`;
+  }
+  const swatch = (color: string, label?: string) =>
+    h('button', { class: `frame-swatch ${!f.image && f.color.toLowerCase() === color.toLowerCase() ? 'active' : ''}`, style: `background:${color}`, title: label ?? color, 'aria-label': label ?? color, onclick: () => set({ color: /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : '#ffffff', image: '' }) });
+  return h(
+    'div',
+    { class: `frame-editor stack ${field}` },
+    h('div', { class: 'faint', style: 'margin-bottom:-2px' }, icon('image', 14), ' ', t('frameTitle')),
+    h(
+      'div',
+      { class: 'frame-row' },
+      preview,
+      h(
+        'div',
+        { class: 'stack grow', style: 'gap:8px' },
+        h(
+          'label',
+          { class: 'frame-width' },
+          h('span', {}, t('frameWidth'), ' ', h('b', {}, f.width > 0 ? `${f.width} px` : t('frameNone'))),
+          h('input', { type: 'range', min: '0', max: '24', step: '1', value: String(f.width), disabled: !!f.image, onchange: (e: Event) => set({ width: Number((e.target as HTMLInputElement).value) }) })
+        ),
+        h(
+          'div',
+          { class: 'row frame-colors', style: 'gap:6px;flex-wrap:wrap' },
+          ...FRAME_SWATCHES.map((c) => swatch(c)),
+          /^#[0-9a-f]{6}$/i.test(brand) ? swatch(brand, t('frameBrand')) : null,
+          h('input', { type: 'color', class: 'frame-color', value: f.color, title: t('frameColor'), 'aria-label': t('frameColor'), onchange: (e: Event) => set({ color: (e.target as HTMLInputElement).value, image: '' }) })
+        ),
+        h(
+          'div',
+          { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+          h(
+            'button',
+            {
+              class: 'small',
+              onclick: () =>
+                void kine
+                  .pickFrameImage()
+                  .then((path) => path && set({ image: path }))
+                  .catch(() => undefined),
+            },
+            icon('upload', 13),
+            t(f.image ? 'frameImageChange' : 'frameImage')
+          ),
+          f.image ? h('button', { class: 'small quiet', onclick: () => set({ image: '' }) }, icon('close', 13), t('frameImageRemove')) : null
+        )
+      )
+    ),
+    h('p', { class: 'hint', style: 'margin:0' }, t(f.image ? 'frameImageHint' : 'frameHint'))
+  );
+}
+
+/** Obraz v obraze: náhled 16:9 s okénkem, které jde přetáhnout (poloha) - velikost posuvníkem. */
+function pipLayoutBox() {
+  const box = h('div', { class: 'pip-layout-box', title: t('pipDragHint') }) as HTMLElement;
+  const win = h('div', { class: 'pip-layout-win' }, h('span', {}, icon('monitor', 16))) as HTMLElement;
+  box.append(h('span', { class: 'pip-layout-game faint' }, icon('gamepad', 18)), win);
+  const place = () => {
+    const w = settings.clipPipW;
+    const hgt = Math.min(0.8, w * (9 / 16) * (16 / 9));
+    win.style.left = `${Math.min(1 - w, settings.clipPipX) * 100}%`;
+    win.style.top = `${Math.min(1 - hgt, settings.clipPipY) * 100}%`;
+    win.style.width = `${w * 100}%`;
+    win.style.height = `${hgt * 100}%`;
+  };
+  place();
+  win.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const rect = box.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const x0 = settings.clipPipX;
+    const y0 = settings.clipPipY;
+    let x = x0;
+    let y = y0;
+    const move = (ev: PointerEvent) => {
+      const w = settings.clipPipW;
+      x = Math.max(0, Math.min(1 - w, x0 + (ev.clientX - startX) / rect.width));
+      y = Math.max(0, Math.min(1 - w, y0 + (ev.clientY - startY) / rect.height));
+      win.style.left = `${x * 100}%`;
+      win.style.top = `${y * 100}%`;
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (x !== x0 || y !== y0) update({ clipPipX: Math.round(x * 1000) / 1000, clipPipY: Math.round(y * 1000) / 1000 });
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+  return box;
+}
+
+/**
+ * Obraz v obraze (Záznam -> Druhý obraz): druhý monitor nebo okno (kamera
+ * puštěná na druhém monitoru, chat, mapa…) se nahrává vedle klipu zvlášť -
+ * v přehrávači jde posunout, zvětšit, prohodit s hrou nebo z klipu vyhodit;
+ * zapeče se až při nahrání / exportu / úpravě. Volitelně i ve vysílání.
+ */
+function pipPanel() {
+  const on = settings.clipPip;
+  const ref = settings.clipPipSource;
+  const st = status.pip;
+  const sourceLabel = ref ? (ref.kind === 'window' ? ref.name || t('pipWindow') : st?.label || t('pipScreen')) : t('pipNoSource');
+  let state: HTMLElement | null = null;
+  if (on && ref) {
+    if (status.capture !== 'on') state = h('p', { class: 'hint', style: 'margin:0' }, icon('info', 14), ' ', t('pipIdle'));
+    else if (st?.state === 'on') state = h('p', { class: 'hint ok', style: 'margin:0' }, icon('check', 14), ' ', t('pipOn', { source: st.label ?? sourceLabel }));
+    else if (st?.state === 'missing') state = h('p', { class: 'hint warn', style: 'margin:0' }, icon('warning', 14), ' ', t('pipMissing', { source: st.label ?? sourceLabel }));
+    else if (st?.state === 'error') state = h('p', { class: 'hint warn', style: 'margin:0' }, icon('warning', 14), ' ', t('pipError'));
+    else state = h('p', { class: 'hint', style: 'margin:0' }, icon('refresh', 14), ' ', t('pipStarting'));
+  }
+  const pick = () =>
+    openSourcePicker({
+      t,
+      kine,
+      title: t('pipPickTitle'),
+      current: ref,
+      onPick: (picked) => {
+        if (picked) update({ clipPipSource: picked, clipPip: true });
+      },
+    });
+  return h(
+    'div',
+    { class: 'panel stack pip-panel' },
+    ...panelTitle('monitor', t('pipTitle'), { help: t('pipHelp') }),
+    h('p', { class: 'hint', style: 'margin-top:0' }, t('pipIntro')),
+    checkbox('clipPip', t('pipEnable'), { help: t('pipEnableHint'), icon: 'monitor' }),
+    h(
+      'div',
+      { class: `pip-source row ${on ? '' : 'muted'}` },
+      h('span', { class: 'pip-source-label' }, icon(ref?.kind === 'window' ? 'desktop' : 'monitor', 16), h('b', {}, sourceLabel)),
+      h('button', { class: ref ? 'small' : 'small primary', onclick: pick }, icon('pencil', 13), t(ref ? 'pipChange' : 'pipPick'))
+    ),
+    state,
+    on
+      ? h(
+          'div',
+          { class: 'pip-layout' },
+          pipLayoutBox(),
+          h(
+            'div',
+            { class: 'stack grow', style: 'gap:10px' },
+            h(
+              'label',
+              {},
+              h('span', {}, t('pipSize'), ' ', h('b', {}, `${Math.round(settings.clipPipW * 100)} %`)),
+              h('input', { type: 'range', min: '10', max: '80', step: '1', value: String(Math.round(settings.clipPipW * 100)), onchange: (e: Event) => update({ clipPipW: Number((e.target as HTMLInputElement).value) / 100 }) })
+            ),
+            h('p', { class: 'hint', style: 'margin:0' }, t('pipLayoutHint')),
+            checkbox('livePip', t('pipLive'), { help: t('pipLiveHint'), icon: 'broadcast' })
+          )
+        )
+      : null,
+    on ? frameEditor('pipFrame') : null
+  );
 }
 
 /** Kam se klipy ukládají, kolik zabírají, strop místa. */
@@ -4109,7 +4747,13 @@ function showClip(clip: Clip, edit = false) {
         clip: clips.find((x) => x.id === c.id) ?? c,
         t,
         range,
-        username: status.account?.username ?? null,
+        // Na vodoznak jen vybraná přezdívka (náhradní user_xxxxxxxx ne - pak playkine.com).
+        username: status.account?.usernameChosen ? status.account.username : null,
+        account: status.account ? (status.account.usernameChosen ? 'ok' : 'pick') : 'none',
+        onAccount: () => {
+          tab = 'account';
+          render();
+        },
         siteUrl: settings.siteUrl,
         run: (cl, request) => kine.exportSocial(cl.id, request),
         onProgress: (cb) => kine.onTrimProgress(cb),
@@ -4119,6 +4763,9 @@ function showClip(clip: Clip, edit = false) {
       }),
     // Kamera zvlášť přetažená v obraze - poloha se uloží ke klipu (i mimo úpravy).
     onCameraLayout: (c, layout) => kine.setClipCamera(c.id, layout),
+    // Obraz v obraze a kamera: poloha, vyhodit z klipu / vrátit, prohodit s hlavním obrazem.
+    onLayers: (c, patch) => kine.setClipLayers(c.id, patch),
+    frames: () => ({ camera: settings.cameraFrame, pip: settings.pipFrame }),
     edit: {
       run: (c, request) => kine.trimClip(c.id, request),
       onProgress: (cb) => kine.onTrimProgress(cb),

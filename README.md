@@ -886,6 +886,41 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.16.0
+
+- **Obraz v obraze** (Záznam -> Obraz v obraze, výchozí vypnuto): druhý monitor nebo okno
+  (webka na druhém monitoru, chat, statistiky…) se nahrává zvlášť jako `<klip>.pip.webm`
+  (vlastní záznam max 1280×720 30 fps, `ClipPip` v klipu). Nastavuje se jako kamera: poloha,
+  velikost, rámeček. V přehrávači lišta **„V klipu“**: kameru i obraz v obraze jde z klipu
+  vyhodit (soubor zůstane, jde vrátit) a obraz v obraze **prohodit s hrou** (velký je on, hra
+  v okénku). Zapéká se při nahrání na Kine / GIFu / exportu (`editPlan.pipChain`, `trimArgs`).
+  Platí i **pro živé vysílání** (skládání ve snímací stránce, `liveCompositor.drawPip`).
+- **Rámečky**: šířka (0-24 px při 1080p), barva, nebo **vlastní PNG rámeček** jako na Twitchi -
+  zvlášť pro kameru a pro obraz v obraze (`FrameStyle`). Čára přes `drawbox`, u kulaté /
+  zaoblené kamery barevný prstenec pod ní, vlastní obrázek přes celý obdélník. Stejně v klipu,
+  přehrávači i vysílání. Bílý rámeček už není napevno.
+- **Na výšku (9:16) máš plnou kontrolu**: v úpravách klipu jde výřez **chytit a posunout** do
+  strany (`cropPos`, `verticalCropFilter`), v exportu na sítě taky (tažením obrazu v náhledu).
+  Kamera a obraz v obraze se v exportu na výšku **rozmístí samostatně** - táhneš je v náhledu
+  myší, kolečkem / posuvníkem měníš velikost (až přes celou šířku), každou vrstvu jde pro export
+  vypnout. Rozložení si appka pamatuje (`SOCIAL_LAYER_DEFAULTS`, `socialExportArgs` s vrstvami
+  z čistého záznamu hry).
+- **Vlastní hlasové povely** (Záznam -> Hlas -> Vlastní povely, až 6): napíšeš frázi („Kine,
+  ulož to“, „save that clip“…), vybereš, co má udělat, a **3× ji řekneš**. Z textu se udělají
+  možné výslovnosti (anglická slova ze slovníku CMU `build/voice/en-lexicon.txt.gz`, ostatní
+  podle pravidel české výslovnosti s různým přízvukem - `src/shared/voiceCustom.ts`) a model
+  ve vlastním krátkém procesu nechá jen ty, které v hlase hráče opravdu slyší (aspoň 2 ze 3
+  nahrávek). Nic se nikam neposílá, nahrávky se po naučení zahodí. Krátké fráze (spouštěly by se
+  z běžné řeči) appka nevezme.
+- **Účet a přezdívka z Klipperu**: kdo nemá účet, vytvoří si ho z appky (registrace na webu se
+  vrátí zpět do appky) a hned si zvolí přezdívku (stejná pravidla jako web). V appce, na
+  vodoznaku a na závěrečné kartě exportu je **@přezdívka, nikdy e-mail** (e-mail v Účtu jen
+  napůl - okno bývá vidět ve vysílání). Náhradní jméno `user_xxxxxxxx` z id účtu.
+- **Rychlý ovladač vysílání** (Živě -> „Rychlý ovladač“, volba): velká tlačítka na scény,
+  „Hned jsem zpět“, mikrofon, kameru ve scéně, obraz v obraze (jen pro vysílání), klip,
+  nahrávku zápasu a chat. Jde otevřít i v **malém okně navrchu** (pro hraní na jednom monitoru).
+- **Přehlednější nastavení**: oddíly Záznamu ve skupinách (Ovládání / Co je v klipu / Počítač).
+
 ## Novinky 0.15.0
 
 - **Hlasové povely („Kine, clip that“)** - Záznam -> Hlas, výchozí vypnuto. Řekneš „Kine, clip

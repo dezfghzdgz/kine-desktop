@@ -1,5 +1,5 @@
-import type { LiveScene } from '../shared/types';
-import { cameraRect } from '../shared/liveLayout';
+import type { LiveScene, SceneFrame } from '../shared/types';
+import { cameraRect, pipRect } from '../shared/liveLayout';
 
 /**
  * Obraz živého vysílání s kamerou a obrazovkou "Hned jsem zpět".
@@ -92,6 +92,16 @@ export class LiveCompositor {
   private lastH = 0;
   private idleTimer: ReturnType<typeof setInterval> | null = null;
   /**
+   * Obraz v obraze (druhý monitor / okno): každý jeho snímek se hned překreslí do
+   * malého plátna a zavře - snímky z cizího snímání se nedrží (viz grab níž).
+   */
+  private pipReader: ReadableStreamDefaultReader<VideoFrame> | null = null;
+  private pipCanvas: OffscreenCanvas | null = null;
+  private pipAspect = 16 / 9;
+  private pipTrack: MediaStreamTrack | null = null;
+  /** Vlastní rámečky (obrázky) podle klíče - z dat od hlavního procesu. */
+  private frameImages = new Map<string, ImageBitmap | 'loading' | 'error'>();
+  /**
    * Náhled v okně appky: další snímek, který odejde, se hned nakreslí (zmenšený) tam, kam chce
    * volající - snímek se NEDRŽÍ. Držet snímky ze snímání déle (kopie posledního) vyčerpá
    * snímání zásobu snímků a obraz se zastaví (viděno: náhled + vysílání = žádná data).
@@ -160,6 +170,9 @@ export class LiveCompositor {
     this.grab = null;
     void this.reader.cancel().catch(() => undefined);
     void this.writer.close().catch(() => undefined);
+    this.setPipTrack(null);
+    for (const img of this.frameImages.values()) if (typeof img === 'object') img.close();
+    this.frameImages.clear();
     this.closeCamera();
     this.camFrame?.close();
     this.camFrame = null;
@@ -220,7 +233,110 @@ export class LiveCompositor {
   private needsCompose(frame?: VideoFrame): boolean {
     if (this.textOnScreen() !== null || this.scene.cameraFull) return true;
     if (frame && this.outW && (frame.displayWidth !== this.outW || frame.displayHeight !== this.outH)) return true;
+    if (this.scene.pip && this.pipCanvas) return true;
     return !!this.scene.camera && !!this.camFrame;
+  }
+
+  /**
+   * Obraz v obraze: stopa druhého snímání (snímací stránka ji drží i pro svůj
+   * recorder); null = vypnout. Snímky se čtou zvlášť a hned překreslí.
+   */
+  setPipTrack(track: MediaStreamTrack | null): void {
+    if (track === this.pipTrack) return;
+    this.pipTrack = track;
+    const old = this.pipReader;
+    this.pipReader = null;
+    this.pipCanvas = null;
+    if (old) void old.cancel().catch(() => undefined);
+    if (!track || !this.running) return;
+    try {
+      const processor = new W.MediaStreamTrackProcessor!({ track, maxBufferSize: 1 });
+      const reader = processor.readable.getReader();
+      this.pipReader = reader;
+      void this.pipLoop(reader);
+    } catch {
+      this.pipReader = null;
+    }
+  }
+
+  private async pipLoop(reader: ReadableStreamDefaultReader<VideoFrame>): Promise<void> {
+    while (this.running && this.pipReader === reader) {
+      let frame: VideoFrame | undefined;
+      try {
+        const result = await reader.read();
+        if (result.done) break;
+        frame = result.value;
+      } catch {
+        break;
+      }
+      if (!frame) continue;
+      try {
+        const fw = frame.displayWidth || 1280;
+        const fh = frame.displayHeight || 720;
+        this.pipAspect = fw / fh;
+        // Malé plátno v rozměru, ve kterém se obraz v obraze kreslí (šířka podle scény, nejvýš 1280).
+        const outW = this.canvas?.width || this.outW || 1920;
+        const w = Math.max(64, Math.min(1280, Math.round(outW * (this.scene.pip?.w ?? 0.3))));
+        const h = Math.max(36, Math.round(w / this.pipAspect));
+        if (!this.pipCanvas || this.pipCanvas.width !== w || this.pipCanvas.height !== h) this.pipCanvas = new OffscreenCanvas(w, h);
+        const pctx = this.pipCanvas.getContext('2d') as OffscreenCanvasRenderingContext2D | null;
+        pctx?.drawImage(frame, 0, 0, w, h);
+      } catch {
+        // další snímek
+      } finally {
+        frame.close();
+      }
+    }
+  }
+
+  /** Obraz v obraze na plátno (s rámečkem). */
+  private drawPip(ctx: OffscreenCanvasRenderingContext2D, width: number, height: number): void {
+    const p = this.scene.pip;
+    const src = this.pipCanvas;
+    if (!p || !src) return;
+    const r = pipRect(width, height, this.pipAspect, p);
+    ctx.drawImage(src, r.x, r.y, r.w, r.h);
+    this.drawFrame(ctx, width, height, { x: r.x, y: r.y, w: r.w, h: r.h, radius: 0 }, p.frame);
+  }
+
+  /** Rámeček kolem kamery / obrazu v obraze: vlastní obrázek přes celý obdélník, nebo čára v barvě. */
+  private drawFrame(ctx: OffscreenCanvasRenderingContext2D, width: number, height: number, r: { x: number; y: number; w: number; h: number; radius: number }, frame: SceneFrame | null | undefined): void {
+    if (!frame) return;
+    const img = frame.image && frame.key ? this.frameImage(frame) : null;
+    if (img) {
+      ctx.drawImage(img, r.x, r.y, r.w, r.h);
+      return;
+    }
+    if (!(frame.width > 0)) return;
+    ctx.save();
+    const lw = Math.max(1, Math.round((frame.width * height) / 1080));
+    ctx.lineWidth = lw;
+    ctx.strokeStyle = frame.color || '#ffffff';
+    ctx.beginPath();
+    // Čára uvnitř obdélníku (nepřečnívá ven - kamera v rohu nezmizí za okrajem obrazu).
+    const inset = lw / 2;
+    if (r.radius > 0) ctx.roundRect(r.x + inset, r.y + inset, r.w - lw, r.h - lw, Math.max(0, r.radius - inset));
+    else ctx.rect(r.x + inset, r.y + inset, r.w - lw, r.h - lw);
+    ctx.stroke();
+    ctx.restore();
+    void width;
+  }
+
+  /** Vlastní rámeček jako obrázek (načte se jednou podle klíče; než se načte, kreslí se nic). */
+  private frameImage(frame: SceneFrame): ImageBitmap | null {
+    const cached = this.frameImages.get(frame.key);
+    if (cached && typeof cached === 'object') return cached;
+    if (!cached && frame.image) {
+      this.frameImages.set(frame.key, 'loading');
+      createImageBitmap(new Blob([frame.image as BlobPart], { type: 'image/png' }))
+        .then((bmp) => {
+          if (!this.running) return bmp.close();
+          this.frameImages.set(frame.key, bmp);
+          this.canvasFresh = false;
+        })
+        .catch(() => this.frameImages.set(frame.key, 'error'));
+    }
+    return null;
   }
 
   /** Text, který je místo hry vidět ("Hned jsem zpět" nebo scéna s textem); null = hra. */
@@ -333,6 +449,8 @@ export class LiveCompositor {
     } else {
       this.brbDrawn = '';
       this.drawSource(ctx, width, height, frame);
+      // Obraz v obraze pod kamerou (kamera je obličej - ta má být navrchu).
+      if (this.scene.pip && this.pipCanvas) this.drawPip(ctx, width, height);
       if (this.scene.camera && this.camFrame) this.drawCamera(ctx, width, height, this.camFrame);
       this.canvasFresh = true;
     }
@@ -405,15 +523,8 @@ export class LiveCompositor {
       ctx.drawImage(cam, r.sx, r.sy, r.sw, r.sh, r.x, r.y, r.w, r.h);
     }
     ctx.restore();
-    // Tenký okraj - kamera se neztratí ve světlé hře.
-    ctx.save();
-    ctx.lineWidth = Math.max(2, Math.round(width / 480));
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
-    ctx.beginPath();
-    if (r.radius > 0) ctx.roundRect(r.x, r.y, r.w, r.h, r.radius);
-    else ctx.rect(r.x, r.y, r.w, r.h);
-    ctx.stroke();
-    ctx.restore();
+    // Rámeček podle nastavení (šířka, barva, vlastní obrázek) - dřív vždycky tenký bílý.
+    this.drawFrame(ctx, width, height, r, c.frame);
   }
 
   private drawBrb(ctx: OffscreenCanvasRenderingContext2D, width: number, height: number, text: string): void {

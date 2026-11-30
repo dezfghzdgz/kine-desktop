@@ -35,6 +35,7 @@ export const VOICE_MODEL_FILES = {
 
 /** Jak se "Kine" vysloví: anglicky [kajn], česky [kyne] a "kíne" (polsky, španělsky…). */
 const KINE = ['K AY1 N', 'K IH1 N EH1', 'K IY1 N EH1'];
+export const KINE_PRONUNCIATIONS: readonly string[] = KINE;
 
 /**
  * Fráze za "Kine" (hlásky ARPAbet ze slovníku CMU, jak je zná model).
@@ -68,11 +69,13 @@ export const VOICE_PHRASE_TEXT: Record<VoiceCommandId, string> = {
  * Seznam klíčových slov pro model: jeden řádek = jedna výslovnost,
  * za "@" je id povelu (to model vrátí, když frázi uslyší).
  */
-export function voiceKeywords(commands: readonly VoiceCommandId[] = VOICE_COMMANDS): string {
+export function voiceKeywords(commands: readonly VoiceCommandId[] = VOICE_COMMANDS, extra: readonly string[] = []): string {
   const lines: string[] = [];
   for (const id of commands) {
     for (const kine of KINE) for (const rest of PHRASES[id] ?? []) lines.push(`${kine} ${rest} @${id}`);
   }
+  // Vlastní povely hráče (src/shared/voiceCustom.ts) - řádky "HLÁSKY @u_<id>".
+  lines.push(...extra);
   return lines.join('\n') + '\n';
 }
 
@@ -124,7 +127,7 @@ export type VoiceState = 'off' | 'loading' | 'listening' | 'no-mic' | 'idle' | '
 export type VoiceStatus = {
   state: VoiceState;
   /** Poslední slyšený povel (na zkoušku v nastavení) - id a čas. */
-  heard: { id: VoiceCommandId; at: number; done: boolean } | null;
+  heard: { id: VoiceCommandId; at: number; done: boolean; text?: string } | null;
   /** Chyba rozpoznávání (krátce). */
   error: string | null;
 };

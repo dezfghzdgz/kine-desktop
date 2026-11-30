@@ -611,6 +611,10 @@ button.seg.active { color: var(--brand); box-shadow: inset 0 0 0 1px rgba(var(--
 /* Stínování mimo výřez 9:16 nad videem. */
 .crop-shade { position: absolute; background: rgba(0, 0, 0, 0.62); pointer-events: none; z-index: 2; box-shadow: inset 0 0 0 1px rgba(var(--brand-rgb), 0.6); }
 .crop-shade.blur { background: rgba(0, 0, 0, 0.25); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.crop-window { position: absolute; z-index: 3; cursor: grab; touch-action: none; box-shadow: inset 0 0 0 2px rgba(var(--brand-rgb), 0.85); display: flex; align-items: center; justify-content: center; }
+.crop-window.dragging { cursor: grabbing; }
+.crop-window-grip { display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-radius: 999px; background: rgba(0, 0, 0, 0.55); color: #fff; opacity: 0; transition: opacity 0.15s; pointer-events: none; }
+.crop-window:hover .crop-window-grip, .crop-window.dragging .crop-window-grip { opacity: 1; }
 .chip {
   min-height: 26px; padding: 2px 10px; border-radius: var(--radius-pill); font-size: var(--fs-xs);
   background: var(--panel-raised); background-image: none; box-shadow: inset 0 0 0 1px var(--border); color: var(--text-dim);
@@ -1127,6 +1131,12 @@ html[data-calm="1"] *:not(.spin):not(.rec-dot)::after {
    ===================================================================== */
 /* Řada oddílů nahoře v Nastavení: ikona nad krátkým názvem, vybraný v barvě Kine. */
 .section-nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 6px; }
+/* Záznam: oddíly ve skupinách (ovládání / co je v klipu / počítač) s malým popiskem nad nimi. */
+.section-nav.grouped { display: flex; flex-wrap: wrap; gap: 8px 12px; }
+.section-group { display: flex; flex-direction: column; gap: 4px; flex-basis: 0; }
+.section-nav.grouped .section-chip { padding-left: 3px; padding-right: 3px; }
+.section-group-label { font-size: var(--fs-2xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding-left: 2px; }
+.section-group-chips { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(72px, 1fr); gap: 6px; }
 .section-chip {
   position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
   min-height: 62px; padding: 9px 6px 8px; border-radius: var(--radius-md);
@@ -1277,3 +1287,101 @@ button.icon-btn.danger:hover:not(:disabled) { background-color: rgba(255, 107, 1
 .social-done-title .icon { color: var(--brand); }
 .social-sites { align-items: center; }
 @media (max-width: 620px) { .social-tiles { grid-template-columns: 1fr; } }
+
+/* ---- Přezdívka (Účet) ---- */
+.username-panel.needs-name { box-shadow: inset 0 0 0 1.5px rgba(var(--brand-rgb), 0.7), var(--hairline); }
+.username-at { font-weight: 700; color: var(--text-dim); padding: 0 2px 0 4px; }
+.username-input { flex: 1; min-width: 0; max-width: 320px; font-weight: 600; }
+.side-account-warn { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); flex: none; margin-left: auto; }
+.social-account-note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: var(--radius-md); background: rgba(var(--brand-rgb), 0.08); box-shadow: inset 0 0 0 1px rgba(var(--brand-rgb), 0.35); font-size: var(--fs-sm); }
+.social-account-note > span { flex: 1; min-width: 200px; }
+.social-account-note .icon { color: var(--brand); }
+
+/* ---- Obraz v obraze v přehrávači a vrstvy klipu ---- */
+.player-pip .player-cam-video { object-fit: contain; background: #000; }
+.player-pip.swapped .player-cam-video { object-fit: cover; }
+.player-pip-bg { position: absolute; z-index: 1; overflow: hidden; background: #000; pointer-events: none; }
+.player-pip-bg-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; display: block; }
+.player-pip-bg.hidden, .player-stage.broken .player-pip, .player-stage.broken .player-pip-bg { display: none; }
+.player-layers { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px; border-top: 1px solid var(--border); }
+.layer-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 10px; border-radius: var(--radius-pill); font-size: var(--fs-sm); background: var(--panel-raised); color: var(--text-dim); box-shadow: inset 0 0 0 1px var(--border); }
+.layer-chip.on { color: var(--text); box-shadow: inset 0 0 0 1px rgba(var(--brand-rgb), 0.6); }
+.layer-chip.on .icon { color: var(--brand); }
+.layer-chip.off { text-decoration: line-through; opacity: 0.75; }
+.layer-chip.swap.on { background: rgba(var(--brand-rgb), 0.12); }
+
+/* ---- Rámeček kamery / obrazu v obraze ---- */
+.frame-editor { gap: 8px; padding-top: 6px; border-top: 1px solid var(--border); }
+.frame-row { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; }
+.frame-preview { flex: none; width: 128px; height: 72px; border-radius: var(--radius-sm); background: linear-gradient(135deg, #2b2f3a, #13151b); display: grid; place-items: center; }
+.frame-preview-shot { position: relative; width: 84px; height: 48px; border-radius: 4px; background: linear-gradient(160deg, #5b6170, #2e323c); overflow: hidden; }
+.frame-preview-shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+.frame-width { display: flex; flex-direction: column; gap: 4px; }
+.frame-width input[type='range'] { width: 100%; accent-color: var(--brand); }
+.frame-swatch { width: 24px; height: 24px; min-height: 0; padding: 0; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.25); }
+.frame-swatch.active { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--brand); }
+.frame-color { width: 34px; height: 26px; padding: 0; border: none; background: none; cursor: pointer; }
+
+/* ---- Druhý obraz (obraz v obraze) ---- */
+.pip-source { align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; border-radius: var(--radius-md); background: var(--panel-raised); }
+.pip-source.muted { opacity: 0.6; }
+.pip-source-label { display: inline-flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.pip-source-label b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pip-layout { display: grid; grid-template-columns: minmax(220px, 300px) 1fr; gap: 16px; align-items: start; }
+.pip-layout-box { position: relative; aspect-ratio: 16 / 9; border-radius: var(--radius-sm); background: linear-gradient(135deg, #263042, #10131a); overflow: hidden; box-shadow: inset 0 0 0 1px var(--border); touch-action: none; }
+.pip-layout-game { position: absolute; inset: 0; display: grid; place-items: center; opacity: 0.4; }
+.pip-layout-win { position: absolute; display: grid; place-items: center; background: rgba(var(--brand-rgb), 0.25); box-shadow: inset 0 0 0 2px var(--brand); border-radius: 3px; cursor: grab; color: var(--text); }
+.pip-layout-win:active { cursor: grabbing; }
+@media (max-width: 700px) { .pip-layout { grid-template-columns: 1fr; } }
+.player-cam::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: var(--frame, none); }
+.player-cam img.layer-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; z-index: 1; }
+
+/* Export na výšku: vrstvy (kamera, obraz v obraze) a výřez jde v náhledu tahat. */
+.social-preview-main.interactive { cursor: grab; touch-action: none; }
+.social-preview-main.interactive.dragging { cursor: grabbing; }
+.social-layers { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--panel-raised); border: 1px solid var(--border); }
+.social-layers-head { justify-content: space-between; align-items: center; }
+.social-layer { display: grid; grid-template-columns: minmax(130px, auto) 1fr; align-items: center; gap: 10px; padding: 2px 4px; border-radius: 8px; }
+.social-layer.selected { background: rgba(var(--brand-rgb), 0.1); }
+.social-layer input[type="range"] { width: 100%; }
+
+/* Vlastní hlasové povely: seznam, přidání (fráze, akce, 3 nahrávky s hladinou). */
+.voice-custom { padding: 12px 14px; border-radius: var(--radius-md); border: 1px solid var(--border); gap: 8px; }
+.voice-custom-head { justify-content: space-between; align-items: baseline; }
+.voice-custom-item { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: var(--radius-md); background: var(--panel-raised); }
+.voice-custom-item code { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: inherit; font-weight: 600; color: var(--text); background: none; padding: 0; }
+.voice-custom-item .faint { flex: 1; min-width: 0; }
+.voice-custom-del:hover { color: var(--danger); }
+.voice-custom-add { align-self: flex-start; }
+.voice-custom-form { padding: 10px 12px; border-radius: var(--radius-md); background: var(--panel-raised); gap: 8px; }
+.voice-rec-row { align-items: center; gap: 12px; min-height: 34px; }
+.voice-rec-dots { display: flex; gap: 6px; }
+.voice-rec-dots span { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--text-faint); }
+.voice-rec-dots span.done { background: var(--brand); border-color: var(--brand); }
+.voice-rec-dots span.now { border-color: var(--danger); animation: voice-rec-pulse 1s ease-in-out infinite; }
+@keyframes voice-rec-pulse { 50% { background: var(--danger); } }
+.voice-rec-live { display: flex; align-items: center; gap: 10px; flex: 1; }
+.voice-rec-left { font-weight: 600; color: var(--danger); min-width: 110px; }
+.voice-rec-level { flex: 1; max-width: 220px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.voice-rec-level > span { display: block; height: 100%; background: var(--brand); transition: width 0.1s linear; }
+@media (prefers-reduced-motion: reduce) { .voice-rec-dots span.now { animation: none; background: var(--danger); } }
+
+/* Rychlý ovladač vysílání (záložka Živě / malé okno navrchu). */
+.quick-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-dim); white-space: nowrap; }
+.quick-panel { gap: 10px; }
+.quick-state { align-items: center; gap: 8px; }
+.quick-group { display: flex; flex-direction: column; gap: 6px; }
+.quick-group-label { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: 0.06em; }
+.quick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+.quick-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-height: 76px; padding: 10px 8px; border-radius: var(--radius-md); background: var(--panel-raised); border: 1px solid var(--border); color: var(--text); font-weight: 600; text-align: center; line-height: 1.2; transition: background 0.12s, border-color 0.12s, transform 0.08s; }
+.quick-tile:hover:not(:disabled) { border-color: rgba(var(--brand-rgb), 0.5); }
+.quick-tile:active:not(:disabled) { transform: scale(0.97); }
+.quick-tile:disabled { opacity: 0.45; cursor: not-allowed; }
+.quick-tile.active { background: rgba(var(--brand-rgb), 0.16); border-color: var(--brand); color: var(--text); }
+.quick-tile.live.active { box-shadow: inset 0 0 0 1px var(--brand); }
+.quick-tile.warn.active { background: rgba(255, 200, 87, 0.14); border-color: var(--warn); }
+.quick-label { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.main.quick-only { padding: 10px; overflow: auto; }
+.quick-panel.mini { padding: 10px; }
+.quick-panel.mini .quick-grid { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
+.quick-panel.mini .quick-tile { min-height: 64px; padding: 8px 6px; }

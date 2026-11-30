@@ -1,6 +1,19 @@
 import { utilityProcess, type UtilityProcess } from 'electron';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import type { Settings } from '../shared/types';
 import { voiceCommandOf, voiceKeywords, voiceTuning, type VoiceCommandId, type VoiceState, type VoiceStatus } from '../shared/voice';
+import {
+  VOICE_CUSTOM_MIN_PHONES,
+  VOICE_ENROLL_SECONDS,
+  VOICE_ENROLL_TAKES,
+  customKeywordLines,
+  parseLexicon,
+  phonesCount,
+  phraseCandidates,
+  pickEnrolled,
+} from '../shared/voiceCustom';
 import { log } from './log';
 
 /**
@@ -20,7 +33,11 @@ type ChildMessage =
   | { type: 'ready'; ms: number }
   | { type: 'error'; message: string }
   | { type: 'log'; message: string }
-  | { type: 'hit'; id: string; startWall: number; endWall: number };
+  | { type: 'hit'; id: string; keyword?: string; startWall: number; endWall: number }
+  | { type: 'enrolled'; hits: number[][]; ms: number };
+
+/** Výsledek učení vlastní fráze (okno ho ukáže a při 'ok' / 'weak' uloží). */
+export type VoiceEnrollResult = { quality: 'ok' | 'weak' | 'fail' | 'too-short'; prons: string[]; takesHeard: number; takes: number };
 
 export class VoiceCommands {
   private child: UtilityProcess | null = null;
@@ -62,7 +79,8 @@ export class VoiceCommands {
       this.deps.onChange();
       return;
     }
-    const key = s.voiceSensitivity;
+    // Jiná citlivost nebo jiné vlastní povely = nový proces s jinými klíčovými slovy.
+    const key = `${s.voiceSensitivity}|${JSON.stringify(s.voiceCustom ?? [])}`;
     if (this.child && this.childKey !== key) this.stopChild();
     if (this.deps.captureOn() && !this.gaveUp) {
       this.ensureChild(key);
@@ -149,13 +167,94 @@ export class VoiceCommands {
       setTimeout(() => this.sync(), 2000).unref?.();
       this.deps.onChange();
     });
+    const custom = customKeywordLines(s.voiceCustom ?? []);
     child.postMessage({
       type: 'init',
       modelDir: this.deps.modelDir,
       wasmDir: this.deps.wasmDir,
-      keywords: voiceKeywords(),
+      keywords: voiceKeywords(undefined, custom.lines),
       tuning: voiceTuning(s.voiceSensitivity),
+      aliases: custom.aliases,
     });
+  }
+
+  // ---- vlastní povely: výslovnosti a učení -------------------------------------------
+
+  private lexicon: Map<string, string[]> | null = null;
+  /** Slovník CMU (anglická slova -> hlásky), načte se při prvním učení. */
+  private lexiconLookup(): (word: string) => string[] | undefined {
+    if (!this.lexicon) {
+      const file = join(this.deps.modelDir, 'en-lexicon.txt.gz');
+      try {
+        this.lexicon = existsSync(file) ? parseLexicon(gunzipSync(readFileSync(file)).toString('utf8')) : new Map();
+      } catch (e) {
+        log(`hlasové povely: slovník nejde načíst (${(e as Error).message})`);
+        this.lexicon = new Map();
+      }
+    }
+    const lex = this.lexicon;
+    return (w) => lex.get(w);
+  }
+
+  /** Kandidáti na výslovnost fráze (a jestli není moc krátká) - na kontrolu v okně před nahráváním. */
+  candidates(text: string): { candidates: string[]; tooShort: boolean } {
+    const candidates = phraseCandidates(text, this.lexiconLookup());
+    const shortest = candidates.length ? Math.min(...candidates.map(phonesCount)) : 0;
+    return { candidates, tooShort: shortest < VOICE_CUSTOM_MIN_PHONES };
+  }
+
+  private enrolling = false;
+  /**
+   * Učení: hráčovy nahrávky fráze (16 kHz) projde model ve vlastním
+   * krátkém procesu (ať to funguje i s vypnutými povely a nezdrží to
+   * poslech) a nechají se výslovnosti, které v hlase hráče slyší.
+   */
+  async enroll(text: string, takes: Float32Array[]): Promise<VoiceEnrollResult> {
+    const { candidates, tooShort } = this.candidates(text);
+    const clean = takes.filter((t) => t.length >= 16000 * 0.3).slice(0, VOICE_ENROLL_TAKES + 2);
+    if (candidates.length === 0 || tooShort) return { quality: 'too-short', prons: [], takesHeard: 0, takes: clean.length };
+    if (clean.length === 0) return { quality: 'fail', prons: [], takesHeard: 0, takes: 0 };
+    if (this.enrolling) throw new Error('busy');
+    this.enrolling = true;
+    let child: UtilityProcess | null = null;
+    try {
+      child = utilityProcess.fork(this.deps.workerPath, [], { serviceName: 'Kine voice training', stdio: 'pipe' });
+      const c = child;
+      const hits = await new Promise<number[][]>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout')), 90_000);
+        c.on('message', (m: ChildMessage) => {
+          if (m?.type === 'enrolled') {
+            clearTimeout(timer);
+            log(`hlasové povely: učení fráze (${candidates.length} výslovností, ${clean.length} nahrávek) za ${m.ms} ms`);
+            resolve(Array.isArray(m.hits) ? m.hits : []);
+          } else if (m?.type === 'error') {
+            clearTimeout(timer);
+            reject(new Error(String(m.message).slice(0, 200)));
+          }
+        });
+        c.on('exit', (code) => {
+          clearTimeout(timer);
+          reject(new Error(`exit ${code}`));
+        });
+        c.postMessage({
+          type: 'enroll',
+          modelDir: this.deps.modelDir,
+          wasmDir: this.deps.wasmDir,
+          candidates,
+          takes: clean.map((t) => t.slice(0, 16000 * (VOICE_ENROLL_SECONDS + 1))),
+          tuning: voiceTuning(this.deps.settings().voiceSensitivity),
+        });
+      });
+      const picked = pickEnrolled(candidates, hits);
+      return { quality: picked.quality, prons: picked.prons, takesHeard: picked.takesHeard, takes: clean.length };
+    } finally {
+      this.enrolling = false;
+      try {
+        child?.kill();
+      } catch {
+        // už neběží
+      }
+    }
   }
 
   private onChildMessage(child: UtilityProcess, m: ChildMessage): void {
@@ -192,7 +291,9 @@ export class VoiceCommands {
       } catch (e) {
         log(`hlasový povel ${id} selhal: ${(e as Error).message}`);
       }
-      this.heard = { id, at: now, done };
+      // Vlastní povel: v okně ukázat hráčovu frázi, ne vestavěnou.
+      const custom = typeof m.keyword === 'string' && m.keyword.startsWith('u_') ? (this.deps.settings().voiceCustom ?? []).find((p) => `u_${p.id}` === m.keyword) : null;
+      this.heard = { id, at: now, done, ...(custom ? { text: custom.text } : {}) };
       this.deps.onChange();
     }
   }

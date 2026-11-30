@@ -71,6 +71,15 @@ type Generation = {
   hasCam: boolean;
   /** Kdy se rozjel recorder kamery (ms od epochy) - může to být později než obraz; null = jako obraz. */
   camStartWall: number | null;
+  /** Obraz v obraze (čtvrtý recorder, jen obraz): jako kamera zvlášť. */
+  pipCsv: string;
+  pipFfmpeg: ChildProcessWithoutNullStreams | null;
+  pipFfmpegClosed: Promise<void> | null;
+  pipPending: Buffer[];
+  pipSegments: Segment[];
+  pipSeen: Set<string>;
+  hasPip: boolean;
+  pipStartWall: number | null;
   /** Má proud obrazu i zvuk hry? (podle 'started') */
   hasAudio: boolean;
   /** Zpoždění mikrofonu podle Chromia (ms) - při stavbě klipu se o tolik posune dopředu. */
@@ -101,6 +110,8 @@ export type ClipResult = {
   audioTracks: AudioTrackKind[];
   /** Kamera nahraná zvlášť (soubor vedle klipu a kde v klipu začíná), nebo null. */
   camera: { file: string; offsetMs: number; width: number | null; height: number | null } | null;
+  /** Obraz v obraze nahraný zvlášť ("<klip>.pip.webm"), nebo null. */
+  pip?: { file: string; offsetMs: number; width: number | null; height: number | null } | null;
 };
 
 export class CaptureManager {
@@ -175,6 +186,8 @@ export class CaptureManager {
       sourceKind?: () => 'screen' | 'window';
       /** Snímek náhledu pro okno appky (JPEG). */
       onPreviewFrame?: (data: Uint8Array, info: PreviewFrameInfo) => void;
+      /** Obraz v obraze: zdroj běží / zavřel se / nejde otevřít. */
+      onPipState?: (state: 'on' | 'ended' | 'error', message: string | null) => void;
       /** Hlasové povely: odbočka z mikrofonu ve snímací stránce běží / neběží / mikrofon není / chyba. */
       onVoiceTap?: (state: 'on' | 'off' | 'no-mic' | 'error', message: string | null) => void;
     }
@@ -321,8 +334,9 @@ export class CaptureManager {
       this.setState('on');
       // Nová snímací stránka neví, že se někdo dívá na náhled.
       if (this.previewWant) this.sendSafe({ type: 'preview', want: this.previewWant });
-      // Ani o hlasových povelech.
+      // Ani o hlasových povelech a obrazu v obraze.
       if (this.voiceWant) this.sendSafe({ type: 'voice', on: true });
+      if (this.pipSourceId) this.sendSafe({ type: 'pip', sourceId: this.pipSourceId });
     } catch (e) {
       const message = (e as Error).message;
       log(`snímání se nerozjelo: ${message}`);
@@ -455,6 +469,14 @@ export class CaptureManager {
     this.sendSafe({ type: 'preview', want });
   }
 
+  /** Obraz v obraze: id zdroje (monitor / okno) pro snímací stránku; null = vypnutý. */
+  private pipSourceId: string | null = null;
+  setPip(sourceId: string | null): void {
+    if (this.pipSourceId === sourceId) return;
+    this.pipSourceId = sourceId;
+    if (this._state === 'on') this.sendSafe({ type: 'pip', sourceId });
+  }
+
   /** Hlasové povely: má snímací stránka posílat mikrofon k rozpoznávání? */
   private voiceWant = false;
   setVoice(on: boolean): void {
@@ -560,6 +582,14 @@ export class CaptureManager {
       camSeen: new Set(),
       camStartWall: null,
       hasCam: false,
+      pipCsv: join(dir, 'pip.csv'),
+      pipFfmpeg: null,
+      pipFfmpegClosed: null,
+      pipPending: [],
+      pipSegments: [],
+      pipSeen: new Set(),
+      pipStartWall: null,
+      hasPip: false,
       micCsv: join(dir, 'mic.csv'),
       micFfmpeg: null,
       micFfmpegClosed: null,
@@ -578,11 +608,12 @@ export class CaptureManager {
   }
 
   /** Segmenter: WebM proud z roury krájí bez překódování na 2 s kousky a píše CSV seznam. */
-  private spawnSegmenter(gen: Generation, kind: 'av' | 'mic' | 'cam' = 'av'): void {
+  private spawnSegmenter(gen: Generation, kind: 'av' | 'mic' | 'cam' | 'pip' = 'av'): void {
     const mic = kind === 'mic';
     const cam = kind === 'cam';
-    const csv = mic ? gen.micCsv : cam ? gen.camCsv : gen.csv;
-    const pattern = mic ? 'm%05d.mka' : cam ? 'c%05d.mkv' : '%05d.mkv';
+    const pip = kind === 'pip';
+    const csv = mic ? gen.micCsv : cam ? gen.camCsv : pip ? gen.pipCsv : gen.csv;
+    const pattern = mic ? 'm%05d.mka' : cam ? 'c%05d.mkv' : pip ? 'p%05d.mkv' : '%05d.mkv';
     // Jen kopíruje a krájí - nižší priorita: hra dostane procesor první (roura mezitím počká).
     const child = spawnFfmpeg([
       '-loglevel', 'error',
@@ -603,7 +634,7 @@ export class CaptureManager {
       stderr += d.toString();
       if (stderr.length > 4000) stderr = stderr.slice(-2000);
     });
-    const name = mic ? `mikrofon gen ${gen.id}` : cam ? `kamera gen ${gen.id}` : `gen ${gen.id}`;
+    const name = mic ? `mikrofon gen ${gen.id}` : cam ? `kamera gen ${gen.id}` : pip ? `obraz v obraze gen ${gen.id}` : `gen ${gen.id}`;
     child.stdin.on('error', (e) => log(`ffmpeg stdin (${name}): ${e.message}`));
     const closed = new Promise<void>((resolve) => {
       child.on('close', (code) => {
@@ -625,6 +656,11 @@ export class CaptureManager {
       gen.camFfmpegClosed = closed;
       for (const chunk of gen.camPending) child.stdin.write(chunk);
       gen.camPending = [];
+    } else if (pip) {
+      gen.pipFfmpeg = child;
+      gen.pipFfmpegClosed = closed;
+      for (const chunk of gen.pipPending) child.stdin.write(chunk);
+      gen.pipPending = [];
     } else {
       gen.ffmpeg = child;
       gen.ffmpegClosed = closed;
@@ -634,13 +670,23 @@ export class CaptureManager {
   }
 
   /** Kousek proudu ze snímací stránky ('av' = obraz + zvuk hry, 'mic' = mikrofon, 'cam' = kamera zvlášť). */
-  handleChunk(generationId: number, data: ArrayBuffer | Uint8Array, kind: 'av' | 'mic' | 'cam' = 'av'): void {
+  handleChunk(generationId: number, data: ArrayBuffer | Uint8Array, kind: 'av' | 'mic' | 'cam' | 'pip' = 'av'): void {
     const gen = this.generations.find((g) => g.id === generationId);
     if (!gen || gen.ended) return;
     const buffer = Buffer.from(data instanceof Uint8Array ? data : new Uint8Array(data));
     if (kind === 'mic') {
       if (gen.micFfmpeg && !gen.micFfmpeg.stdin.destroyed) gen.micFfmpeg.stdin.write(buffer);
       else gen.micPending.push(buffer);
+      return;
+    }
+    if (kind === 'pip') {
+      if (gen.ended) return;
+      if (!gen.hasPip) {
+        gen.hasPip = true;
+        this.spawnSegmenter(gen, 'pip');
+      }
+      if (gen.pipFfmpeg && !gen.pipFfmpeg.stdin.destroyed) gen.pipFfmpeg.stdin.write(buffer);
+      else gen.pipPending.push(buffer);
       return;
     }
     if (kind === 'cam') {
@@ -671,6 +717,20 @@ export class CaptureManager {
         gen.resizes.push({ at: event.at, size });
         log(`snímání gen ${gen.id}: obrazovka změnila rozměry na ${size}`);
       }
+      return;
+    }
+    if (event.type === 'pip-started') {
+      if (!gen || gen.ended) return;
+      gen.pipStartWall = event.at;
+      if (!gen.hasPip) {
+        gen.hasPip = true;
+        this.spawnSegmenter(gen, 'pip');
+      }
+      return;
+    }
+    if (event.type === 'pip-state') {
+      log(`obraz v obraze: ${event.state}${event.message ? ` (${event.message})` : ''}${event.width ? ` ${event.width}x${event.height}` : ''}`);
+      this.deps.onPipState?.(event.state, event.message ?? null);
       return;
     }
     if (event.type === 'camera-started') {
@@ -759,7 +819,7 @@ export class CaptureManager {
       await Promise.race([closed ?? Promise.resolve(), timeout]);
       if (child.exitCode === null) child.kill();
     };
-    await Promise.all([finish(gen.ffmpeg, gen.ffmpegClosed), finish(gen.micFfmpeg, gen.micFfmpegClosed), finish(gen.camFfmpeg, gen.camFfmpegClosed)]);
+    await Promise.all([finish(gen.ffmpeg, gen.ffmpegClosed), finish(gen.micFfmpeg, gen.micFfmpegClosed), finish(gen.camFfmpeg, gen.camFfmpegClosed), finish(gen.pipFfmpeg, gen.pipFfmpegClosed)]);
     this.readCsv(gen);
   }
 
@@ -839,6 +899,20 @@ export class CaptureManager {
         }
       }
     }
+    if (gen.hasPip) {
+      const pipText = this.readNewCsvText(gen.pipCsv);
+      if (pipText) {
+        for (const row of parseSegmentCsv(pipText)) {
+          if (gen.pipSeen.has(row.file)) continue;
+          gen.pipSeen.add(row.file);
+          gen.pipSegments.push(toSegment(row, gen.id, gen.pipStartWall ?? gen.startWall, gen.dir, join));
+        }
+      }
+    }
+  }
+
+  private allPipSegments(): Segment[] {
+    return this.generations.flatMap((g) => g.pipSegments);
   }
 
   private allCamSegments(): Segment[] {
@@ -857,7 +931,7 @@ export class CaptureManager {
   private prune(): void {
     const keep = this.deps.settings().clipSeconds + KEEP_MARGIN_SECONDS;
     const now = Date.now();
-    let old = [...expired(this.allSegments(), now, keep), ...expired(this.allMicSegments(), now, keep), ...expired(this.allCamSegments(), now, keep)];
+    let old = [...expired(this.allSegments(), now, keep), ...expired(this.allMicSegments(), now, keep), ...expired(this.allCamSegments(), now, keep), ...expired(this.allPipSegments(), now, keep)];
     const protectedSince = this.recording?.since ?? this.finishing?.since ?? null;
     if (protectedSince !== null) {
       // Co patří do nahrávaného (nebo právě ukládaného) zápasu, zůstává (s rezervou jednoho kousku před startem).
@@ -883,11 +957,12 @@ export class CaptureManager {
     // Ukončené generace bez segmentů můžou pryč i se složkou.
     const live = this.live;
     this.generations = this.generations.filter((g) => {
-      if (g === live || g.segments.length > 0 || g.micSegments.length > 0 || g.camSegments.length > 0 || !g.ended) return true;
+      if (g === live || g.segments.length > 0 || g.micSegments.length > 0 || g.camSegments.length > 0 || g.pipSegments.length > 0 || !g.ended) return true;
       rmSync(g.dir, { recursive: true, force: true });
       this.csvOffsets.delete(g.csv);
       this.csvOffsets.delete(g.micCsv);
       this.csvOffsets.delete(g.camCsv);
+      this.csvOffsets.delete(g.pipCsv);
       return false;
     });
   }
@@ -1071,6 +1146,7 @@ export class CaptureManager {
       const generations = [...this.generations];
       const micSegments = this.allMicSegments();
       const camSegments = this.allCamSegments();
+      const pipSegments = this.allPipSegments();
       const chosen = selectForClip(this.allSegments(), endWall, seconds);
       if (chosen.length === 0 || totalSeconds(chosen) < 1) throw new Error('too-early');
 
@@ -1135,6 +1211,11 @@ export class CaptureManager {
             log(`kamera zvlášť se k ${recording ? 'nahrávce' : 'klipu'} neuložila: ${(e as Error).message}`);
             return null;
           }) : null;
+          // Obraz v obraze (druhý monitor / okno) stejně jako kamera zvlášť.
+          const pip = pipSegments.length > 0 ? await this.muxCamera(part, pipSegments, file, live.dir, 'pip').catch((e) => {
+            log(`obraz v obraze se k ${recording ? 'nahrávce' : 'klipu'} neuložil: ${(e as Error).message}`);
+            return null;
+          }) : null;
           const thumb = await thumbJob;
           const [w, h] = (size ?? '').split('x').map(Number);
           out.push({
@@ -1148,6 +1229,7 @@ export class CaptureManager {
             createdAt: recording ? new Date(part[0].startWall) : createdAt,
             audioTracks: result.audioTracks,
             camera,
+            pip,
           });
           log(`${recording ? 'nahrávka' : 'klip'}: ${file} (${result.videoSeconds.toFixed(1)} s, ${part.length} segmentů, ${size ?? '?'}, zvuk: ${result.audioTracks.join(' + ') || 'žádný'})`);
         }
@@ -1257,13 +1339,13 @@ export class CaptureManager {
    * zbytek (poloha, velikost) je v knihovně a skládá se až v přehrávači /
    * při zapečení (editPlan.cameraBakeFilter).
    */
-  private async muxCamera(video: Segment[], camAll: Segment[], clipFile: string, workDir: string): Promise<ClipResult['camera']> {
+  private async muxCamera(video: Segment[], camAll: Segment[], clipFile: string, workDir: string, kind: 'camera' | 'pip' = 'camera'): Promise<ClipResult['camera']> {
     const gens = new Set(video.map((s) => s.generation));
     const plan = planClip(video, camAll.filter((c) => gens.has(c.generation)), 0);
     if (!plan.mic || plan.mic.length === 0) return null;
     const list = join(workDir, `cam-${Date.now().toString(36)}.ffconcat`);
     writeFileSync(list, concatScript(plan.mic));
-    const file = clipFile.replace(/\.(mp4|webm)$/i, '') + '.camera.webm';
+    const file = clipFile.replace(/\.(mp4|webm)$/i, '') + (kind === 'pip' ? '.pip.webm' : '.camera.webm');
     try {
       // Kamera je WebM (VP8/VP9) - jen kopie; délka nejvýš jako obraz (+ kousek rezervy před uříznutím offsetem).
       await runFfmpeg(

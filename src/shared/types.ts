@@ -7,8 +7,18 @@
 
 import type { CaptureSourceRef, LiveSceneDef } from './scenes';
 import type { VoiceSensitivity, VoiceStatus } from './voice';
+import type { VoiceCustomPhrase } from './voiceCustom';
 export type { CaptureSourceRef, LiveSceneDef } from './scenes';
 export type { VoiceCommandId, VoiceSensitivity, VoiceStatus, VoiceState } from './voice';
+
+/**
+ * Rámeček kamery / obrazu v obraze (v klipu i ve vysílání): šířka v px při
+ * výšce obrazu 1080 (0 = bez rámečku), barva, nebo vlastní obrázek (PNG
+ * s průhledností - jako rámečky kamer na Twitchi; '' = žádný).
+ */
+export type FrameStyle = { width: number; color: string; image: string };
+/** Rámeček pro skládání obrazu (snímací stránka): obrázek už jako data z hlavního procesu. */
+export type SceneFrame = { width: number; color: string; image: Uint8Array | null; key: string };
 
 /** Jazyky appky - stejných osm jako web Kine. Výchozí je angličtina. */
 export type Lang = 'en' | 'cs' | 'sk' | 'de' | 'pl' | 'es' | 'fr' | 'uk';
@@ -230,6 +240,24 @@ export type Settings = {
    * do videa se zapeče až při nahrání na Kine, exportu nebo úpravě klipu.
    */
   clipCameraSeparate: boolean;
+  /** Rámeček kamery (v klipu i ve vysílání). */
+  cameraFrame: FrameStyle;
+  /**
+   * Obraz v obraze: druhý monitor nebo okno (kamera puštěná na druhém
+   * monitoru, chat, mapa…) se nahrává zvlášť vedle klipu - v přehrávači jde
+   * posunout, zvětšit, prohodit s hlavním obrazem nebo z klipu vyhodit.
+   */
+  clipPip: boolean;
+  /** Co je v obraze v obraze (monitor / okno); null = ještě nevybráno. */
+  clipPipSource: CaptureSourceRef | null;
+  /** Kde je obraz v obraze: levý horní roh a šířka (podíl obrazu). */
+  clipPipX: number;
+  clipPipY: number;
+  clipPipW: number;
+  /** Obraz v obraze i ve vysílání (ve scénách s hrou). */
+  livePip: boolean;
+  /** Rámeček obrazu v obraze. */
+  pipFrame: FrameStyle;
   /** Prázdné = hlavní obrazovka. Jinak id obrazovky z Electronu. */
   displayId: string;
   /**
@@ -288,6 +316,10 @@ export type Settings = {
   voiceCommands: boolean;
   /** Citlivost hlasových povelů. */
   voiceSensitivity: VoiceSensitivity;
+  /** Vlastní hlasové povely (fráze hráče naučená ze tří nahrávek) - nejvýš 6. */
+  voiceCustom: VoiceCustomPhrase[];
+  /** Živě: rychlý ovladač (velká tlačítka na scény, "Hned jsem zpět", mikrofon…) nahoře v záložce. */
+  liveQuickPanel: boolean;
   /** Vyslovený povel v klipu ztlumit (mikrofon na tu chvilku potichu, hra a obraz zůstávají). */
   voiceMuteCommand: boolean;
   /** Před nahráním z knihovny ukázat nastavení nahrání (název, popis, hashtagy…); false = nahrát rovnou s výchozím. */
@@ -383,6 +415,8 @@ export type Clip = {
    * do videa se zapeče až při nahrání, exportu nebo úpravě (editPlan.cameraBake).
    */
   camera?: ClipCamera | null;
+  /** Obraz v obraze nahraný zvlášť (druhý monitor / okno) - jako kamera zvlášť, zapeče se až při nahrání / exportu / úpravě. */
+  pip?: ClipPip | null;
 };
 
 /** Kamera ke klipu nahraná zvlášť. Poloha a šířka jako podíl obrazu (0-1). */
@@ -400,6 +434,26 @@ export type ClipCamera = {
   /** Rozměry záznamu kamery (px), když jsou známé. */
   width: number | null;
   height: number | null;
+  /** Hráč kameru z klipu vyhodil (soubor zůstává - jde vrátit). */
+  hidden?: boolean;
+};
+
+/**
+ * Obraz v obraze nahraný zvlášť (druhý monitor / okno, "<klip>.pip.webm"):
+ * kde v klipu začíná, kde leží a jak je velký (podíl obrazu), jestli je
+ * schovaný a jestli je prohozený s hlavním obrazem (velký je pak on a hra
+ * je v okénku).
+ */
+export type ClipPip = {
+  file: string;
+  offsetMs: number;
+  x: number;
+  y: number;
+  w: number;
+  width: number | null;
+  height: number | null;
+  hidden?: boolean;
+  swapped?: boolean;
 };
 
 /**
@@ -454,6 +508,9 @@ export type Status = {
   uploadsPaused: boolean;
   account: {
     username: string;
+    /** Přezdívku si hráč vybral (false = náhradní user_xxxxxxxx - appka nabídne vlastní). */
+    usernameChosen: boolean;
+    /** E-mail jen napůl ("j•••@example.com") - okno appky bývá vidět ve vysílání. */
     email: string | null;
     plan: Plan;
     planUntil: string | null;
@@ -515,6 +572,10 @@ export type Status = {
   windowGlassSupported: boolean;
   /** Hlasové povely ("Kine, clip that"): poslouchá se / načítá / bez mikrofonu…, poslední slyšený povel. */
   voice: VoiceStatus;
+  /** Obraz v obraze za běhu snímání: nahrává se (co) / chybí zdroj / chyba; null = vypnutý nebo snímání neběží. */
+  pip: { state: 'starting' | 'on' | 'missing' | 'error'; label: string | null } | null;
+  /** Obraz v obraze schovaný jen ve vysílání (rychlý ovladač). */
+  livePipHidden?: boolean;
 };
 
 /**
@@ -597,7 +658,9 @@ export type CaptureCommand =
   /** Náhled pro okno appky: obrazovka / to, co jde do klipů / to, co vidí diváci; null = nic neposílat. */
   | { type: 'preview'; want: PreviewKind | null }
   /** Hlasové povely: posílat mikrofon (16 kHz) k rozpoznávání, nebo ne. */
-  | { type: 'voice'; on: boolean };
+  | { type: 'voice'; on: boolean }
+  /** Obraz v obraze: zdroj (monitor / okno) pro vlastní recorder vedle klipu a pro vysílání; null = vypnout. */
+  | { type: 'pip'; sourceId: string | null };
 
 /** Který obraz posílat do náhledu v okně appky. */
 export type PreviewKind = 'screen' | 'record' | 'live';
@@ -681,7 +744,11 @@ export type CaptureEvent =
    */
   | { type: 'resized'; generation: number; at: number; width: number; height: number }
   /** Hlasové povely: odbočka z mikrofonu běží / neběží / mikrofon není / chyba. */
-  | { type: 'voice-tap'; generation: number; state: 'on' | 'off' | 'no-mic' | 'error'; message?: string };
+  | { type: 'voice-tap'; generation: number; state: 'on' | 'off' | 'no-mic' | 'error'; message?: string }
+  /** Recorder obrazu v obraze se rozjel (zdroj mohl naběhnout až po startu) - od tohohle času se počítají jeho kousky. */
+  | { type: 'pip-started'; generation: number; at: number }
+  /** Obraz v obraze: běží (rozměry) / zdroj se zavřel / nejde otevřít. */
+  | { type: 'pip-state'; generation: number; state: 'on' | 'ended' | 'error'; message?: string; width?: number; height?: number };
 
 /** Kvalita živého vysílání: rozlišení, snímky, datový tok. */
 export type LiveQuality = '720p30' | '1080p30' | '1080p60';
@@ -701,7 +768,12 @@ export type SceneCamera = {
   /** Vlastní poloha levého horního rohu (podíl obrazu) - přebije `position`. */
   x?: number | null;
   y?: number | null;
+  /** Rámeček (šířka, barva, vlastní obrázek); null = bez rámečku. */
+  frame?: SceneFrame | null;
 };
+
+/** Obraz v obraze ve skládání (vysílání): poloha a šířka (podíl obrazu) a rámeček. */
+export type ScenePip = { x: number; y: number; w: number; frame: SceneFrame | null };
 
 /** Kamera v klipech za běhu snímání (stav pro nastavení); viz CaptureEvent 'clip-camera'. */
 export type ClipCameraStatus = { state: 'starting' | 'on' | 'error'; message: string | null; width: number | null; height: number | null };
@@ -724,6 +796,8 @@ export type LiveScene = {
   brbText: string;
   /** Mikrofon ve vysílání ztlumený (klipy se tím nemění). */
   micMuted: boolean;
+  /** Obraz v obraze (druhý monitor / okno) přes hru; null = není. */
+  pip?: ScenePip | null;
 };
 
 /** Průběžné údaje o vysílání (z ffmpeg): kolik opravdu odchází. */

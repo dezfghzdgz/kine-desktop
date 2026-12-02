@@ -83,6 +83,9 @@ export type GifHit = {
   full: { url: string; width: number; height: number; size: number };
 };
 
+/** Stav nahrání u Cloudflare (KineApi.uploadState). */
+export type UploadState = 'uploaded' | 'pending' | 'missing' | 'error';
+
 export type KineApi = {
   siteUrl(): string;
   /** Hledání GIFů (stejný zdroj jako GIFy na Kine); prázdný dotaz = trendy. */
@@ -95,6 +98,12 @@ export type KineApi = {
   confirm(input: ConfirmInput): Promise<{ id: string }>;
   /** Zrušené / nepovedené nahrávání: Kine ho přestane počítat mezi rozpracovaná a smaže rezervu u Cloudflare. */
   cancelUpload?(cloudflareVideoId: string): Promise<void>;
+  /**
+   * Došel soubor celý ke Cloudflare? (Kine se zeptá Cloudflare na stav nahrání.)
+   * 'uploaded' = celý (zpracovává se / hotové), 'pending' = nedokončené, 'missing' = nahrání
+   * neexistuje, 'error' = Cloudflare ho odmítl; null = Kine to neumí říct (starší web, výpadek).
+   */
+  uploadState?(cloudflareVideoId: string): Promise<UploadState | null>;
   /**
    * Je video na Kine už zpracované? Kine se zeptá Cloudflare a když je
    * hotovo, přepne ho na "ready" - do té doby není v žádném seznamu na
@@ -262,6 +271,16 @@ export function createKineApi(deps: {
       );
       if (!data?.uploadURL || !data?.videoId) throw new KineApiError('Kine nevrátila adresu pro nahrání.', 500);
       return { mode: data.mode === 'tus' ? 'tus' : 'basic', uploadURL: data.uploadURL, videoId: data.videoId };
+    },
+    async uploadState(cloudflareVideoId) {
+      try {
+        const data = await post('/api/videos/upload-state', { cloudflareVideoId }, 20_000);
+        const state = data?.state;
+        return state === 'uploaded' || state === 'pending' || state === 'missing' || state === 'error' ? state : null;
+      } catch {
+        // Starší Kine (404) nebo výpadek - nevíme.
+        return null;
+      }
     },
     async cancelUpload(cloudflareVideoId) {
       // 404 / 409 = starší Kine (bez zrušení) nebo už uložené video - není co uvolnit, chyba to není.

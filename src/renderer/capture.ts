@@ -278,7 +278,7 @@ const NATIVE_LATENCY_MS = NATIVE_LEAD_MS + 10;
 /** Proč pomocník nejde (krátce, do diagnostiky), když nejde. */
 let nativeLoopbackError = '';
 
-type NativeState = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; rate: number; next: number; off: (() => void)[] };
+type NativeState = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; rate: number; next: number; off: (() => void)[]; live: boolean };
 let nativeState: NativeState | null = null;
 /** Číslo pokusu o pomocníka - stop během čekání na odpověď pokus zruší (a pomocník se zastaví). */
 let nativeRun = 0;
@@ -316,7 +316,7 @@ async function startNativeLoopback(): Promise<MediaStreamTrack | null> {
   if (ctx.state !== 'running') void ctx.resume().catch(() => undefined);
   const dest = ctx.createMediaStreamDestination();
   dest.channelCount = 2;
-  const state: NativeState = { ctx, dest, rate: result.format.sampleRate || 48000, next: 0, off: [] };
+  const state: NativeState = { ctx, dest, rate: result.format.sampleRate || 48000, next: 0, off: [], live: true };
   state.off.push(
     bridge.onLoopbackFormat((format) => {
       if (format.sampleRate > 0) state.rate = format.sampleRate;
@@ -337,7 +337,7 @@ async function startNativeLoopback(): Promise<MediaStreamTrack | null> {
 
 /** Kousek zvuku z pomocníka do stopy: se stálým náskokem; rozdíl hodin zvukovky a Web Audio vyrovná nepatrná změna rychlosti. */
 function pushNative(state: NativeState, bytes: Uint8Array) {
-  if (nativeState !== state || state.ctx.state === 'closed') return;
+  if (!state.live || state.ctx.state === 'closed') return;
   const aligned = bytes.byteOffset % 4 === 0 ? bytes : bytes.slice();
   const samples = new Float32Array(aligned.buffer, aligned.byteOffset, aligned.byteLength >> 2);
   const frames = samples.length >> 1;
@@ -378,9 +378,116 @@ function stopNativeLoopback() {
   // I rozběhnutý start bez odpovědi: hlavní proces pomocníka zastaví (jinak by snímal dál pro nikoho).
   if (state || pending > 0) bridge.loopbackStop();
   if (!state) return;
+  state.live = false;
   for (const off of state.off) off();
   for (const track of state.dest.stream.getTracks()) track.stop();
   void state.ctx.close().catch(() => undefined);
+}
+
+// ---- hlasový chat z jiného výstupu ------------------------------------------------------------
+
+/**
+ * Discord (TeamSpeak…) často hraje do jiného zařízení než výchozího: sluchátka
+ * zvolená přímo v Discordu, nebo Discord spuštěný dřív, než hráč přepnul výstup
+ * ve Windows (Discord pak hraje dál do starého). Loopback výchozího výstupu ho
+ * pak neslyší. Pomocník v režimu "chat" najde výstup, kam chat hraje, a jeho
+ * zvuk se přimíchá do stopy hry. Hraje-li chat do výchozího výstupu, je ve
+ * stopě hry už tak - pomocník pak hlásí "nic" (prázdné zařízení) a nepřidá nic.
+ */
+type ChatMix = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; feed: NativeState; own: boolean; on: boolean; off: (() => void)[] };
+let chatMix: ChatMix | null = null;
+let chatRun = 0;
+/** Hlavní proces chce chat (nastavení + běží Discord a spol.) - z povelu start. */
+let chatWanted = false;
+
+type ChatStart = Awaited<ReturnType<KineCaptureBridge['chatLoopbackStart']>>;
+type ChatRequest = { run: number; result: Promise<ChatStart> };
+
+/** Pomocník pro chat se pouští hned na začátku startu (PowerShell + překlad C# chvíli trvá) - souběžně s obrazem. */
+function requestChatHelper(): ChatRequest {
+  stopChatMix();
+  const run = ++chatRun;
+  return { run, result: bridge.chatLoopbackStart().catch((e: unknown): ChatStart => ({ ok: false, error: errorText(e) })) };
+}
+
+/** Stopa hry s přimíchaným chatem; když pomocník nejde, zůstane stopa hry beze změny. */
+async function startChatMix(systemTrack: MediaStreamTrack, request: ChatRequest): Promise<MediaStreamTrack> {
+  const run = request.run;
+  const result = await request.result;
+  if (run !== chatRun) {
+    if (result.ok) bridge.chatLoopbackStop();
+    return systemTrack;
+  }
+  if (!result.ok) {
+    console.warn(`hlasový chat: pomocník nejde (${result.error})`);
+    bridge.chatLoopbackStop();
+    return systemTrack;
+  }
+  try {
+    // Jde-li zvuk hry přes pomocníka, chat se přidá do jeho Web Audio (žádné další zpoždění); jinak vlastní mixér.
+    const native = systemAudioNative && nativeState ? nativeState : null;
+    let ctx: AudioContext;
+    let dest: MediaStreamAudioDestinationNode;
+    if (native) {
+      ctx = native.ctx;
+      dest = native.dest;
+    } else {
+      try {
+        ctx = new AudioContext({ latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
+      } catch {
+        ctx = new AudioContext({ latencyHint: 'interactive' });
+      }
+      if (ctx.state !== 'running') void ctx.resume().catch(() => undefined);
+      dest = ctx.createMediaStreamDestination();
+      dest.channelCount = 2;
+      ctx.createMediaStreamSource(new MediaStream([systemTrack])).connect(dest);
+    }
+    const feed: NativeState = { ctx, dest, rate: result.format.sampleRate || 48000, next: 0, off: [], live: true };
+    const mix: ChatMix = { ctx, dest, feed, own: !native, on: !!result.format.device, off: [] };
+    mix.off.push(
+      bridge.onChatLoopbackFormat((format) => {
+        if (format.sampleRate > 0) feed.rate = format.sampleRate;
+        const on = !!format.device;
+        if (on === mix.on || chatMix !== mix) return;
+        mix.on = on;
+        reportChatState();
+      }),
+      bridge.onChatLoopbackAudio((bytes) => {
+        if (mix.on) pushNative(feed, bytes);
+      }),
+      bridge.onChatLoopbackEnded((why) => {
+        // Pomocník pořád padá - stopa hry jde dál, jen bez chatu z jiného výstupu.
+        if (chatMix !== mix) return;
+        console.warn(`hlasový chat: pomocník skončil (${why})`);
+        mix.on = false;
+        reportChatState();
+      })
+    );
+    chatMix = mix;
+    return native ? systemTrack : dest.stream.getAudioTracks()[0] ?? systemTrack;
+  } catch (e) {
+    console.warn(`hlasový chat: mixér nejde (${errorText(e)})`);
+    stopChatMix();
+    return systemTrack;
+  }
+}
+
+function reportChatState() {
+  if (chatMix && generation) report({ type: 'chat-state', generation, state: chatMix.on ? 'on' : 'idle' });
+}
+
+function stopChatMix() {
+  const pending = chatRun;
+  chatRun++;
+  const mix = chatMix;
+  chatMix = null;
+  if (mix || pending > 0) bridge.chatLoopbackStop();
+  if (!mix) return;
+  mix.feed.live = false;
+  for (const off of mix.off) off();
+  if (!mix.own) return;
+  for (const track of mix.dest.stream.getTracks()) track.stop();
+  void mix.ctx.close().catch(() => undefined);
 }
 
 /**
@@ -437,6 +544,7 @@ async function getStreams(settings: Settings): Promise<void> {
   // Zvuk hry z Windows (loopback výchozího výstupu), nebo ze zvoleného vstupního zařízení (Stereo Mix, VB-Cable…).
   const viaDevice = settings.systemAudio && !!settings.systemAudioDevice;
   const wantAudio = settings.systemAudio && (bridge.platform === 'win32' || testNativeLoopback) && !viaDevice;
+  const chatRequest = chatWanted && wantAudio ? requestChatHelper() : null;
   // Hardwarový kodér se zjistí dřív, než se začne snímat: bez něj kóduje procesor
   // a 60 fps by hru brzdilo - pak se nahrává 30 fps (a v nastavení je to vidět).
   if (hwEncoder === null) hwEncoder = await detectHwEncoder(Math.round(((settings.maxHeight || 1080) * 16) / 9), settings.maxHeight || 1080, settings.fps);
@@ -564,6 +672,11 @@ async function getStreams(settings: Settings): Promise<void> {
     camFeed.start();
   }
   const recordVideo = settings.clipCamera && !settings.clipCameraSeparate && screenTrack ? startClipCamera(settings, screenTrack) ?? screenTrack : screenTrack;
+  // Hlasový chat z jiného výstupu do stopy hry (jen loopback výchozího výstupu - vstupní zařízení si hráč skládá sám).
+  if (chatRequest) {
+    if (systemTrack && !systemAudioFallback) systemTrack = await startChatMix(systemTrack, chatRequest);
+    else stopChatMix();
+  }
   stream = new MediaStream([...(recordVideo ? [recordVideo] : []), ...(systemTrack ? [systemTrack] : [])]);
   micStream = micTrack ? new MediaStream([micTrack]) : null;
 
@@ -1008,6 +1121,7 @@ function startRecorders(settings: Settings, gen: number) {
     fps: effectiveFps,
     ...(size ? { width: size.width, height: size.height } : {}),
   });
+  reportChatState();
 }
 
 // ---- rozměry obrazu (hra přepnula rozlišení) -------------------------------------------------
@@ -1246,6 +1360,8 @@ function stopAll() {
   pipFeed = null;
   stopRecorders();
   stopMeters();
+  // Chat může viset na Web Audio pomocníka pro zvuk hry - pryč dřív než on.
+  stopChatMix();
   stopNativeLoopback();
   stopWatchSize();
   clipCompositor?.stop();
@@ -1567,6 +1683,7 @@ bridge.onCommand(async (command: CaptureCommand) => {
       stopAll();
       currentSettings = command.settings;
       testNativeLoopback = !!command.testNativeLoopback;
+      chatWanted = !!command.chatAudio;
       if (command.nativeLoopbackKnown) nativeWorkedBefore = true;
       sourceKind = command.sourceKind ?? 'screen';
       await getStreams(command.settings);
@@ -1589,6 +1706,8 @@ bridge.onCommand(async (command: CaptureCommand) => {
       if (clipCompositor) clipCompositor.setScene(clipScene(command.camera));
     }
   } catch (e) {
+    // Start spadl (třeba bez obrazovky): pomocník pro chat, puštěný na začátku startu, nemá komu hrát.
+    if (command.type === 'start') stopChatMix();
     report({ type: 'error', generation: 'generation' in command ? command.generation : generation, message: (e as Error).message ?? String(e) });
   }
 });

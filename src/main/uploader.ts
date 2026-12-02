@@ -9,6 +9,8 @@ import { TusAborted, TusError, tusUpload } from './tus';
 
 /** Chyba nahrání "nejsi přihlášený" (server 401) - okno ji ukáže přeloženou. */
 export const UPLOAD_ERROR_LOGIN = 'login-required';
+/** Cloudflare nahrávání odmítl i podruhé (s novým odkazem) - okno ukáže srozumitelnou hlášku místo "HEAD 400". */
+export const UPLOAD_ERROR_LINK = 'upload-link';
 
 /**
  * Fronta nahrávání klipů na Kine.
@@ -418,7 +420,9 @@ export class Uploader {
       } else {
         // Nepřihlášený / prošlé přihlášení: místo české hlášky serveru kód, okno a okénko ho přeloží.
         const status = (e as { status?: unknown })?.status;
-        const message = status === 401 ? UPLOAD_ERROR_LOGIN : e instanceof Error ? e.message : String(e);
+        const message = status === 401 ? UPLOAD_ERROR_LOGIN : uploadLinkGone(e) ? UPLOAD_ERROR_LINK : e instanceof Error ? e.message : String(e);
+        // Technický důvod (text od Cloudflare) aspoň do logu - v okně je srozumitelná hláška.
+        if (message === UPLOAD_ERROR_LINK) this.deps.log(`nahrání: Cloudflare odmítl i nový odkaz: ${(e as Error).message}`);
         this.release(clip);
         this.forced.delete(clip.id);
         // Nepovedený pokus nesmí na Kine dál držet místo mezi rozpracovanými (Zkusit znovu začne od začátku).
@@ -514,20 +518,26 @@ export class Uploader {
       await send(tusUrl, Math.floor((startPercent / 100) * size));
     } catch (e) {
       if (signal.aborted || !uploadLinkGone(e)) throw e;
-      // Odkaz u Cloudflare už neplatí: platí 30 minut od vytvoření (Kine od 0148 déle), takže
-      // nahrávání pozastavené přes dlouhou hru nebo pomalé nahrávání velkého souboru na něj
-      // narazilo a končilo chybou "HEAD 400". Teď se vezme nový odkaz a nahraje se znovu od
-      // začátku (staré místo na Kine se uvolní) - jednou; když ani to nejde, je to chyba.
-      this.deps.log(`nahrávání: odkaz u Cloudflare už neplatí (${(e as Error).message}) - znovu od začátku: ${clip.title}`);
-      this.releaseOnKine(videoId);
-      const target = await api.createUploadUrl(size, duration, signal);
-      tusUrl = target.uploadURL;
-      videoId = target.videoId;
-      mode = target.mode;
-      if (run) run.videoId = videoId;
-      if (signal.aborted) throw new TusAborted();
-      setProgress(0);
-      await send(tusUrl, 0);
+      // Odkaz přestal platit až po posledním kusu: soubor nejspíš došel celý, jen se ztratila
+      // odpověď (nebo se pauza trefila těsně po konci). Než se nahraje znovu, zeptat se Kine.
+      const state = (e as TusError).maybeComplete && api.uploadState ? await api.uploadState(videoId).catch(() => null) : null;
+      if (state === 'uploaded') {
+        this.deps.log(`nahrávání: odpověď na poslední kus se ztratila, ale Cloudflare má soubor celý - pokračuje se: ${clip.title}`);
+      } else {
+        // Odkaz u Cloudflare už neplatí (vypršel, nahrávání se rozbilo): vezme se nový odkaz
+        // a nahraje se znovu od začátku (staré místo na Kine se uvolní) - jednou; když ani to
+        // nejde, je to chyba (okno ji ukáže srozumitelně, technický text jde do logu).
+        this.deps.log(`nahrávání: odkaz u Cloudflare už neplatí (${(e as Error).message}${state ? `, stav ${state}` : ''}) - znovu od začátku: ${clip.title}`);
+        this.releaseOnKine(videoId);
+        const target = await api.createUploadUrl(size, duration, signal);
+        tusUrl = target.uploadURL;
+        videoId = target.videoId;
+        mode = target.mode;
+        if (run) run.videoId = videoId;
+        if (signal.aborted) throw new TusAborted();
+        setProgress(0);
+        await send(tusUrl, 0);
+      }
     }
 
     // Soubor je celý u Cloudflare: od teď se ukládá na Kine a nic se neruší.

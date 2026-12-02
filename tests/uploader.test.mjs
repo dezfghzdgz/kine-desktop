@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Uploader, uploadLane } from '../dist/esm/uploader.js';
+import { Uploader, uploadLane, UPLOAD_ERROR_LINK } from '../dist/esm/uploader.js';
 import { ClipLibrary } from '../dist/esm/clips.js';
 import { createKineApi } from '../dist/esm/kineApi.js';
 
@@ -27,6 +27,9 @@ function startMockServer() {
   let failPatch = false;
   // Odkazy, které u Cloudflare vypršely (platí 30 min): HEAD i PATCH vrací 400.
   const expired = new Set();
+  // Odpověď na poslední kus se ztratí (spojení spadne) a odkaz pak hlásí 400 - soubor ale Cloudflare má celý.
+  let loseFinal = false;
+  const stateCalls = [];
   async function handle(req, res) {
     const chunks = [];
     for await (const c of req) chunks.push(c);
@@ -53,6 +56,11 @@ function startMockServer() {
         if (slowPatch) await new Promise((r) => setTimeout(r, 300));
         if (Number(req.headers['upload-offset']) !== up.data.length) { res.writeHead(409); return res.end(); }
         up.data = Buffer.concat([up.data, body]);
+        if (loseFinal && up.data.length >= up.size) {
+          expired.add(url.pathname.slice(5));
+          req.socket.destroy();
+          return;
+        }
         res.writeHead(204, { 'Upload-Offset': String(up.data.length) });
         return res.end();
       }
@@ -62,6 +70,13 @@ function startMockServer() {
       confirmed.push(meta);
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ video: { id: 'video-' + confirmed.length } }));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/videos/upload-state') {
+      const id = JSON.parse(body.toString()).cloudflareVideoId;
+      stateCalls.push(id);
+      const up = uploads.get(id);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ state: !up ? 'missing' : up.data.length >= up.size ? 'uploaded' : 'pending' }));
     }
     if (req.method === 'POST' && url.pathname === '/api/videos/cancel-upload') {
       canceled.push(JSON.parse(body.toString()).cloudflareVideoId);
@@ -97,7 +112,8 @@ function startMockServer() {
   return new Promise((resolve) =>
     server.listen(0, '127.0.0.1', () =>
       resolve({
-        server, uploads, confirmed, statusCalls, canceled,
+        server, uploads, confirmed, statusCalls, canceled, stateCalls,
+        loseFinal: (v) => (loseFinal = v),
         setSlow: (v) => (slowPatch = v), setProcessing: (n) => (processingLeft = n),
         hangIfSize: (n) => (hangIfSize = n), failPatch: (v) => (failPatch = v), expire: (id) => expired.add(id),
         port: server.address().port,
@@ -684,13 +700,37 @@ test('vypršelý odkaz i během nahrávání (PATCH 400 + HEAD 400): jen jeden n
   mock.expire('cf1');
   mock.expire('cf2');
   const api = createKineApi({ siteUrl: () => `http://127.0.0.1:${mock.port}`, getToken: async () => 'token-123' });
-  const uploader = new Uploader({ library, api, blocked: () => null, settings: () => settings, log: () => {}, readySchedule: fast });
+  const logs = [];
+  const uploader = new Uploader({ library, api, blocked: () => null, settings: () => settings, log: (m) => logs.push(m), readySchedule: fast });
   const failed = new Promise((resolve) => uploader.on((e) => e.type === 'error' && resolve(e)));
   uploader.enqueue([{ clipId: 'c1', visibility: 'private' }]);
   const e = await failed;
-  assert.match(e.message, /HEAD 400/);
+  // Okno ukáže srozumitelnou hlášku (kód -> překlad), technický důvod jde jen do logu.
+  assert.equal(e.message, UPLOAD_ERROR_LINK);
+  assert.ok(logs.some((m) => m.includes('HEAD 400')), 'technický důvod v logu');
   assert.equal(mock.uploads.size, 2, 'jeden nový odkaz, ne donekonečna');
   assert.equal(library.get('c1').upload.state, 'error');
+  uploader.stopWaiting();
+  mock.server.close();
+});
+
+test('ztracená odpověď na poslední kus (HEAD 400 po konci): Kine potvrdí, že soubor došel - žádné nahrávání znovu', async () => {
+  const mock = await startMockServer();
+  const { library } = makeLibrary(2048);
+  mock.loseFinal(true);
+  const api = createKineApi({ siteUrl: () => `http://127.0.0.1:${mock.port}`, getToken: async () => 'token-123' });
+  const logs = [];
+  const errors = [];
+  const uploader = new Uploader({ library, api, blocked: () => null, settings: () => settings, log: (m) => logs.push(m), readySchedule: fast });
+  const done = new Promise((resolve) => uploader.on((e) => (e.type === 'error' ? (errors.push(e.message), resolve()) : e.type === 'done' && resolve())));
+  uploader.enqueue([{ clipId: 'c1', visibility: 'private' }]);
+  await done;
+  assert.deepEqual(errors, []);
+  assert.deepEqual(mock.stateCalls, ['cf1'], 'zeptala se Kine');
+  assert.equal(mock.uploads.size, 1, 'žádný nový odkaz');
+  assert.equal(mock.confirmed.length, 1);
+  assert.equal(mock.confirmed[0].cloudflareVideoId, 'cf1');
+  assert.ok(logs.some((m) => m.includes('odpověď na poslední kus se ztratila')));
   uploader.stopWaiting();
   mock.server.close();
 });

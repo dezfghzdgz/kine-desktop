@@ -255,6 +255,13 @@ const kineCapture = {
   onLoopbackFormat: (cb: (format: { sampleRate: number; channels: number; channelMask: number; device: string }) => void) => on('loopback:format', cb),
   /** Pomocník skončil a znovu to nejde (důvod). */
   onLoopbackEnded: (cb: (why: string) => void) => on<string>('loopback:ended', cb),
+  /** Hlasový chat (Discord…) z jiného výstupu než výchozího - stejný protokol; prázdné `device` = teď nic. */
+  chatLoopbackStart: (): Promise<{ ok: true; format: { sampleRate: number; channels: number; channelMask: number; device: string } } | { ok: false; error: string }> =>
+    ipcRenderer.invoke('loopback-chat:start'),
+  chatLoopbackStop: () => ipcRenderer.send('loopback-chat:stop'),
+  onChatLoopbackAudio: (cb: (samples: Uint8Array) => void) => on<Uint8Array>('loopback-chat:audio', cb),
+  onChatLoopbackFormat: (cb: (format: { sampleRate: number; channels: number; channelMask: number; device: string }) => void) => on('loopback-chat:format', cb),
+  onChatLoopbackEnded: (cb: (why: string) => void) => on<string>('loopback-chat:ended', cb),
 };
 
 contextBridge.exposeInMainWorld('kine', kine);

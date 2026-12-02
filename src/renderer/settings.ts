@@ -4081,6 +4081,10 @@ function audioPanel(win: boolean) {
           { id: 'systemAudioDevice', help: t('systemAudioDeviceHint') }
         )
       : null,
+    // Hlasový chat z jiného výstupu (Discord na sluchátkách) - jen s loopbackem výchozího výstupu.
+    settings.systemAudio && win && !settings.systemAudioDevice
+      ? checkbox('chatAudio', t('chatAudio'), { help: t('chatAudioHint'), icon: 'headphones', note: settings.chatAudio && status.chatAudio === 'on' ? t('chatAudioOn') : undefined })
+      : null,
     checkbox('microphone', t('microphone'), { help: t('microphoneHint'), icon: 'mic' }),
     settings.microphone
       ? field(
@@ -4645,7 +4649,7 @@ function uploadState(clip: Clip) {
   }
   if (u.state === 'done') return h('div', { class: 'state done' }, icon('check', 14), ' ', t('uploadDone'));
   // Nepřihlášený (kód z uploaderu): přeložená hláška místo české odpovědi serveru.
-  return h('div', { class: 'state error' }, u.message === 'login-required' ? t('uploadErrorLogin') : t('uploadError', { message: u.message }));
+  return h('div', { class: 'state error' }, u.message === 'login-required' ? t('uploadErrorLogin') : u.message === 'upload-link' ? t('uploadErrorLink') : t('uploadError', { message: u.message }));
 }
 
 function dateFrom(filter: DateFilter): number {

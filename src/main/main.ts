@@ -87,7 +87,7 @@ import { KNOWN_GAMES } from './gamesParse';
 import { Auth } from './auth';
 import { checkSiteMove } from './siteMove';
 import { createKineApi, type KineApi, type GifHit } from './kineApi';
-import { UPLOAD_ERROR_LOGIN, Uploader } from './uploader';
+import { UPLOAD_ERROR_LINK, UPLOAD_ERROR_LOGIN, Uploader } from './uploader';
 import { Toast, type ToastHandle, type ToastOptions } from './toast';
 import {
   checkForUpdates,
@@ -104,6 +104,7 @@ import {
 import { runTestDriver } from './testDriver';
 import { WinHelper } from './winHelper';
 import { NativeLoopback } from './audioLoopback';
+import { chatAppRunning, wantChatAudio } from '../shared/chatApps';
 import { ClipCompressor } from './compress';
 import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/compress';
 import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './edit';
@@ -305,6 +306,12 @@ class KineApp {
   helper: WinHelper | null = null;
   /** Zvuk hry přímo z Windows (WASAPI loopback přes pomocníka) - jen když ho Chromium otevřít nejde. */
   loopback: NativeLoopback | null = null;
+  /** Hlasový chat (Discord…) z jiného výstupu než výchozího - druhý pomocník v režimu "chat". */
+  chatLoopback: NativeLoopback | null = null;
+  /** Běží hlasový chat? null = seznam procesů ještě nepřišel (nebo nejde zjistit). */
+  private chatRunning: boolean | null = null;
+  private chatAudioState: 'on' | 'idle' | null = null;
+  private audioRestartTimer: NodeJS.Timeout | null = null;
   hotkeys!: HotkeyManager;
   tray: Tray | null = null;
   settingsWindow: BrowserWindow | null = null;
@@ -520,18 +527,13 @@ class KineApp {
       },
       onLevels: (levels) => this.onAudioLevels(levels),
       onClipCamera: (camera) => this.onClipCamera(camera),
-      onDefaultOutputChanged: (device) => {
-        // Loopback zůstal na starém zařízení - rozjet znovu, ale ne pod rozjetou (nebo právě ukládanou) nahrávkou zápasu.
-        if (this.capture.recordingInfo() || this.finishingRecording) {
-          log(`výchozí výstup zvuku se změnil na "${device}" během nahrávání zápasu - snímání se rozjede znovu až po něm`);
-          this.restartAfterRecording = true;
-          return;
-        }
-        // Windows hlásí změnu zařízení i několikrát za sebou - jeden restart za 5 s stačí.
-        if (Date.now() - this.lastAudioRestart < 5000) return;
-        this.lastAudioRestart = Date.now();
-        log(`výchozí výstup zvuku se změnil na "${device}" - snímání se rozjede znovu`);
-        void this.capture.restartIfOn();
+      // Loopback zůstal na starém zařízení - rozjet znovu (ne pod nahrávkou zápasu, viz restartForAudio).
+      onDefaultOutputChanged: (device) => this.restartForAudio(`výchozí výstup zvuku se změnil na "${device}"`),
+      chatAudio: () => NativeLoopback.supported() && wantChatAudio(this.settings.get(), this.chatRunning),
+      onChatState: (state) => {
+        if (state !== this.chatAudioState && state) log(state === 'on' ? 'hlasový chat z jiného výstupu se nahrává' : 'hlasový chat: nic navíc (hraje do výchozího výstupu nebo neběží)');
+        this.chatAudioState = state;
+        this.pushStatusSoon();
       },
       // Každá appka svou složku zásobníku - Kine a Kine Clipper si nesmí mazat kousky.
       bufferName: VARIANT === 'clipper' ? 'kine-clipper-buffer' : 'kine-buffer',
@@ -644,7 +646,7 @@ class KineApp {
         void this.toast.show(this.t('toastOnKine', { title: e.clip.title }), 'ok', { notification: true, onClick: () => this.openClipOnKine(id) });
       }
       if (e.type === 'error') {
-        const reason = e.message === UPLOAD_ERROR_LOGIN ? this.t('uploadErrorLogin') : e.message;
+        const reason = e.message === UPLOAD_ERROR_LOGIN ? this.t('uploadErrorLogin') : e.message === UPLOAD_ERROR_LINK ? this.t('uploadErrorLink') : e.message;
         void this.toast.show(this.t('toastUploadFailed', { title: e.clip.title }) + ` (${reason})`, 'error', { notification: true, onClick: e.message === UPLOAD_ERROR_LOGIN ? () => this.openSettings('account') : undefined });
       }
       this.pushStatus();
@@ -773,6 +775,7 @@ class KineApp {
 
   private onProcesses(names: Set<string>): void {
     if (process.platform !== 'win32' || TEST_MODE) return;
+    this.onChatApps(chatAppRunning(names));
     if (!names.has(siblingExe(VARIANT))) return;
     if (VARIANT === 'clipper') {
       if (this.siblingQuitting) return;
@@ -787,6 +790,52 @@ class KineApp {
       log('běží i Kine Clipper - stačí jedna appka');
       this.quietNotice('sibling', this.t('siblingClipperRunning'), 'warn');
     }
+  }
+
+  /**
+   * Spustil se Discord (TeamSpeak…): snímání bez pomocníka pro chat se rozjede
+   * znovu, aby se chat nahrával i z jiného výstupu. Když chat skončí, pomocník
+   * sám hlásí "nic" - restart netřeba.
+   */
+  private onChatApps(running: boolean): void {
+    const prev = this.chatRunning;
+    this.chatRunning = running;
+    if (prev === running) return;
+    log(running ? 'běží hlasový chat (Discord…)' : 'hlasový chat skončil');
+    // První pohled (null): snímání se pustilo s "neví se" = pomocník už běží.
+    if (prev !== false || !running) return;
+    if (!wantChatAudio(this.settings.get(), true) || !NativeLoopback.supported()) return;
+    if (this.live.active()) {
+      log('hlasový chat se přidá k záznamu až po vysílání (snímání se teď nerozjíždí znovu)');
+      return;
+    }
+    this.restartForAudio('spustil se hlasový chat', true);
+  }
+
+  /**
+   * Snímání znovu kvůli zvuku - ne pod rozjetou (nebo právě ukládanou) nahrávkou
+   * zápasu (pak až po ní). Windows hlásí změnu zařízení i několikrát za sebou -
+   * jeden restart za 5 s stačí; `trailing` = restart se nezahodí, jen počká.
+   */
+  private restartForAudio(why: string, trailing = false): void {
+    if (this.capture.recordingInfo() || this.finishingRecording) {
+      log(`${why} během nahrávání zápasu - snímání se rozjede znovu až po něm`);
+      this.restartAfterRecording = true;
+      return;
+    }
+    const wait = 5000 - (Date.now() - this.lastAudioRestart);
+    if (wait > 0) {
+      if (trailing && !this.audioRestartTimer) {
+        this.audioRestartTimer = setTimeout(() => {
+          this.audioRestartTimer = null;
+          this.restartForAudio(why);
+        }, wait + 100);
+      }
+      return;
+    }
+    this.lastAudioRestart = Date.now();
+    log(`${why} - snímání se rozjede znovu`);
+    void this.capture.restartIfOn();
   }
 
   /** Ikona appky v barvě Kine hráče (okna, lišta u hodin). */
@@ -1203,7 +1252,7 @@ class KineApp {
     }
     lines.push(`Capture: ${c.state}${c.error ? ` (${c.error})` : ''} · ${s.maxHeight}p ${s.fps} fps (real ${c.effectiveFps ?? '?'}) · ${s.codec} · ${s.videoMbps} Mb/s · HW encoder ${yesNo(c.hwEncoder)} · ${c.lastStarted?.mimeType ?? '?'}`);
     lines.push(
-      `Audio: game ${yesNo(s.systemAudio)} (${s.systemAudioDevice ? 'input device' : 'loopback'}) · mic ${yesNo(s.microphone)} (${s.microphoneDevice ? 'chosen' : 'default'}) · gain ${Math.round(s.systemGain * 100)}/${Math.round(s.micGain * 100)} % · separate tracks ${yesNo(s.separateMicTrack)} · offset ${s.audioOffsetMs} ms · latency ${c.lastStarted?.micLatencyMs ?? '?'} ms${c.lastStarted?.systemLatencyMs ? ` · game sound via helper (WASAPI, ${c.lastStarted.systemLatencyMs} ms)` : ''}`
+      `Audio: game ${yesNo(s.systemAudio)} (${s.systemAudioDevice ? 'input device' : 'loopback'}) · mic ${yesNo(s.microphone)} (${s.microphoneDevice ? 'chosen' : 'default'}) · gain ${Math.round(s.systemGain * 100)}/${Math.round(s.micGain * 100)} % · separate tracks ${yesNo(s.separateMicTrack)} · voice chat ${s.chatAudio ? `on (${this.chatRunning === null ? 'app ?' : this.chatRunning ? 'app running' : 'no app'}, ${this.chatAudioState ?? '-'})` : 'off'} · offset ${s.audioOffsetMs} ms · latency ${c.lastStarted?.micLatencyMs ?? '?'} ms${c.lastStarted?.systemLatencyMs ? ` · game sound via helper (WASAPI, ${c.lastStarted.systemLatencyMs} ms)` : ''}`
     );
     if (s.clipCamera) {
       const cam = c.clipCamera;
@@ -2209,7 +2258,7 @@ class KineApp {
     if (!s.clipCamera && prev.clipCamera) this.dismissNotice('capture:camera');
     // Kamera zvlášť (vlastní stopa) místo kamery v obraze = jiné recordery - nový start zásobníku.
     // Monitor / aplikace (displayId, captureWindow) sem nepatří: přepne se za běhu (applyCaptureSource).
-    const captureKeys: (keyof Settings)[] = ['maxHeight', 'fps', 'codec', 'videoMbps', 'systemAudio', 'systemAudioDevice', 'microphone', 'microphoneDevice', 'systemGain', 'micGain', 'clipCamera', 'clipCameraSeparate'];
+    const captureKeys: (keyof Settings)[] = ['maxHeight', 'fps', 'codec', 'videoMbps', 'systemAudio', 'systemAudioDevice', 'chatAudio', 'microphone', 'microphoneDevice', 'systemGain', 'micGain', 'clipCamera', 'clipCameraSeparate'];
     // Kamera zvlášť nemá povel za běhu - jiná kamera (zařízení) = taky nový start.
     const separateDeviceChanged = s.clipCamera && s.clipCameraSeparate && s.clipCameraDevice !== prev.clipCameraDevice;
     if (captureKeys.some((k) => s[k] !== prev[k]) || separateDeviceChanged) {
@@ -3160,6 +3209,7 @@ class KineApp {
       windowGlassSupported: this.windowGlassSupported(),
       voice: this.voice?.status() ?? { state: 'off', heard: null, error: null },
       livePipHidden: this.livePipHidden,
+      chatAudio: this.capture.state === 'on' ? this.chatAudioState : null,
       pip: this.settings.get().clipPip && this.capture.state === 'on' ? this.pipState : null,
     };
   }
@@ -3949,6 +3999,14 @@ class KineApp {
       this.loopback ??= new NativeLoopback(app.getPath('userData'));
       return this.loopback.start(e.sender);
     });
+    ipcMain.handle('loopback-chat:start', (e) => {
+      if (!fromCapture(e.sender)) return { ok: false, error: 'sender' };
+      this.chatLoopback ??= new NativeLoopback(app.getPath('userData'), 'chat');
+      return this.chatLoopback.start(e.sender);
+    });
+    ipcMain.on('loopback-chat:stop', (e) => {
+      if (fromCapture(e.sender)) this.chatLoopback?.stop();
+    });
     ipcMain.on('loopback:stop', (e) => {
       if (fromCapture(e.sender)) this.loopback?.stop();
     });
@@ -4287,6 +4345,7 @@ class KineApp {
     const started = await installUpdateNow(async () => {
       this.helper?.stop();
       this.loopback?.stop();
+      this.chatLoopback?.stop();
       this.compressor.cancel();
       this.uploader.stopWaiting();
       await Promise.race([this.gameEvents.stop(), new Promise((r) => setTimeout(r, 2000))]).catch(() => undefined);
@@ -4315,6 +4374,7 @@ class KineApp {
     log('konec');
     this.helper?.stop();
     this.loopback?.stop();
+    this.chatLoopback?.stop();
     this.compressor.cancel();
     this.uploader.stopWaiting();
     void this.gameEvents.stop();
@@ -4355,6 +4415,7 @@ app.on('will-quit', () => {
   kine.voice?.stop();
   kine.helper?.stop();
   kine.loopback?.stop();
+  kine.chatLoopback?.stop();
 });
 
 // Zkouška bez zvukové karty (Xvfb): Chromium podstrčí falešný mikrofon s tónem,

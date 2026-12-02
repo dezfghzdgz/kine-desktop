@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { tusUpload, tusOffset, TusAborted, nextChunkSize, smallerChunk, TUS_MIN_CHUNK, TUS_MAX_CHUNK } from '../dist/esm/tus.js';
+import { tusUpload, tusOffset, tusChunkSize, TusAborted, TusError, TUS_MIN_CHUNK, TUS_MAX_CHUNK } from '../dist/esm/tus.js';
 
 /** Napodobenina serveru Cloudflare: drží offset a umí "spadnout" na zavolání. */
 function fakeServer({ failPatches = 0 } = {}) {
@@ -68,23 +68,107 @@ test('přerušení hodí TusAborted a navázání pokračuje od offsetu serveru'
   assert.equal(await tusOffset('http://x/u', fetchImpl), 25);
 });
 
-test('velikost kusu podle rychlosti: rychlé připojení větší kusy, vždy podle pravidel Cloudflare', () => {
+test('velikost kusu: jedna na celé nahrávání, podle velikosti souboru a pravidel Cloudflare', () => {
   const MiB = 1024 * 1024;
-  // 8 MiB za 1 s (≈ 67 Mb/s) -> dvojnásobek, pak dál až na strop 64 MiB
-  assert.equal(nextChunkSize(8 * MiB, 8 * MiB, 1000), 16 * MiB);
-  assert.equal(nextChunkSize(48 * MiB, 48 * MiB, 1000), TUS_MAX_CHUNK);
-  // pomalé připojení: ne pod 8 MiB
-  assert.equal(nextChunkSize(16 * MiB, 16 * MiB, 60000), TUS_MIN_CHUNK);
-  // krátké měření nic nemění (testy, malý kus)
-  assert.equal(nextChunkSize(8 * MiB, 100, 2), 8 * MiB);
-  // celý kus za míň než půl vteřiny (optika) -> roste i tak, až na strop
-  assert.equal(nextChunkSize(8 * MiB, 8 * MiB, 300), 16 * MiB);
-  assert.equal(nextChunkSize(TUS_MAX_CHUNK, TUS_MAX_CHUNK, 0), TUS_MAX_CHUNK);
-  assert.equal(smallerChunk(32 * MiB), 16 * MiB);
-  assert.equal(smallerChunk(8 * MiB), TUS_MIN_CHUNK);
-  for (const [c, b, ms] of [[8 * MiB, 8 * MiB, 1234], [16 * MiB, 3 * MiB, 7777], [64 * MiB, 64 * MiB, 555]]) {
-    const n = nextChunkSize(c, b, ms);
+  assert.equal(tusChunkSize(5 * MiB), TUS_MIN_CHUNK);
+  assert.equal(tusChunkSize(75 * MiB), TUS_MIN_CHUNK, 'klip 75 MB: kusy po 8 MiB');
+  assert.equal(tusChunkSize(500 * MiB), Math.ceil((500 * MiB) / 24 / (256 * 1024)) * 256 * 1024);
+  assert.equal(tusChunkSize(10 * 1024 * MiB), TUS_MAX_CHUNK);
+  assert.equal(tusChunkSize(0), TUS_MIN_CHUNK);
+  for (const size of [1, 9 * MiB, 123456789, 2 * 1024 * MiB]) {
+    const n = tusChunkSize(size);
     assert.equal(n % (256 * 1024), 0);
     assert.ok(n >= 5 * MiB && n <= 200 * MiB);
   }
+});
+
+/**
+ * Jako Cloudflare: kusy musí mít všechny stejnou velikost (kromě posledního), jinak 400
+ * a nahrávání je rozbité (HEAD pak 400) - přesně to dřív končilo "HEAD 400".
+ * loseFinalResponse: poslední kus Cloudflare uloží, ale odpověď se ztratí (síť);
+ * dokončené nahrávání pak na HEAD odpovídá 400.
+ */
+function cloudflareLike({ loseFinalResponse = false } = {}) {
+  const state = { offset: 0, size: 0, chunk: 0, broken: false, done: false, sizes: [] };
+  const fetchImpl = async (url, init = {}) => {
+    if (init.method === 'HEAD') {
+      if (state.broken || state.done) return new Response(null, { status: 400 });
+      return new Response(null, { status: 200, headers: { 'Upload-Offset': String(state.offset) } });
+    }
+    const len = init.body.length;
+    const last = state.offset + len >= state.size;
+    if (state.broken || state.done) return new Response('upload broken', { status: 400 });
+    if (!last && state.chunk && len !== state.chunk) {
+      state.broken = true;
+      return new Response('Chunk sizes must be consistent', { status: 400 });
+    }
+    if (!state.chunk) state.chunk = len;
+    state.sizes.push(len);
+    state.offset += len;
+    if (state.offset >= state.size) {
+      state.done = true;
+      if (loseFinalResponse) throw new TypeError('fetch failed');
+    }
+    return new Response(null, { status: 204, headers: { 'Upload-Offset': String(state.offset) } });
+  };
+  return { state, fetchImpl };
+}
+
+test('stejné kusy po celou dobu - i po výpadku sítě (Cloudflare jiné odmítne)', async () => {
+  const MiB = 1024 * 1024;
+  const size = 40 * MiB + 123;
+  const big = new Uint8Array(size);
+  const readBig = async (offset, length) => big.subarray(offset, offset + length);
+  const { state, fetchImpl } = cloudflareLike();
+  state.size = size;
+  let failOnce = true;
+  const flaky = async (url, init) => {
+    // Jeden výpadek uprostřed: dřív se po něm kus zmenšil a Cloudflare zbytek odmítl.
+    if (init.method === 'PATCH' && state.offset >= 16 * MiB && failOnce) {
+      failOnce = false;
+      throw new TypeError('fetch failed');
+    }
+    return fetchImpl(url, init);
+  };
+  await tusUpload({ url: 'http://x/u', size, read: readBig, fetchImpl: flaky, sleep: async () => {} });
+  assert.equal(state.broken, false);
+  assert.equal(state.offset, size);
+  assert.ok(state.sizes.slice(0, -1).every((n) => n === state.sizes[0]), `velikosti ${state.sizes}`);
+});
+
+test('ztracená odpověď na poslední kus: HEAD 400 se hlásí jako "asi hotové" (ne rozbité)', async () => {
+  const { state, fetchImpl } = cloudflareLike({ loseFinalResponse: true });
+  state.size = 25;
+  await assert.rejects(
+    tusUpload({ url: 'http://x/u', size: 25, read, chunkSize: 10, fetchImpl, sleep: async () => {} }),
+    (e) => e instanceof TusError && e.status === 400 && e.maybeComplete === true
+  );
+  assert.equal(state.done, true);
+  // Navázání na už celé nahrání (pauza těsně po konci): taky "asi hotové".
+  await assert.rejects(
+    tusUpload({ url: 'http://x/u', size: 25, read, offset: 25, chunkSize: 10, fetchImpl, sleep: async () => {} }),
+    (e) => e instanceof TusError && e.maybeComplete === true
+  );
+});
+
+test('prošlý odkaz uprostřed: HEAD 400 bez "asi hotové"; stejný kus odmítnutý pořád = chyba, ne smyčka', async () => {
+  const { state, fetchImpl } = cloudflareLike();
+  state.size = 25;
+  state.broken = true;
+  await assert.rejects(
+    tusUpload({ url: 'http://x/u', size: 25, read, offset: 10, chunkSize: 10, fetchImpl, sleep: async () => {} }),
+    (e) => e instanceof TusError && e.status === 400 && e.maybeComplete === false
+  );
+  // Server bere HEAD, ale kus pořád odmítá (400) - po třech pokusech chyba s textem od Cloudflare.
+  let patches = 0;
+  const stubborn = async (url, init) => {
+    if (init.method === 'HEAD') return new Response(null, { status: 200, headers: { 'Upload-Offset': '0' } });
+    patches += 1;
+    return new Response('Decoding Error', { status: 400 });
+  };
+  await assert.rejects(
+    tusUpload({ url: 'http://x/u', size: 25, read, chunkSize: 10, fetchImpl: stubborn, sleep: async () => {} }),
+    (e) => e instanceof TusError && e.status === 400 && /Decoding Error/.test(e.message)
+  );
+  assert.equal(patches, 3);
 });

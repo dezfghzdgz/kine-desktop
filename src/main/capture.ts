@@ -190,6 +190,10 @@ export class CaptureManager {
       onPipState?: (state: 'on' | 'ended' | 'error', message: string | null) => void;
       /** Hlasové povely: odbočka z mikrofonu ve snímací stránce běží / neběží / mikrofon není / chyba. */
       onVoiceTap?: (state: 'on' | 'off' | 'no-mic' | 'error', message: string | null) => void;
+      /** Nahrávat i hlasový chat z jiného výstupu (nastavení + běží Discord a spol.)? */
+      chatAudio?: () => boolean;
+      /** Hlasový chat z jiného výstupu: nahrává se / nic navíc. */
+      onChatState?: (state: 'on' | 'idle' | null) => void;
     }
   ) {
     this.bufferName = deps.bufferName ?? 'kine-buffer';
@@ -321,6 +325,7 @@ export class CaptureManager {
       await this.ensureWindow();
       const gen = this.newGeneration('');
       const started = this.waitFor(`started:${gen.id}`, 20000);
+      this.deps.onChatState?.(null);
       this.send({
         type: 'start',
         settings: this.deps.settings(),
@@ -328,6 +333,7 @@ export class CaptureManager {
         ...(process.env.KINE_TEST_FAKE_LOOPBACK ? { testNativeLoopback: true } : {}),
         ...(this.deps.nativeLoopbackKnown?.() ? { nativeLoopbackKnown: true } : {}),
         sourceKind: this.deps.sourceKind?.() ?? 'screen',
+        ...(this.deps.chatAudio?.() ? { chatAudio: true } : {}),
       });
       await started;
       this.startCsvPolling();
@@ -726,6 +732,10 @@ export class CaptureManager {
         gen.hasPip = true;
         this.spawnSegmenter(gen, 'pip');
       }
+      return;
+    }
+    if (event.type === 'chat-state') {
+      if (gen && !gen.ended) this.deps.onChatState?.(event.state);
       return;
     }
     if (event.type === 'pip-state') {

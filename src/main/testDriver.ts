@@ -105,6 +105,13 @@ export async function runTestDriver(kine: {
       result.nativeLoopbackLevels = levels;
       result.nativeLoopbackStarted = (kine as any).capture.lastStarted;
       result.nativeLoopbackMeter = !!levels && levels.systemNative === true && levels.system > 0.01 && (kine as any).capture.lastStarted?.systemLatencyMs > 0;
+      // Hlasový chat z jiného výstupu (falešný pomocník v režimu "chat": 660 Hz) - stav "nahrává se".
+      let chat: unknown = null;
+      for (let i = 0; i < 30 && chat !== 'on'; i++) {
+        chat = (kine as any).status().chatAudio ?? null;
+        if (chat !== 'on') await sleep(300);
+      }
+      result.chatAudioStatus = chat;
     }
     // KINE_TEST_FAKE_AUDIO=full: "zvuk hry" z falešného vstupního zařízení (jako Stereo Mix) + mikrofon ->
     // klip má tři stopy (hra + mikrofon, hra, mikrofon) a v úpravách jde uložit "jen hra".
@@ -204,6 +211,20 @@ export async function runTestDriver(kine: {
       }
       result.nativeLoopbackMeanDb = mean;
       result.nativeLoopbackClip = info.hasAudio && mean > -30;
+      // V jedné stopě hra (440 Hz z pomocníka pro zvuk hry) i chat (660 Hz z pomocníka pro chat).
+      const tone = async (hz: number) => {
+        try {
+          const out = await runFfmpeg(['-i', clip1.file, '-af', `bandpass=f=${hz}:width_type=h:w=40,volumedetect`, '-vn', '-f', 'null', '-'], 30000);
+          const m = /mean_volume:\s*(-?\d+(?:\.\d+)?) dB/.exec(out);
+          return m ? Number(m[1]) : -100;
+        } catch (e) {
+          log(`[test] volumedetect ${hz} Hz: ${(e as Error).message}`);
+          return -100;
+        }
+      };
+      result.chatToneDb = { game440: await tone(440), chat660: await tone(660), off1000: await tone(1000) };
+      const t = result.chatToneDb as { game440: number; chat660: number; off1000: number };
+      result.chatAudioClip = t.game440 > -35 && t.chat660 > -35 && t.off1000 < Math.min(t.game440, t.chat660) - 12;
     }
     await sleep(3500);
     const clip2 = await kine.onClipHotkey();

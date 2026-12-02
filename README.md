@@ -886,6 +886,27 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.16.1
+
+- **Hlasový chat z jiného výstupu** (Záznam -> Zvuk, „Nahrávat i hlasový chat“, výchozí
+  zapnuto): Discord (TeamSpeak, Mumble, Teams…) často hraje do jiného zařízení než výchozího -
+  sluchátka zvolená přímo v Discordu, nebo Discord puštěný dřív, než hráč přepnul výstup ve
+  Windows (Discord „Výchozí“ změnu nesleduje). Loopback výchozího výstupu ho pak neslyšel.
+  Druhý pomocník (`KineLoopback.cs`, `KINE_LOOPBACK_MODE=chat`) projde zvukové relace všech
+  aktivních výstupů (`IAudioSessionManager2`), najde výstup, kam hraje chat, a nahrává ho;
+  snímací stránka ho přimíchá do stopy hry (`startChatMix`, Web Audio bez výstupu). Hraje-li
+  chat do výchozího výstupu, je ve stopě hry už tak - pomocník hlásí „nic“ a nepřidá nic.
+  Spouští se jen když běží chat (`src/shared/chatApps.ts`, stejný seznam jako v pomocníkovi);
+  spuštění Discordu za běhu snímání rozjede znovu (ne pod nahrávkou zápasu ani ve vysílání).
+  S vlastním vstupem (Voicemeeter, VB-Cable) se nepouští.
+- **Oprava „HEAD 400“ při nahrávání na Kine**: velikost kusu (tus) se po výpadku sítě
+  zmenšovala - Cloudflare ale chce všechny kusy stejně velké (jen poslední může být menší)
+  a rozbité nahrávání pak odmítal. Kus je teď pevný pro celé nahrání (`tusChunkSize`: 8-64 MiB
+  podle velikosti souboru). Když se ztratí odpověď na poslední kus, appka se zeptá Kine
+  (`/api/videos/upload-state`), jestli Cloudflare soubor má - a nenahrává ho zbytečně znovu.
+  Místo „HEAD 400“ srozumitelná hláška, technický důvod (text od Cloudflare) v logu.
+  Patří k webu z dodávky kine-0151 (bez něj appka jen nahraje znovu od začátku jako dřív).
+
 ## Novinky 0.16.0
 
 - **Obraz v obraze** (Záznam -> Obraz v obraze, výchozí vypnuto): druhý monitor nebo okno

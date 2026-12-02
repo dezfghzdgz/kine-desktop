@@ -205,6 +205,12 @@ export type Settings = {
    * "What U Hear"…) - záloha, když hra hraje jinam než na výchozí výstup.
    */
   systemAudioDevice: string;
+  /**
+   * Nahrávat i hlasový chat (Discord, TeamSpeak…), když hraje do jiného výstupu než
+   * výchozího (sluchátka vs. reproduktory, Discord spuštěný před přepnutím výstupu).
+   * Jen Windows; pomocník najde výstup chatu sám.
+   */
+  chatAudio: boolean;
   microphone: boolean;
   /** Id mikrofonu ('' = výchozí mikrofon Windows). */
   microphoneDevice: string;
@@ -576,6 +582,8 @@ export type Status = {
   pip: { state: 'starting' | 'on' | 'missing' | 'error'; label: string | null } | null;
   /** Obraz v obraze schovaný jen ve vysílání (rychlý ovladač). */
   livePipHidden?: boolean;
+  /** Hlasový chat z jiného výstupu: nahrává se / hraje do výchozího (nic navíc); null = vypnuté nebo snímání neběží. */
+  chatAudio?: 'on' | 'idle' | null;
 };
 
 /**
@@ -638,7 +646,7 @@ export type CaptureCommand =
    * nativeLoopbackKnown: pomocník (zvuk hry přímo z Windows) už v tomhle běhu appky pomohl - druhý
    * pokus přes Chromium se přeskočí (snímací stránka je při každém startu nová, sama si to nepamatuje).
    */
-  | { type: 'start'; settings: Settings; generation: number; testNativeLoopback?: boolean; nativeLoopbackKnown?: boolean; sourceKind?: 'screen' | 'window' }
+  | { type: 'start'; settings: Settings; generation: number; testNativeLoopback?: boolean; nativeLoopbackKnown?: boolean; sourceKind?: 'screen' | 'window'; chatAudio?: boolean }
   | { type: 'restart'; generation: number }
   | { type: 'stop' }
   /** Živé vysílání: druhý recorder (nižší datový tok, hra + mikrofon smíchané) na stejném snímání. */
@@ -748,7 +756,9 @@ export type CaptureEvent =
   /** Recorder obrazu v obraze se rozjel (zdroj mohl naběhnout až po startu) - od tohohle času se počítají jeho kousky. */
   | { type: 'pip-started'; generation: number; at: number }
   /** Obraz v obraze: běží (rozměry) / zdroj se zavřel / nejde otevřít. */
-  | { type: 'pip-state'; generation: number; state: 'on' | 'ended' | 'error'; message?: string; width?: number; height?: number };
+  | { type: 'pip-state'; generation: number; state: 'on' | 'ended' | 'error'; message?: string; width?: number; height?: number }
+  /** Hlasový chat z jiného výstupu (Discord na sluchátkách…): nahrává se ('on') / chat hraje do výchozího výstupu nebo neběží ('idle'). */
+  | { type: 'chat-state'; generation: number; state: 'on' | 'idle' };
 
 /** Kvalita živého vysílání: rozlišení, snímky, datový tok. */
 export type LiveQuality = '720p30' | '1080p30' | '1080p60';

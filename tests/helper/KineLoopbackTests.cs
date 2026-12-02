@@ -144,6 +144,17 @@ namespace KineLoopbackTests
 
             Check(Downmix.DefaultMask(8) == 0x63F && Downmix.DefaultMask(6) == 0x3F && Downmix.DefaultMask(2) == 0x3, "výchozí masky");
 
+            // Hlasový chat ve zvukových relacích (režim "chat"): jména procesů Discordu a spol.
+            Check(ChatApps.IsChat("Discord"), "Discord");
+            Check(ChatApps.IsChat("Discord.exe"), "Discord.exe");
+            Check(ChatApps.IsChat("DiscordPTB"), "DiscordPTB");
+            Check(ChatApps.IsChat("ts3client_win64"), "TeamSpeak 3");
+            Check(ChatApps.IsChat("TeamSpeak"), "TeamSpeak 5");
+            Check(!ChatApps.IsChat("cs2"), "hra neni chat");
+            Check(!ChatApps.IsChat("discordhelper"), "jen presne jmeno");
+            Check(!ChatApps.IsChat(""), "prazdne");
+            Check(!ChatApps.IsChat(null), "null");
+
             Console.WriteLine(passed + " prošlo, " + failed + " spadlo");
             return failed == 0 ? 0 : 1;
         }

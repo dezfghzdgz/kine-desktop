@@ -1443,3 +1443,8 @@ button.icon-btn.danger:hover:not(:disabled) { background-color: rgba(255, 107, 1
 .collab-suggest { display: flex; flex-wrap: wrap; gap: 6px; }
 .collab-suggest:empty { display: none; }
 .upload-copy-note { display: flex; align-items: center; gap: 4px; color: var(--brand); }
+
+/* Odkaz jako tlačítko (Ukázat i mikrofony) */
+.link-btn { background: none; border: 0; box-shadow: none; padding: 2px 0; min-height: 0; color: var(--brand); font-size: var(--fs-sm); cursor: pointer; text-align: left; }
+.link-btn:hover { text-decoration: underline; background: none; }
+.system-audio-device { flex: 1 1 auto; min-width: 0; }

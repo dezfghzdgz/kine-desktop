@@ -1073,6 +1073,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   // pustí tichý pomocník <audio> se stejným souborem, srovnaný s videem.
   let pairAudio: HTMLAudioElement | null = null;
   let pairTrack = -1;
+  /** Pomocník má zapnutou správnou stopu (do té doby hraje výchozí smíchanou - byl by slyšet chat). */
+  let pairReady = false;
   function pairEnableTrack() {
     const list = (pairAudio as (HTMLAudioElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
     if (!list) return;
@@ -1081,7 +1083,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   function syncPair(force = false) {
     if (!pairAudio || pairTrack < 0) return;
     pairAudio.volume = video.volume;
-    pairAudio.muted = video.muted;
+    pairAudio.muted = video.muted || !pairReady;
     if (Math.abs(pairAudio.playbackRate - video.playbackRate) > 0.001) pairAudio.playbackRate = video.playbackRate;
     if (pairAudio.readyState >= 1 && (force || Math.abs(pairAudio.currentTime - video.currentTime) > 0.06)) pairAudio.currentTime = video.currentTime;
     if (video.paused || video.ended) {
@@ -1098,11 +1100,13 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       (window as unknown as { __kinePairAudio?: HTMLAudioElement }).__kinePairAudio = pairAudio;
       pairAudio.addEventListener('loadedmetadata', () => {
         pairEnableTrack();
+        pairReady = true;
         syncPair(true);
       });
     }
     pairTrack = track;
     if (pairAudio.src !== src) {
+      pairReady = false;
       pairAudio.src = src;
       pairAudio.load();
     } else {

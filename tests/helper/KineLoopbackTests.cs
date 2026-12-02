@@ -155,6 +155,12 @@ namespace KineLoopbackTests
             Check(!ChatApps.IsChat(""), "prazdne");
             Check(!ChatApps.IsChat(null), "null");
 
+            // Seznam výstupů (režim "list"): názvy zařízení do JSON (uvozovky, zpětná lomítka, řídicí znaky).
+            Check(Capture.JsonString("Sluchátka (HyperX)") == "\"Sluchátka (HyperX)\"", "json obyčejný název");
+            Check(Capture.JsonString("a\"b\\c") == "\"a\\\"b\\\\c\"", "json uvozovky a lomítko");
+            Check(Capture.JsonString("x\ny") == "\"x\\u000ay\"", "json nový řádek");
+            Check(Capture.JsonString(null) == "\"\"", "json null");
+
             Console.WriteLine(passed + " prošlo, " + failed + " spadlo");
             return failed == 0 ? 0 : 1;
         }

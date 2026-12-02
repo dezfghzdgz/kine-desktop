@@ -277,6 +277,10 @@ const NATIVE_LATENCY_MS = NATIVE_LEAD_MS + 10;
 
 /** Proč pomocník nejde (krátce, do diagnostiky), když nejde. */
 let nativeLoopbackError = '';
+/** Vybraný výstup (Nastavení -> Zvuk) zrovna není - pomocník nahrává náhradou výchozí. */
+let outputMissing = false;
+/** Název výchozího výstupu pro větu "nahrává se náhradou výchozí" (prázdný = okno napíše "výchozí výstup"). */
+let outputFallbackLabel = '';
 
 type NativeState = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; rate: number; next: number; off: (() => void)[]; live: boolean };
 let nativeState: NativeState | null = null;
@@ -289,7 +293,7 @@ let nativeRun = 0;
  * z Chromia. Web Audio bez výstupu (sinkId 'none'): nic nehraje do
  * reproduktorů a nezávisí na zvukovce.
  */
-async function startNativeLoopback(): Promise<MediaStreamTrack | null> {
+async function startNativeLoopback(chosen: { id: string; name: string } | null = null): Promise<MediaStreamTrack | null> {
   stopNativeLoopback();
   const run = ++nativeRun;
   let result: Awaited<ReturnType<KineCaptureBridge['loopbackStart']>>;
@@ -317,9 +321,19 @@ async function startNativeLoopback(): Promise<MediaStreamTrack | null> {
   const dest = ctx.createMediaStreamDestination();
   dest.channelCount = 2;
   const state: NativeState = { ctx, dest, rate: result.format.sampleRate || 48000, next: 0, off: [], live: true };
+  // Vybraný výstup: pomocník hlásí, které zařízení opravdu nahrává (náhradou výchozí, když vybraný není).
+  const watchOutput = (device: string) => {
+    if (!chosen) return;
+    const missing = device !== chosen.id;
+    if (missing === outputMissing) return;
+    outputMissing = missing;
+    systemDeviceLabel = missing ? outputFallbackLabel : chosen.name || chosen.id;
+    if (missing) report({ type: 'warning', generation, kind: 'systemOutputMissing', message: chosen.name || chosen.id });
+  };
   state.off.push(
     bridge.onLoopbackFormat((format) => {
       if (format.sampleRate > 0) state.rate = format.sampleRate;
+      watchOutput(format.device);
     }),
     bridge.onLoopbackAudio((bytes) => pushNative(state, bytes)),
     bridge.onLoopbackEnded((why) => {
@@ -332,6 +346,11 @@ async function startNativeLoopback(): Promise<MediaStreamTrack | null> {
   nativeState = state;
   systemAudioNative = true;
   systemDeviceLabel = defaultOutputAtStart;
+  if (chosen) {
+    outputMissing = false;
+    watchOutput(result.format.device);
+    if (!outputMissing) systemDeviceLabel = chosen.name || chosen.id;
+  }
   return dest.stream.getAudioTracks()[0] ?? null;
 }
 
@@ -559,8 +578,10 @@ async function recoverSystemAudio(firstError: unknown): Promise<MediaStreamTrack
 async function getStreams(settings: Settings): Promise<void> {
   // Zvuk hry z Windows (loopback výchozího výstupu), nebo ze zvoleného vstupního zařízení (Stereo Mix, VB-Cable…).
   const viaDevice = settings.systemAudio && !!settings.systemAudioDevice;
-  const wantAudio = settings.systemAudio && (bridge.platform === 'win32' || testNativeLoopback) && !viaDevice;
-  const chatRequest = chatWanted && wantAudio ? requestChatHelper() : null;
+  // Vybraný výstup (sluchátka, reproduktory…): nahrává ho pomocník - Chromium umí jen výchozí výstup.
+  const viaOutput = settings.systemAudio && !viaDevice && !!settings.systemAudioOutput && (bridge.platform === 'win32' || testNativeLoopback);
+  const wantAudio = settings.systemAudio && (bridge.platform === 'win32' || testNativeLoopback) && !viaDevice && !viaOutput;
+  const chatRequest = chatWanted && (wantAudio || viaOutput) ? requestChatHelper() : null;
   // Hardwarový kodér se zjistí dřív, než se začne snímat: bez něj kóduje procesor
   // a 60 fps by hru brzdilo - pak se nahrává 30 fps (a v nastavení je to vidět).
   if (hwEncoder === null) hwEncoder = await detectHwEncoder(Math.round(((settings.maxHeight || 1080) * 16) / 9), settings.maxHeight || 1080, settings.fps);
@@ -580,6 +601,7 @@ async function getStreams(settings: Settings): Promise<void> {
   systemAudioFallback = '';
   systemAudioNative = false;
   nativeLoopbackError = '';
+  outputMissing = false;
   // 1) moderní cesta: getDisplayMedia (obrazovku vybírá hlavní proces)
   try {
     display = await navigator.mediaDevices.getDisplayMedia({ video, audio: wantAudio });
@@ -632,6 +654,16 @@ async function getStreams(settings: Settings): Promise<void> {
       // Zařízení není (odpojené, přejmenované) - klip bude bez zvuku hry, hráč dostane upozornění.
       report({ type: 'warning', generation, kind: 'systemAudio', message: String(e) });
       systemTrack = null;
+    }
+  } else if (viaOutput) {
+    outputFallbackLabel = await defaultOutputLabel();
+    systemTrack = await startNativeLoopback({ id: settings.systemAudioOutput, name: settings.systemAudioOutputName });
+    if (systemTrack) nativeWorkedBefore = true;
+    else {
+      // Pomocník nejde (Smart App Control…): aspoň výchozí výstup jako dřív - a přepnutí výstupu ve Windows se hlídá.
+      defaultOutputAtStart = await defaultOutputLabel();
+      systemTrack = await recoverSystemAudio(nativeLoopbackError || 'helper');
+      if (systemTrack && !systemAudioFallback) systemDeviceLabel = defaultOutputAtStart;
     }
   } else if (wantAudio) {
     // Výchozí výstup se hlídá i když zvuk nejde - přepnutí zařízení ve Windows snímání rozjede znovu.
@@ -982,6 +1014,7 @@ function startMeters(systemTrack: MediaStreamTrack | null, micTrack: MediaStream
         systemError: systemAudioError || undefined,
         systemFallback: systemAudioFallback || undefined,
         systemNative: systemAudioNative || undefined,
+        systemOutputMissing: outputMissing || undefined,
         defaultOutput: defaultOutputAtStart || undefined,
       },
     });
@@ -1001,7 +1034,8 @@ function stopMeters() {
 // Výchozí výstup Windows se změnil (sluchátka, jiný monitor): loopback zůstal
 // na starém zařízení a nahrával by ticho - hlavní proces snímání rozjede znovu.
 navigator.mediaDevices.addEventListener('devicechange', () => {
-  if (!stream || !defaultOutputAtStart || !currentSettings?.systemAudio || currentSettings.systemAudioDevice) return;
+  // Vybraný výstup hlídá pomocník sám (náhradou výchozí, pak zpátky) - restart snímání netřeba.
+  if (!stream || !defaultOutputAtStart || !currentSettings?.systemAudio || currentSettings.systemAudioDevice || (currentSettings.systemAudioOutput && systemAudioNative)) return;
   void defaultOutputLabel().then((label) => {
     if (label && label !== defaultOutputAtStart) {
       report({ type: 'defaultOutputChanged', generation, device: label });

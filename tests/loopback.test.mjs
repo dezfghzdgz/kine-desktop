@@ -126,3 +126,23 @@ test('skript v PowerShellu: přeloží C#, pošle značku a formát (nebo chybu 
   }
   child.kill();
 });
+
+import { parseOutputList, LoopbackParser as Parser2 } from '../dist/esm/audioLoopback.js';
+
+test('seznam výstupů: zpráva L od pomocníka, jen platné položky bez dvojic, název nebo id', () => {
+  const lists = [];
+  const p = new Parser2({ format: () => {}, audio: () => {}, error: (e) => lists.push(`E:${e}`), list: (json) => lists.push(json) });
+  const json = JSON.stringify([{ id: '{0.0.0.00000000}.{a}', name: 'Sluchátka (HyperX Cloud Stinger 3)', default: true }, { id: '{0.0.0.00000000}.{b}', name: '' }, { id: '{0.0.0.00000000}.{a}', name: 'dvojice' }, { name: 'bez id' }, 'x']);
+  const payload = Buffer.from(json, 'utf8');
+  const head = Buffer.alloc(5);
+  head[0] = 0x4c;
+  head.writeUInt32LE(payload.length, 1);
+  p.push(Buffer.concat([Buffer.from('KLB1'), head, payload]));
+  assert.equal(lists.length, 1);
+  assert.deepEqual(parseOutputList(lists[0]), [
+    { id: '{0.0.0.00000000}.{a}', name: 'Sluchátka (HyperX Cloud Stinger 3)', isDefault: true },
+    { id: '{0.0.0.00000000}.{b}', name: '{0.0.0.00000000}.{b}', isDefault: false },
+  ]);
+  assert.deepEqual(parseOutputList('nesmysl'), []);
+  assert.deepEqual(parseOutputList('{}'), []);
+});

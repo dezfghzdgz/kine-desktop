@@ -1099,7 +1099,7 @@ export async function runTestDriver(kine: {
             const quiet = (x: number | undefined) => typeof x === 'number' && x < -100;
             result.playerChatOk =
               chatReady && c0.chip && c0.chatOn && JSON.stringify(c0.enabled) === '[true,false,false,false]' && loud(c0.video?.chat) && !c0.pair &&
-              !c1.chatOn && JSON.stringify(c1.enabled) === '[false,true,false,false]' && loud(c1.video?.game) && quiet(c1.video?.chat) && loud(c1.pair?.mic) && quiet(c1.pair?.chat) &&
+              !c1.chatOn && JSON.stringify(c1.enabled) === '[false,true,false,false]' && loud(c1.video?.game) && quiet(c1.video?.chat) && loud(c1.pair?.mic) && typeof c1.pair?.chat === 'number' && c1.pair.chat < c1.pair.mic - 30 &&
               !!chatEdit && chatEdit.value === 'game+mic' && chatEdit.options.includes('game+chat') && chatEdit.options.includes('chat');
           } catch (e) {
             result.playerChatError = (e as Error).message;
@@ -2330,6 +2330,49 @@ export async function runTestDriver(kine: {
         await shot(audioWin, 'settings-audio-native');
         result.audioDebug = { panel, native };
         result.audioPanel = panel && native.width > 10 && /OBS/.test(native.note ?? '');
+        // Výstupy (0.17.1): v nabídce "odkud brát zvuk hry" i výstupy od pomocníka; vybraný výstup
+        // nahrává pomocník (věta řekne jeho název), když není připojený, nahrává se náhradou výchozí.
+        try {
+          const aw = audioWin;
+          let values: string[] = [];
+          for (let i = 0; i < 40 && !values.includes('out:fake-headset'); i++) {
+            await sleep(300);
+            values = await aw.webContents.executeJavaScript(`[...document.querySelectorAll('.system-audio-device option')].map((o) => o.value)`);
+          }
+          const groups = await aw.webContents.executeJavaScript(`[...document.querySelectorAll('.system-audio-device optgroup')].map((g) => g.label)`);
+          const pick = (value: string) => aw.webContents.executeJavaScript(`(() => { const s = document.querySelector('.system-audio-device'); if (!s) return false; s.value = ${JSON.stringify(value)}; s.dispatchEvent(new Event('change', { bubbles: true })); return s.value === ${JSON.stringify(value)}; })()`);
+          const waitLevels = async (ok: (l: any) => boolean) => {
+            let l: any = null;
+            for (let i = 0; i < 60; i++) {
+              await sleep(300);
+              l = (kine as any).capture.levels;
+              if (kine.capture.state === 'on' && l && ok(l)) return l;
+            }
+            return l;
+          };
+          const picked = await pick('out:fake-headset');
+          const chosen = await waitLevels((l) => l.systemDevice === 'Headset (fake)' && l.system > 0.01);
+          const setting = { id: kine.settings.get().systemAudioOutput, name: kine.settings.get().systemAudioOutputName };
+          await sleep(500);
+          const chosenNote = await aw.webContents.executeJavaScript(`(document.querySelector('.audio-live-note') || {}).textContent || ''`);
+          process.env.KINE_TEST_FAKE_OUTPUT_MISSING = '1';
+          await (kine as any).capture.restartIfOn();
+          const missing = await waitLevels((l) => l.systemOutputMissing === true && l.system > 0.01);
+          await sleep(500);
+          const missingNote = await aw.webContents.executeJavaScript(`(document.querySelector('.audio-live-note') || {}).textContent || ''`);
+          await shot(aw, 'settings-audio-output-missing');
+          delete process.env.KINE_TEST_FAKE_OUTPUT_MISSING;
+          await pick('');
+          const back = await waitLevels((l) => !l.systemOutputMissing && l.system > 0.01 && l.systemDevice !== 'Headset (fake)');
+          result.outputs = { values, groups, picked, chosen: chosen && { device: chosen.systemDevice, missing: chosen.systemOutputMissing ?? false }, setting, chosenNote, missing: missing && { device: missing.systemDevice, missing: missing.systemOutputMissing }, missingNote, backDevice: back?.systemDevice ?? null, backSetting: kine.settings.get().systemAudioOutput };
+          result.outputsOk =
+            values.includes('out:fake-default') && values.includes('out:fake-headset') && groups.length >= 1 && picked &&
+            chosen?.systemDevice === 'Headset (fake)' && !chosen?.systemOutputMissing && setting.id === 'fake-headset' && setting.name === 'Headset (fake)' && /Headset \(fake\)/.test(chosenNote) && !/OBS/.test(chosenNote) &&
+            missing?.systemOutputMissing === true && /Headset \(fake\)/.test(missingNote) &&
+            kine.settings.get().systemAudioOutput === '' && !!back && !back.systemOutputMissing;
+        } catch (e) {
+          result.outputsError = (e as Error).message;
+        }
       } else {
       // Hladiny jako by přišly ze snímací stránky (v Xvfb žádný zvuk není).
       (kine as any).capture.handleEvent({ type: 'levels', generation: 0, levels: { system: 0.25, mic: 0.05, systemDevice: 'Test Speakers', systemSilentSeconds: 0 } });
@@ -2798,6 +2841,7 @@ export async function runTestDriver(kine: {
       'updateIssueOk', 'settingsSectionsOk', 'compressOk', 'uploadCancelUiOk', 'overlayUiOk',
     ];
     if (process.env.KINE_TEST_LIVE_URL) common.push('liveOk', 'liveCompatOk');
+    if (process.env.KINE_TEST_FAKE_LOOPBACK) common.push('outputsOk');
     if (process.env.KINE_TEST_WM) common.push('sourcesOk');
     if (process.env.KINE_TEST_WM && process.env.KINE_TEST_LIVE_URL) common.push('liveScenesOk');
     const checks = clipperApp ? [...common, 'clipperSide', 'clipperPanel', 'kineViewNever'] : [...common, 'kineViewShown', 'kineViewAwake', 'kineBar', 'kineBarBack', 'kineViewHidden', 'kineViewAsleep'];

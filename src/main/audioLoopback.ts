@@ -24,13 +24,37 @@ import LOOPBACK_CS from '../helper/KineLoopback.cs';
  */
 
 export type LoopbackFormat = { sampleRate: number; channels: number; channelMask: number; device: string };
+/** Výstupní zařízení Windows (seznam od pomocníka): id WASAPI, název a jestli je výchozí. */
+export type AudioOutputDevice = { id: string; name: string; isDefault: boolean };
 export type LoopbackStart = { ok: true; format: LoopbackFormat } | { ok: false; error: string };
 
 type ParserEvents = {
   format: (format: LoopbackFormat) => void;
   audio: (samples: Uint8Array) => void;
   error: (text: string) => void;
+  /** Seznam výstupů (režim "list"): JSON. */
+  list?: (json: string) => void;
 };
+
+/** Seznam výstupů z JSON od pomocníka: jen platné položky, nejvýš 64, bez dvojic. Čisté - má test. */
+export function parseOutputList(json: string): AudioOutputDevice[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(json);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(raw)) return [];
+  const out: AudioOutputDevice[] = [];
+  for (const item of raw.slice(0, 64)) {
+    const d = item as { id?: unknown; name?: unknown; default?: unknown } | null;
+    if (!d || typeof d.id !== 'string' || !d.id.trim() || d.id.length > 300) continue;
+    if (out.some((x) => x.id === d.id)) continue;
+    const name = typeof d.name === 'string' && d.name.trim() ? d.name.trim().slice(0, 120) : d.id;
+    out.push({ id: d.id, name, isDefault: d.default === true });
+  }
+  return out;
+}
 
 /** Největší zpráva, kterou pomocník může poslat (zvuk po ~20 ms je pár kB). */
 const MAX_FRAME = 4 * 1024 * 1024;
@@ -60,7 +84,7 @@ export class LoopbackParser {
     while (this.buf.length >= 5) {
       const type = this.buf[0];
       const length = this.buf.readUInt32LE(1);
-      if (length > MAX_FRAME || (type !== 0x41 && type !== 0x46 && type !== 0x45)) {
+      if (length > MAX_FRAME || (type !== 0x41 && type !== 0x46 && type !== 0x45 && type !== 0x4c)) {
         this.buf = Buffer.alloc(0);
         this.synced = false;
         this.on.error('protocol');
@@ -80,6 +104,8 @@ export class LoopbackParser {
           channelMask: payload.readUInt32LE(8),
           device: payload.subarray(12).toString('utf8'),
         });
+      } else if (type === 0x4c) {
+        this.on.list?.(payload.toString('utf8'));
       } else {
         this.on.error(payload.toString('utf8').slice(0, 300));
       }
@@ -134,14 +160,24 @@ process.stdin.on('end', () => process.exit(0));
 process.stdin.resume();
 `;
 
-/** Zkouška bez Windows (KINE_TEST_FAKE_LOOPBACK): stejný protokol, tón 440 Hz ze "zařízení 7.1". */
+/**
+ * Zkouška bez Windows (KINE_TEST_FAKE_LOOPBACK): stejný protokol, tón 440 Hz ze "zařízení 7.1".
+ * Vybraný výstup (KINE_LOOPBACK_DEVICE): formát nese jeho id - nebo id výchozího, když je
+ * KINE_TEST_FAKE_OUTPUT_MISSING (vybraný výstup "není připojený"). Režim "list": dva výstupy.
+ */
 const FAKE_HELPER = String.raw`
 const out = process.stdout;
 const frame = (type, payload) => { const head = Buffer.alloc(5); head[0] = type.charCodeAt(0); head.writeUInt32LE(payload.length, 1); out.write(Buffer.concat([head, payload])); };
 out.write('Windows PowerShell hlaska pred znackou\r\n');
 out.write('KLB1');
+if (process.env.KINE_LOOPBACK_MODE === 'list') {
+  frame('L', Buffer.from(JSON.stringify([{ id: 'fake-default', name: 'Speakers (fake)', default: true }, { id: 'fake-headset', name: 'Headset (fake)', default: false }]), 'utf8'));
+  process.exit(0);
+}
 const rate = 48000;
-const f = Buffer.alloc(12 + 4); f.writeUInt32LE(rate, 0); f.writeUInt16LE(8, 4); f.writeUInt32LE(0x63f, 8); f.write('fake', 12);
+const chosen = process.env.KINE_LOOPBACK_DEVICE || '';
+const dev = chosen ? (process.env.KINE_TEST_FAKE_OUTPUT_MISSING ? 'fake-default' : chosen) : 'fake';
+const f = Buffer.alloc(12 + Buffer.byteLength(dev)); f.writeUInt32LE(rate, 0); f.writeUInt16LE(8, 4); f.writeUInt32LE(0x63f, 8); f.write(dev, 12);
 frame('F', f);
 let n = 0;
 const started = Date.now();
@@ -183,10 +219,73 @@ export class NativeLoopback {
   /** Pomocník v tomhle běhu appky už jednou pomohl - snímací stránka pak nezkouší Chromium dvakrát. */
   private helped = false;
 
+  /** Vybraný výstup pro zvuk hry (id WASAPI) / výstup, který chat přeskočí - pro start i restarty. */
+  private device: string | null = null;
+  private exclude: string | null = null;
+
   constructor(
     private userDataDir: string,
     readonly kind: LoopbackKind = 'game'
   ) {}
+
+  /**
+   * Výstupní zařízení Windows (pomocník v režimu "list"). null = nejde zjistit
+   * (není Windows, Smart App Control pomocníka nepustí, nic do 20 s).
+   */
+  static listOutputs(userDataDir: string): Promise<AudioOutputDevice[] | null> {
+    if (!NativeLoopback.supported()) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let proc: ChildProcess;
+      let settled = false;
+      const done = (list: AudioOutputDevice[] | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          proc?.kill();
+        } catch {
+          // už neběží
+        }
+        resolve(list);
+      };
+      const timer = setTimeout(() => done(null), 20000);
+      try {
+        if (process.env.KINE_TEST_FAKE_LOOPBACK) {
+          proc = spawn(process.execPath, ['-e', FAKE_HELPER], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', KINE_LOOPBACK_MODE: 'list' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        } else {
+          const dir = join(userDataDir, 'helper');
+          mkdirSync(dir, { recursive: true });
+          // Vlastní soubory - seznam se může ptát, zatímco běží pomocník pro zvuk hry / chat.
+          const script = join(dir, 'kine-loopback-list.ps1');
+          const source = join(dir, 'KineLoopback-list.cs');
+          writeFileSync(script, LOOPBACK_SCRIPT.replace(/\r?\n/g, '\r\n'), 'utf8');
+          writeFileSync(source, LOOPBACK_CS, 'utf8');
+          proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script], {
+            windowsHide: true,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            env: { ...process.env, KINE_LOOPBACK_CS: source, KINE_LOOPBACK_MODE: 'list' },
+          });
+        }
+      } catch (e) {
+        log(`seznam výstupů: pomocník se nespustil: ${(e as Error).message}`);
+        done(null);
+        return;
+      }
+      const parser = new LoopbackParser({
+        format: () => undefined,
+        audio: () => undefined,
+        error: (text) => {
+          log(`seznam výstupů: ${text}`);
+          done(null);
+        },
+        list: (json) => done(parseOutputList(json)),
+      });
+      proc.stdout?.on('data', (chunk: Buffer) => parser.push(chunk));
+      proc.stderr?.resume();
+      proc.on('error', () => done(null));
+      proc.on('exit', () => setTimeout(() => done(null), 50));
+    });
+  }
 
   /** Kanál IPC pro snímací stránku. */
   private channel(name: 'audio' | 'format' | 'ended'): string {
@@ -215,8 +314,10 @@ export class NativeLoopback {
    * pomocník zařízení otevře, nebo chybu (Windows nepustí, zařízení nejde
    * ani takhle, nic do 10 s). Zvuk pak chodí jako 'loopback:audio'.
    */
-  start(target: WebContents): Promise<LoopbackStart> {
+  start(target: WebContents, opts: { device?: string | null; exclude?: string | null } = {}): Promise<LoopbackStart> {
     this.stop();
+    this.device = opts.device || null;
+    this.exclude = opts.exclude || null;
     if (!NativeLoopback.supported()) return Promise.resolve({ ok: false, error: 'not windows' });
     if (this.blocked) return Promise.resolve({ ok: false, error: this.blocked });
     const run = ++this.run;
@@ -294,6 +395,14 @@ export class NativeLoopback {
     }
   }
 
+  /** Vybraný výstup (zvuk hry) / přeskočený výstup (chat) pro pomocníka. */
+  private deviceEnv(): Record<string, string> {
+    const env: Record<string, string> = { KINE_LOOPBACK_DEVICE: '', KINE_LOOPBACK_EXCLUDE: '' };
+    if (this.kind === 'game' && this.device) env.KINE_LOOPBACK_DEVICE = this.device;
+    if (this.kind === 'chat' && this.exclude) env.KINE_LOOPBACK_EXCLUDE = this.exclude;
+    return env;
+  }
+
   private files(): { script: string; source: string } {
     const dir = join(this.userDataDir, 'helper');
     mkdirSync(dir, { recursive: true });
@@ -330,14 +439,14 @@ export class NativeLoopback {
     this.stderr = '';
     try {
       if (process.env.KINE_TEST_FAKE_LOOPBACK) {
-        proc = spawn(process.execPath, ['-e', this.kind === 'chat' ? FAKE_CHAT_HELPER : FAKE_HELPER], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+        proc = spawn(process.execPath, ['-e', this.kind === 'chat' ? FAKE_CHAT_HELPER : FAKE_HELPER], { env: { ...process.env, ...this.deviceEnv(), ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
       } else {
         const { script, source } = this.files();
         // Stdin zůstane otevřený: když appka skončí (i pádem), zavře se a pomocník skončí sám.
         proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script], {
           windowsHide: true,
           stdio: ['pipe', 'pipe', 'pipe'],
-          env: { ...process.env, KINE_LOOPBACK_CS: source, KINE_LOOPBACK_MODE: this.kind === 'chat' ? 'chat' : 'game' },
+          env: { ...process.env, ...this.deviceEnv(), KINE_LOOPBACK_CS: source, KINE_LOOPBACK_MODE: this.kind === 'chat' ? 'chat' : 'game' },
         });
       }
     } catch (e) {

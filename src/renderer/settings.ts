@@ -3912,6 +3912,60 @@ function updateMeters() {
   if (note) note.textContent = audioLiveNote();
 }
 
+/**
+ * Odkud brát zvuk hry: výchozí výstup (doporučeno), konkrétní výstup (sluchátka,
+ * reproduktory - nahrává pomocník), vstup, který nahrává zvuk počítače (Stereo Mix,
+ * VB-Cable), a mikrofony jen na požádání (nahrály by hlas, ne hru).
+ */
+function systemAudioSourceField(inputs: AudioDevice[], loopbackInputs: AudioDevice[], micInputs: AudioDevice[]) {
+  loadAudioOutputs();
+  const outputs = audioOutputs.list;
+  const chosenOut = !settings.systemAudioDevice && settings.systemAudioOutput ? settings.systemAudioOutput : '';
+  const micChosen = !!settings.systemAudioDevice && micInputs.some((d) => d.id === settings.systemAudioDevice);
+  const showMics = showMicSources || micChosen;
+  const defaultName = outputs.find((d) => d.isDefault)?.name;
+  const select = h(
+    'select',
+    {
+      class: 'system-audio-device',
+      onchange: (e: Event) => {
+        const value = (e.target as HTMLSelectElement).value;
+        if (value.startsWith('out:')) {
+          const id = value.slice(4);
+          update({ systemAudioOutput: id, systemAudioOutputName: outputs.find((d) => d.id === id)?.name ?? settings.systemAudioOutputName, systemAudioDevice: '' });
+        } else update({ systemAudioDevice: value, systemAudioOutput: '', systemAudioOutputName: '' });
+      },
+    },
+    h('option', { value: '', selected: !settings.systemAudioDevice && !chosenOut }, defaultName ? `${t('systemAudioLoopback')} · ${defaultName}` : t('systemAudioLoopback')),
+    // Výstupy: co hráč slyší (sluchátka, reproduktory) - i jiný než výchozí.
+    outputs.length > 0
+      ? h('optgroup', { label: t('audioSourceOutputGroup') }, ...outputs.map((d) => h('option', { value: `out:${d.id}`, selected: chosenOut === d.id }, d.isDefault ? `${d.name} · ${t('audioOutputDefaultTag')}` : d.name)))
+      : null,
+    chosenOut && !outputs.some((d) => d.id === chosenOut)
+      ? h('option', { value: `out:${chosenOut}`, selected: true }, t('audioOutputMissingOption', { name: settings.systemAudioOutputName || '?' }))
+      : null,
+    // Vstupy, které nahrávají zvuk počítače (Stereo Mix, VB-Cable...), zvlášť od mikrofonů.
+    loopbackInputs.length > 0
+      ? h('optgroup', { label: t('audioSourceLoopbackGroup') }, ...loopbackInputs.map((d) => h('option', { value: d.id, selected: settings.systemAudioDevice === d.id }, d.label)))
+      : null,
+    showMics && micInputs.length > 0
+      ? h('optgroup', { label: t('audioSourceMicGroup') }, ...micInputs.map((d) => h('option', { value: d.id, selected: settings.systemAudioDevice === d.id }, d.label)))
+      : null,
+    settings.systemAudioDevice && !inputs.some((d) => d.id === settings.systemAudioDevice)
+      ? h('option', { value: settings.systemAudioDevice, selected: true }, t('audioMissingDevice'))
+      : null
+  );
+  return field(t('systemAudioDevice'), h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, select, h('button', { class: 'small quiet icon-btn audio-outputs-refresh', title: t('audioOutputsRefresh'), 'aria-label': t('audioOutputsRefresh'), disabled: audioOutputs.loading, onclick: () => loadAudioOutputs(true) }, icon('refresh', 14))), {
+    id: 'systemAudioDevice',
+    help: t('systemAudioDeviceHint'),
+    extra: [
+      !showMics && micInputs.length > 0
+        ? h('button', { class: 'link-btn audio-show-mics', onclick: () => { showMicSources = true; render(); } }, t('audioShowMicSources'))
+        : null,
+    ],
+  });
+}
+
 /** Věta pod měřáky: odkud jde zvuk hry a jestli je ticho. */
 function audioLiveNote(): string {
   const l = audioLevels;
@@ -3927,6 +3981,10 @@ function audioLiveNote(): string {
   }
   if (l.systemFallback) return t('audioFallbackNote', { device: l.systemFallback });
   const device = l.systemDevice || t('audioDefaultDevice');
+  // Vybraný výstup není připojený: nahrává se náhradou výchozí (a po návratu zase on).
+  if (l.systemOutputMissing) return t('audioOutputMissingNote', { name: settings.systemAudioOutputName || '?', device });
+  // Vybraný výstup jde přes pomocníka schválně - není to "Chromium nešel".
+  if (l.systemNative && settings.systemAudioOutput && !settings.systemAudioDevice) return l.systemSilentSeconds >= 10 ? t('audioSilentNote', { device, seconds: l.systemSilentSeconds }) : t('audioSourceNote', { device });
   // Chromium zařízení otevřít nešel (G HUB, Razer, Oculus...) - zvuk jde přímo z Windows, jako v OBS.
   if (l.systemNative) return l.systemSilentSeconds >= 10 ? t('audioSilentNote', { device, seconds: l.systemSilentSeconds }) : t('audioNativeNote', { device });
   if (l.systemSilentSeconds >= 10) return t('audioSilentNote', { device, seconds: l.systemSilentSeconds });
@@ -3940,6 +3998,27 @@ function isBluetooth(label: string): boolean {
 
 /** Hláška po "Zkusit znovu" u zvuku hry. */
 let audioRetryNote = '';
+
+/** Výstupy Windows (sluchátka, reproduktory…) pro "odkud brát zvuk hry" - od pomocníka, chvíli se pamatují. */
+const audioOutputs: { list: { id: string; name: string; isDefault: boolean }[]; at: number; loading: boolean } = { list: [], at: 0, loading: false };
+/** Ukázat v nabídce zvuku hry i mikrofony (past - nahrají hlas, ne hru; jen na požádání). */
+let showMicSources = false;
+
+function loadAudioOutputs(force = false) {
+  if (audioOutputs.loading || (!force && Date.now() - audioOutputs.at < 20000)) return;
+  audioOutputs.loading = true;
+  void kine
+    .audioOutputs(force)
+    .then((list) => {
+      audioOutputs.list = list;
+      audioOutputs.at = Date.now();
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      audioOutputs.loading = false;
+      render();
+    });
+}
 
 /** Vstup, který nahrává zvuk počítače (ne hlas): Stereo Mix, VB-Cable, Voicemeeter... (stejné jako capture.ts). */
 function isLoopbackLabel(label: string): boolean {
@@ -3980,6 +4059,7 @@ function offsetSlider() {
 }
 
 function audioPanel(win: boolean) {
+  loadAudioOutputs();
   void refreshAudioDevices();
   const inputs = audioDevices.filter((d) => d.kind === 'input');
   const gainSlider = (field: 'systemGain' | 'micGain', label: string, iconName: IconName) => {
@@ -4060,28 +4140,8 @@ function audioPanel(win: boolean) {
       ? h('p', { class: 'hint audio-bt-note', style: 'margin:0' }, icon('headphones', 14), ' ', audioLevels.micDevice ? t('audioBluetoothMicSwitched', { mic: audioLevels.micDevice }) : t('audioBluetoothMicOff'))
       : null,
     checkbox('systemAudio', t('systemAudio'), { note: win ? undefined : t('windowsOnly'), disabled: !win, icon: 'volume' }),
-    settings.systemAudio && win
-      ? field(
-          t('systemAudioDevice'),
-          h(
-            'select',
-            { class: 'system-audio-device', onchange: (e: Event) => update({ systemAudioDevice: (e.target as HTMLSelectElement).value }) },
-            h('option', { value: '', selected: settings.systemAudioDevice === '' }, t('systemAudioLoopback')),
-            // Vstupy, které nahrávají zvuk počítače (Stereo Mix, VB-Cable...), zvlášť od mikrofonů -
-            // mikrofon jako "zvuk hry" by nahrál hlas, ne hru.
-            loopbackInputs.length > 0
-              ? h('optgroup', { label: t('audioSourceLoopbackGroup') }, ...loopbackInputs.map((d) => h('option', { value: d.id, selected: settings.systemAudioDevice === d.id }, d.label)))
-              : null,
-            micInputs.length > 0
-              ? h('optgroup', { label: t('audioSourceMicGroup') }, ...micInputs.map((d) => h('option', { value: d.id, selected: settings.systemAudioDevice === d.id }, d.label)))
-              : null,
-            settings.systemAudioDevice && !inputs.some((d) => d.id === settings.systemAudioDevice)
-              ? h('option', { value: settings.systemAudioDevice, selected: true }, t('audioMissingDevice'))
-              : null
-          ),
-          { id: 'systemAudioDevice', help: t('systemAudioDeviceHint') }
-        )
-      : null,
+    // Výstupy dává pomocník jen na Windows (a ve zkoušce s falešným pomocníkem).
+    settings.systemAudio && (win || audioOutputs.list.length > 0) ? systemAudioSourceField(inputs, loopbackInputs, micInputs) : null,
     // Hlasový chat z jiného výstupu (Discord na sluchátkách) - jen s loopbackem výchozího výstupu.
     settings.systemAudio && win && !settings.systemAudioDevice
       ? checkbox('chatAudio', t('chatAudio'), { help: t('chatAudioHint'), icon: 'headphones', note: settings.chatAudio && status.chatAudio === 'on' ? t('chatAudioOn') : undefined })

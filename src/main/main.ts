@@ -103,7 +103,7 @@ import {
 } from './updater';
 import { runTestDriver } from './testDriver';
 import { WinHelper } from './winHelper';
-import { NativeLoopback } from './audioLoopback';
+import { NativeLoopback, type AudioOutputDevice } from './audioLoopback';
 import { chatAppRunning, wantChatAudio } from '../shared/chatApps';
 import { AngleEditor, type AngleInfo } from './angleEditor';
 import { ANGLES_MAX, angleExportArgs, defaultRange, normalizeCuts, type AngleInput, type AngleProject } from '../shared/angles';
@@ -337,6 +337,8 @@ class KineApp {
   loopback: NativeLoopback | null = null;
   /** Hlasový chat (Discord…) z jiného výstupu než výchozího - druhý pomocník v režimu "chat". */
   chatLoopback: NativeLoopback | null = null;
+  /** Výstupy Windows pro výběr zvuku hry (pomocník v režimu "list") - chvíli se pamatují. */
+  private audioOutputs: { at: number; list: AudioOutputDevice[]; job: Promise<AudioOutputDevice[]> | null } = { at: 0, list: [], job: null };
   /** Běží hlasový chat? null = seznam procesů ještě nepřišel (nebo nejde zjistit). */
   private chatRunning: boolean | null = null;
   private chatAudioState: 'on' | 'idle' | null = null;
@@ -535,6 +537,11 @@ class KineApp {
         if (this.warnedOnce.has(kind)) return;
         this.warnedOnce.add(kind);
         const clean = message.replace(/^\w*Error:\s*/, '');
+        if (kind === 'systemOutputMissing') {
+          // Vybraný výstup (sluchátka) není připojený - nahrává se výchozí, a jakmile se vrátí, zase on.
+          this.quietNotice(`capture:${kind}`, this.t('toastOutputMissing', { name: clean || this.settings.get().systemAudioOutputName || '?' }), 'warn', 'settings:audio');
+          return;
+        }
         if (kind === 'bluetoothMic') {
           // Výchozí mikrofon jsou sluchátka Bluetooth: appka vzala jiný (message = jeho název), nebo žádný.
           const text = clean ? this.t('toastBluetoothMicSwitched', { mic: clean }) : this.t('toastBluetoothMicOff');
@@ -1298,7 +1305,7 @@ class KineApp {
     }
     lines.push(`Capture: ${c.state}${c.error ? ` (${c.error})` : ''} · ${s.maxHeight}p ${s.fps} fps (real ${c.effectiveFps ?? '?'}) · ${s.codec} · ${s.videoMbps} Mb/s · HW encoder ${yesNo(c.hwEncoder)} · ${c.lastStarted?.mimeType ?? '?'}`);
     lines.push(
-      `Audio: game ${yesNo(s.systemAudio)} (${s.systemAudioDevice ? 'input device' : 'loopback'}) · mic ${yesNo(s.microphone)} (${s.microphoneDevice ? 'chosen' : 'default'}) · gain ${Math.round(s.systemGain * 100)}/${Math.round(s.micGain * 100)} % · separate tracks ${yesNo(s.separateMicTrack)} · voice chat ${s.chatAudio ? `on (${this.chatRunning === null ? 'app ?' : this.chatRunning ? 'app running' : 'no app'}, ${this.chatAudioState ?? '-'})` : 'off'} · offset ${s.audioOffsetMs} ms · latency ${c.lastStarted?.micLatencyMs ?? '?'} ms${c.lastStarted?.systemLatencyMs ? ` · game sound via helper (WASAPI, ${c.lastStarted.systemLatencyMs} ms)` : ''}`
+      `Audio: game ${yesNo(s.systemAudio)} (${s.systemAudioDevice ? 'input device' : s.systemAudioOutput ? `output "${s.systemAudioOutputName || '?'}"${c.levels?.systemOutputMissing ? ' MISSING -> default' : ''}` : 'loopback'}) · mic ${yesNo(s.microphone)} (${s.microphoneDevice ? 'chosen' : 'default'}) · gain ${Math.round(s.systemGain * 100)}/${Math.round(s.micGain * 100)} % · separate tracks ${yesNo(s.separateMicTrack)} · voice chat ${s.chatAudio ? `on (${this.chatRunning === null ? 'app ?' : this.chatRunning ? 'app running' : 'no app'}, ${this.chatAudioState ?? '-'})` : 'off'} · offset ${s.audioOffsetMs} ms · latency ${c.lastStarted?.micLatencyMs ?? '?'} ms${c.lastStarted?.systemLatencyMs ? ` · game sound via helper (WASAPI, ${c.lastStarted.systemLatencyMs} ms)` : ''}`
     );
     if (s.clipCamera) {
       const cam = c.clipCamera;
@@ -1313,7 +1320,7 @@ class KineApp {
       // Zvuk hry nejde: důvod od Windows a výchozí výstup - podle toho se dá poradit.
       if (l.systemError || l.systemFallback || l.defaultOutput || l.systemNative) {
         lines.push(
-          `Game audio: default output "${l.defaultOutput || '?'}"${l.systemError ? ` · FAILED: ${l.systemError}` : ''}${l.systemFallback ? ` · fallback input "${l.systemFallback}"` : ''}${l.systemNative ? ' · via helper (WASAPI loopback, Chromium failed)' : ''}`
+          `Game audio: default output "${l.defaultOutput || '?'}"${l.systemError ? ` · FAILED: ${l.systemError}` : ''}${l.systemFallback ? ` · fallback input "${l.systemFallback}"` : ''}${l.systemNative ? (s.systemAudioOutput && !s.systemAudioDevice ? ' · via helper (chosen output)' : ' · via helper (WASAPI loopback, Chromium failed)') : ''}`
         );
       }
     }
@@ -2304,7 +2311,7 @@ class KineApp {
     if (!s.clipCamera && prev.clipCamera) this.dismissNotice('capture:camera');
     // Kamera zvlášť (vlastní stopa) místo kamery v obraze = jiné recordery - nový start zásobníku.
     // Monitor / aplikace (displayId, captureWindow) sem nepatří: přepne se za běhu (applyCaptureSource).
-    const captureKeys: (keyof Settings)[] = ['maxHeight', 'fps', 'codec', 'videoMbps', 'systemAudio', 'systemAudioDevice', 'chatAudio', 'microphone', 'microphoneDevice', 'systemGain', 'micGain', 'clipCamera', 'clipCameraSeparate'];
+    const captureKeys: (keyof Settings)[] = ['maxHeight', 'fps', 'codec', 'videoMbps', 'systemAudio', 'systemAudioDevice', 'systemAudioOutput', 'chatAudio', 'microphone', 'microphoneDevice', 'systemGain', 'micGain', 'clipCamera', 'clipCameraSeparate'];
     // Kamera zvlášť nemá povel za běhu - jiná kamera (zařízení) = taky nový start.
     const separateDeviceChanged = s.clipCamera && s.clipCameraSeparate && s.clipCameraDevice !== prev.clipCameraDevice;
     if (captureKeys.some((k) => s[k] !== prev[k]) || separateDeviceChanged) {
@@ -3869,6 +3876,37 @@ class KineApp {
     return clip;
   }
 
+  /** Vybraný výstup pro zvuk hry (id WASAPI), jen když se zvuk hry nebere ze vstupu; jinak null = výchozí. */
+  private chosenOutput(): string | null {
+    const s = this.settings.get();
+    return s.systemAudio && !s.systemAudioDevice && s.systemAudioOutput ? s.systemAudioOutput : null;
+  }
+
+  /**
+   * Výstupy Windows (sluchátka, reproduktory…) pro výběr zvuku hry. Pomocník
+   * (PowerShell) se ptá nejvýš jednou za 20 s; souběžné dotazy čekají na jeden.
+   */
+  private async listAudioOutputs(force: boolean): Promise<AudioOutputDevice[]> {
+    if (!NativeLoopback.supported()) return [];
+    const fresh = Date.now() - this.audioOutputs.at < 20000;
+    if (fresh && !force) return this.audioOutputs.list;
+    if (!this.audioOutputs.job) {
+      this.audioOutputs.job = NativeLoopback.listOutputs(app.getPath('userData'))
+        .then((list) => {
+          if (list) {
+            this.audioOutputs.list = list;
+            this.audioOutputs.at = Date.now();
+            log(`výstupy zvuku: ${list.map((d) => `${d.name}${d.isDefault ? ' (výchozí)' : ''}`).join(', ') || 'žádné'}`);
+          }
+          return this.audioOutputs.list;
+        })
+        .finally(() => {
+          this.audioOutputs.job = null;
+        });
+    }
+    return this.audioOutputs.job;
+  }
+
   /** Klipy z knihovny z podobné doby (±20 min) - nabídka dalšího úhlu z vlastních klipů. */
   private nearbyClips(id: string): { id: string; title: string; createdAt: string; durationSeconds: number; thumb: string | null }[] {
     const base = this.library.get(id);
@@ -4122,12 +4160,16 @@ class KineApp {
     ipcMain.handle('loopback:start', (e) => {
       if (!fromCapture(e.sender)) return { ok: false, error: 'sender' };
       this.loopback ??= new NativeLoopback(app.getPath('userData'));
-      return this.loopback.start(e.sender);
+      // Vybraný výstup (Nastavení -> Zvuk); bez něj výchozí výstup.
+      return this.loopback.start(e.sender, { device: this.chosenOutput() });
     });
+    // Výstupy Windows pro výběr "odkud brát zvuk hry" (okno Nastavení).
+    ipcMain.handle('audio:outputs', (_e, force: unknown) => this.listAudioOutputs(force === true));
     ipcMain.handle('loopback-chat:start', (e) => {
       if (!fromCapture(e.sender)) return { ok: false, error: 'sender' };
       this.chatLoopback ??= new NativeLoopback(app.getPath('userData'), 'chat');
-      return this.chatLoopback.start(e.sender);
+      // Výstup, který nahrává zvuk hry, chat přeskočí (jinak by tam byl dvakrát).
+      return this.chatLoopback.start(e.sender, { exclude: this.chosenOutput() });
     });
     ipcMain.on('loopback-chat:stop', (e) => {
       if (fromCapture(e.sender)) this.chatLoopback?.stop();

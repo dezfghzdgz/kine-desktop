@@ -210,6 +210,15 @@ export type Settings = {
    */
   systemAudioDevice: string;
   /**
+   * Zvuk hry z konkrétního výstupu (sluchátka, reproduktory…) místo výchozího:
+   * id zařízení Windows (WASAPI), '' = výchozí výstup. Nahrává ho pomocník; když
+   * výstup zrovna není (vypnutá sluchátka), nahrává se výchozí a po návratu zase on.
+   * Platí jen bez vstupního zařízení (systemAudioDevice).
+   */
+  systemAudioOutput: string;
+  /** Název vybraného výstupu - aby šel ukázat, i když zrovna není připojený. */
+  systemAudioOutputName: string;
+  /**
    * Nahrávat i hlasový chat (Discord, TeamSpeak…), když hraje do jiného výstupu než
    * výchozího (sluchátka vs. reproduktory, Discord spuštěný před přepnutím výstupu).
    * Jen Windows; pomocník najde výstup chatu sám.
@@ -738,7 +747,7 @@ export type CaptureEvent =
        * systemLoopback = zvuk hry nejde otevřít; systemAudioFallback = bere se ze Stereo Mix a spol.;
        * systemAudioRetry = povedlo se na druhý pokus; systemAudioNative = bere se přímo z Windows (WASAPI, jako OBS).
        */
-      kind: 'microphone' | 'camera' | 'systemAudio' | 'bluetoothMic' | 'systemLoopback' | 'systemAudioFallback' | 'systemAudioRetry' | 'systemAudioNative' | 'source';
+      kind: 'microphone' | 'camera' | 'systemAudio' | 'bluetoothMic' | 'systemLoopback' | 'systemAudioFallback' | 'systemAudioRetry' | 'systemAudioNative' | 'systemOutputMissing' | 'source';
       message: string;
     }
   /** Hladiny zvuku (0-1, RMS) zhruba každou sekundu - měřáky v nastavení a hlídání ticha. */
@@ -940,6 +949,8 @@ export type AudioLevels = {
   systemFallback?: string;
   /** Zvuk hry jde přímo z Windows přes pomocníka (WASAPI loopback, jako OBS) - Chromium ho otevřít nešel. */
   systemNative?: boolean;
+  /** Vybraný výstup (Nastavení -> Zvuk) zrovna není - nahrává se náhradou výchozí výstup. */
+  systemOutputMissing?: boolean;
   /** Výchozí výstup Windows (název) - kvůli radě, když zvuk nejde. */
   defaultOutput?: string;
 };

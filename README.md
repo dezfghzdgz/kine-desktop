@@ -886,6 +886,19 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.17.1
+
+- **Zvuk hry z konkrétního výstupu** (Záznam -> Zvuk -> „Odkud brát zvuk hry“): kromě výchozího
+  výstupu Windows nová skupina **Výstupy** - sluchátka, reproduktory, Oculus… (seznam dává
+  pomocník: `KineLoopback.cs` v režimu `list`, název z `PKEY_Device_FriendlyName`). Vybraný výstup
+  nahrává pomocník (`KINE_LOOPBACK_DEVICE`), i když není výchozí - Chromium umí jen výchozí.
+  Když vybraný výstup zrovna není (vypnutá bezdrátová sluchátka), nahrává se náhradou výchozí
+  a appka to řekne; jakmile se vrátí, pomocník přepne zpátky sám. Hlasový chat zvlášť pak
+  přeskakuje vybraný výstup místo výchozího (`KINE_LOOPBACK_EXCLUDE`), ať není dvakrát.
+- **Mikrofony z nabídky zvuku hry pryč** (jen přes „Ukázat i mikrofony“): mikrofon jako zvuk hry
+  nahraje hlas, ne hru - lidi si ho vybírali omylem. Vstupy, které nahrávají zvuk počítače
+  (Stereo Mix, VB-Cable, Voicemeeter), zůstávají.
+
 ## Novinky 0.17.0
 
 - **Víc úhlů** (přehrávač -> „Víc úhlů“): klip kamaráda ze stejné chvíle na jedné časové ose

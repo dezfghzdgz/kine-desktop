@@ -25,7 +25,16 @@
 // relace (WASAPI sessions) všech aktivních výstupů, najde výstup s relací
 // procesu chatu a nahrává jeho loopback. Když chat hraje do výchozího
 // výstupu (ten už nahrává Chromium), nenahrává nic - formát 'F' má pak
-// prázdné id zařízení. Každé 2 s se dívá znovu.
+// prázdné id zařízení. Každé 2 s se dívá znovu. KINE_LOOPBACK_EXCLUDE = výstup,
+// který nahrává zvuk hry (hráč si ho vybral) - ten se přeskočí místo výchozího.
+//
+// Vybraný výstup (KINE_LOOPBACK_DEVICE=id zařízení): zvuk hry z konkrétního
+// výstupu (sluchátka), ne z výchozího. Když vybraný výstup není (vypnutá
+// bezdrátová sluchátka), nahrává se výchozí výstup a formát 'F' nese jeho id;
+// jakmile se vybraný vrátí, přepne se zpátky.
+//
+// Seznam výstupů (KINE_LOOPBACK_MODE=list): zpráva 'L' s JSON polem
+// [{"id","name","default"}] aktivních výstupů a konec.
 
 using System;
 using System.IO;
@@ -103,9 +112,38 @@ namespace KineLoopback
     internal interface IMMDevice
     {
         [PreserveSig] int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object instance);
-        [PreserveSig] int OpenPropertyStore(int access, out IntPtr properties);
+        [PreserveSig] int OpenPropertyStore(int access, out IPropertyStore properties);
         [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
         [PreserveSig] int GetState(out int state);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PropertyKey
+    {
+        public Guid fmtid;
+        public int pid;
+    }
+
+    // PROPVARIANT: vt + 3 rezervované + data (ukazatel); na x64 24 bajtů, na x86 16.
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct PropVariant
+    {
+        public ushort vt;
+        public ushort r1;
+        public ushort r2;
+        public ushort r3;
+        public IntPtr p;
+        public IntPtr p2;
+    }
+
+    [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IPropertyStore
+    {
+        [PreserveSig] int GetCount(out uint count);
+        [PreserveSig] int GetAt(uint index, out PropertyKey key);
+        [PreserveSig] int GetValue(ref PropertyKey key, out PropVariant value);
+        [PreserveSig] int SetValue(ref PropertyKey key, ref PropVariant value);
+        [PreserveSig] int Commit();
     }
 
     [Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -321,7 +359,7 @@ namespace KineLoopback
         /// Přednost má výstup s běžící relací (Active - hovor); relace bez běžícího
         /// proudu (Inactive) jen když žádná běžící není.
         /// </summary>
-        internal static string FindDevice(IMMDeviceEnumerator enumerator, string defaultId)
+        internal static string FindDevice(IMMDeviceEnumerator enumerator, string defaultId, string otherId = null)
         {
             const int ERender = 0;
             const int DeviceStateActive = 1;
@@ -344,7 +382,7 @@ namespace KineLoopback
                     {
                         if (devices.Item(d, out device) != 0 || device == null) continue;
                         string id;
-                        if (device.GetId(out id) != 0 || string.IsNullOrEmpty(id) || id == defaultId) continue;
+                        if (device.GetId(out id) != 0 || string.IsNullOrEmpty(id) || id == defaultId || id == otherId) continue;
                         Guid iid = new Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
                         object o;
                         if (device.Activate(ref iid, ClsctxAll, IntPtr.Zero, out o) != 0 || o == null) continue;
@@ -477,11 +515,11 @@ namespace KineLoopback
                 output.Flush();
             }
             int result = 0;
-            bool chat = Environment.GetEnvironmentVariable("KINE_LOOPBACK_MODE") == "chat";
+            string mode = Environment.GetEnvironmentVariable("KINE_LOOPBACK_MODE");
             // WASAPI chce vlákno MTA (PowerShell běží v STA).
             Thread worker = new Thread(delegate ()
             {
-                result = chat ? ChatLoop() : Loop();
+                result = mode == "list" ? ListOutputs() : mode == "chat" ? ChatLoop() : Loop();
             });
             try
             {
@@ -503,12 +541,29 @@ namespace KineLoopback
             int[] reopenTimes = new int[5];
             int reopenIndex = 0;
             int goneSince = 0;
+            string fixedId = EnvId("KINE_LOOPBACK_DEVICE");
             while (true)
             {
                 try
                 {
-                    CaptureDevice(null);
-                    return 0;
+                    // Vybraný výstup, když je; jinak výchozí (a čeká se, až se vybraný vrátí).
+                    string target = null;
+                    if (fixedId != null)
+                    {
+                        IMMDeviceEnumerator en = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
+                        try
+                        {
+                            target = DeviceActive(en, fixedId) ? fixedId : null;
+                        }
+                        finally
+                        {
+                            Marshal.ReleaseComObject(en);
+                        }
+                    }
+                    CaptureDevice(target, fixedId, false);
+                    // Normální návrat jen když se vybraný výstup vrátil - otevřít ho.
+                    if (fixedId == null) return 0;
+                    continue;
                 }
                 catch (COMException e)
                 {
@@ -554,6 +609,155 @@ namespace KineLoopback
             }
         }
 
+        /// <summary>Id zařízení z proměnné prostředí (prázdné = null).</summary>
+        static string EnvId(string name)
+        {
+            string v = Environment.GetEnvironmentVariable(name);
+            return string.IsNullOrEmpty(v) ? null : v.Trim();
+        }
+
+        /// <summary>Je výstup s tímhle id připojený a zapnutý?</summary>
+        internal static bool DeviceActive(IMMDeviceEnumerator enumerator, string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            IMMDevice d = null;
+            try
+            {
+                if (enumerator.GetDevice(id, out d) != 0 || d == null) return false;
+                int state;
+                return d.GetState(out state) == 0 && state == 1;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                if (d != null) Marshal.ReleaseComObject(d);
+            }
+        }
+
+        /// <summary>
+        /// Které výstupy hlasový chat přeskočí (ty nahrává zvuk hry): vybraný výstup, a když
+        /// zrovna není (nahrává se náhradou výchozí), i výchozí. Bez výběru jen výchozí.
+        /// </summary>
+        static void ChatExclusions(IMMDeviceEnumerator enumerator, out string first, out string second)
+        {
+            string chosen = EnvId("KINE_LOOPBACK_EXCLUDE");
+            if (chosen == null)
+            {
+                first = DefaultDeviceId(enumerator);
+                second = null;
+                return;
+            }
+            first = chosen;
+            second = DeviceActive(enumerator, chosen) ? null : DefaultDeviceId(enumerator);
+        }
+
+        static string FindChat(IMMDeviceEnumerator enumerator)
+        {
+            string a, b;
+            ChatExclusions(enumerator, out a, out b);
+            return ChatApps.FindDevice(enumerator, a, b);
+        }
+
+        [DllImport("ole32.dll")]
+        static extern int PropVariantClear(ref PropVariant pv);
+
+        /// <summary>Přátelský název zařízení ("Sluchátka (HyperX Cloud Stinger 3)").</summary>
+        static string FriendlyName(IMMDevice device)
+        {
+            IPropertyStore store = null;
+            try
+            {
+                if (device.OpenPropertyStore(0, out store) != 0 || store == null) return null;
+                PropertyKey key = new PropertyKey();
+                key.fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0");
+                key.pid = 14;
+                PropVariant v;
+                if (store.GetValue(ref key, out v) != 0) return null;
+                try
+                {
+                    return v.vt == 31 && v.p != IntPtr.Zero ? Marshal.PtrToStringUni(v.p) : null;
+                }
+                finally
+                {
+                    PropVariantClear(ref v);
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+            finally
+            {
+                if (store != null) Marshal.ReleaseComObject(store);
+            }
+        }
+
+        internal static string JsonString(string s)
+        {
+            StringBuilder b = new StringBuilder("\"");
+            foreach (char ch in s ?? "")
+            {
+                if (ch == '"' || ch == '\\') b.Append('\\').Append(ch);
+                else if (ch < 0x20) b.Append("\\u").Append(((int)ch).ToString("x4"));
+                else b.Append(ch);
+            }
+            return b.Append('"').ToString();
+        }
+
+        /// <summary>Režim "list": aktivní výstupy jako JSON (zpráva 'L') a konec.</summary>
+        static int ListOutputs()
+        {
+            IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
+            IMMDeviceCollection devices = null;
+            try
+            {
+                string def = DefaultDeviceId(enumerator);
+                StringBuilder json = new StringBuilder("[");
+                if (enumerator.EnumAudioEndpoints(ERender, 1, out devices) == 0 && devices != null)
+                {
+                    uint count;
+                    if (devices.GetCount(out count) == 0)
+                    {
+                        bool first = true;
+                        for (uint i = 0; i < count; i++)
+                        {
+                            IMMDevice d = null;
+                            try
+                            {
+                                if (devices.Item(i, out d) != 0 || d == null) continue;
+                                string id;
+                                if (d.GetId(out id) != 0 || string.IsNullOrEmpty(id)) continue;
+                                string name = FriendlyName(d) ?? id;
+                                if (!first) json.Append(',');
+                                first = false;
+                                json.Append("{\"id\":").Append(JsonString(id)).Append(",\"name\":").Append(JsonString(name)).Append(",\"default\":").Append(id == def ? "true" : "false").Append('}');
+                            }
+                            finally
+                            {
+                                if (d != null) Marshal.ReleaseComObject(d);
+                            }
+                        }
+                    }
+                }
+                json.Append(']');
+                SendText((byte)'L', json.ToString());
+                return 0;
+            }
+            catch (Exception e)
+            {
+                try { SendText((byte)'E', e.GetType().Name + ": " + e.Message); } catch (Exception) { }
+                return 2;
+            }
+            finally
+            {
+                if (devices != null) Marshal.ReleaseComObject(devices);
+                Marshal.ReleaseComObject(enumerator);
+            }
+        }
+
         /// <summary>Formát "nic se nenahrává" (prázdné id zařízení) - hlasový chat hraje do výchozího výstupu, nebo neběží.</summary>
         static void SendIdle()
         {
@@ -574,7 +778,7 @@ namespace KineLoopback
             string first = null;
             try
             {
-                first = ChatApps.FindDevice(enumerator, DefaultDeviceId(enumerator));
+                first = FindChat(enumerator);
             }
             catch (Exception)
             {
@@ -591,7 +795,7 @@ namespace KineLoopback
                 {
                     try
                     {
-                        target = ChatApps.FindDevice(enumerator, DefaultDeviceId(enumerator));
+                        target = FindChat(enumerator);
                     }
                     catch (Exception)
                     {
@@ -605,7 +809,7 @@ namespace KineLoopback
                 }
                 try
                 {
-                    CaptureDevice(target);
+                    CaptureDevice(target, null, true);
                     failures = 0;
                 }
                 catch (IOException)
@@ -649,12 +853,14 @@ namespace KineLoopback
         }
 
         /// <summary>
-        /// Nahrává loopback výchozího výstupu (`chatDevice` null), nebo daného výstupu hlasového
-        /// chatu. Výchozí: při přepnutí výchozího výstupu výjimka (otevře se znovu). Chat: když
-        /// chat hraje jinam (nebo skončí), vrátí se.
+        /// Nahrává loopback výstupu: `deviceId` null = výchozí (při přepnutí výchozího výstupu
+        /// výjimka - otevře se znovu), jinak daný výstup. `chatMode`: výstup hlasového chatu -
+        /// když chat hraje jinam (nebo skončí), vrátí se. `wantedId`: vybraný výstup pro zvuk
+        /// hry - nahrává-li se náhradou výchozí, vrátí se, jakmile je vybraný zase připojený.
         /// </summary>
-        static void CaptureDevice(string chatDevice)
+        static void CaptureDevice(string deviceId, string wantedId, bool chatMode)
         {
+            string chatDevice = chatMode ? deviceId : null;
             IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
             IMMDevice device = null;
             IAudioClient client = null;
@@ -662,10 +868,10 @@ namespace KineLoopback
             IntPtr mixFormat = IntPtr.Zero;
             try
             {
-                if (chatDevice == null) Check(enumerator.GetDefaultAudioEndpoint(ERender, EConsole, out device), "GetDefaultAudioEndpoint");
-                else Check(enumerator.GetDevice(chatDevice, out device), "GetDevice");
+                if (deviceId == null) Check(enumerator.GetDefaultAudioEndpoint(ERender, EConsole, out device), "GetDefaultAudioEndpoint");
+                else Check(enumerator.GetDevice(deviceId, out device), "GetDevice");
                 string id;
-                if (device.GetId(out id) != 0) id = chatDevice ?? "";
+                if (device.GetId(out id) != 0) id = deviceId ?? "";
                 Guid iidClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
                 object o;
                 Check(device.Activate(ref iidClient, ClsctxAll, IntPtr.Zero, out o), "Activate");
@@ -708,12 +914,14 @@ namespace KineLoopback
                     {
                         // Hlasový chat se přesunul (nebo skončil, nebo jde do výchozího výstupu): zpátky k hledání.
                         lastDefaultCheck = Environment.TickCount;
-                        string now = ChatApps.FindDevice(enumerator, DefaultDeviceId(enumerator));
+                        string now = FindChat(enumerator);
                         if (now != chatDevice) return;
                     }
-                    if (chatDevice == null && !string.IsNullOrEmpty(id) && Environment.TickCount - lastDefaultCheck >= 1000)
+                    if (!chatMode && deviceId == null && !string.IsNullOrEmpty(id) && Environment.TickCount - lastDefaultCheck >= 1000)
                     {
                         lastDefaultCheck = Environment.TickCount;
+                        // Náhradou za vybraný výstup se nahrává výchozí - vybraný je zpátky: otevřít ho.
+                        if (wantedId != null && DeviceActive(enumerator, wantedId)) return;
                         string current = DefaultDeviceId(enumerator);
                         if (!string.IsNullOrEmpty(current) && current != id)
                             throw new COMException("default output changed", DeviceInvalidated);

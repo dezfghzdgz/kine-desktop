@@ -43,6 +43,8 @@ const kine = {
   uploadClips: (requests: UploadRequest[]): Promise<void> => ipcRenderer.invoke('clips:upload', requests),
   /** Odkaz na klip, který se nahrává: zkopíruje se, až bude nahraný (true = už je, zkopírováno hned). */
   copyLinkWhenDone: (id: string): Promise<boolean> => ipcRenderer.invoke('clips:copyLinkWhenDone', id),
+  /** Výstupy Windows (sluchátka, reproduktory…) pro výběr zvuku hry; `force` = zeptat se znovu hned. */
+  audioOutputs: (force = false): Promise<{ id: string; name: string; isDefault: boolean }[]> => ipcRenderer.invoke('audio:outputs', force),
   /** Víc úhlů: úhel z klipu v knihovně / ze souboru (dialog) / z odkazu na Kine; sladění; klipy z podobné doby; export. */
   anglesFromClip: (id: string): Promise<AngleInfo> => ipcRenderer.invoke('angles:fromClip', id),
   anglesPickFile: (): Promise<AngleInfo | null> => ipcRenderer.invoke('angles:pickFile'),

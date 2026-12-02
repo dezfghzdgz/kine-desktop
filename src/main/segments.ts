@@ -371,3 +371,11 @@ export function recoverySegments(gens: SavedGeneration[], sinceWall: number): { 
     gens: same,
   };
 }
+
+/** Hrál v době klipu (obraz od prvního do posledního kousku) hlasový chat? Podle stavu od pomocníka. */
+export function chatPlayed(video: { startWall: number; endWall: number }[], gens: { chatSpans?: { from: number; to: number | null }[] }[]): boolean {
+  if (video.length === 0) return false;
+  const from = Math.min(...video.map((s) => s.startWall));
+  const to = Math.max(...video.map((s) => s.endWall));
+  return gens.some((g) => (g.chatSpans ?? []).some((s) => s.from < to && (s.to === null || s.to > from)));
+}

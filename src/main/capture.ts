@@ -6,7 +6,7 @@ import type { AudioLevels, CaptureCommand, CaptureEvent, CaptureState, ClipCamer
 import { clipFileBase } from '../shared/clipNaming';
 import { log } from './log';
 import { probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
-import { concatScript, expired, parseSegmentCsv, planClip, recordingParts, recoverySegments, reportedSize, selectForClip, sizeRuns, toSegment, totalSeconds, type SavedGeneration, type Segment } from './segments';
+import { chatPlayed, concatScript, expired, parseSegmentCsv, planClip, recordingParts, recoverySegments, reportedSize, selectForClip, sizeRuns, toSegment, totalSeconds, type SavedGeneration, type Segment } from './segments';
 import { clipAudioTracks, clipMuxArgs, type AudioTrackKind } from './editPlan';
 import { voiceMuteWindow } from '../shared/voice';
 
@@ -61,6 +61,18 @@ type Generation = {
   micSeen: Set<string>;
   /** Má tahle generace mikrofonní proud? (podle 'started') */
   hasMic: boolean;
+  /** Hlasový chat zvlášť (z jiného výstupu, vlastní recorder): segmenter, CSV a kousky jako mikrofon. */
+  chatCsv: string;
+  chatFfmpeg: ChildProcessWithoutNullStreams | null;
+  chatFfmpegClosed: Promise<void> | null;
+  chatPending: Buffer[];
+  chatSegments: Segment[];
+  chatSeen: Set<string>;
+  hasChat: boolean;
+  /** O kolik je záznam chatu pozadu (ms) - při stavbě klipu se posune dopředu. */
+  chatLatencyMs: number;
+  /** Kdy chat opravdu hrál (stav "nahrává se" od pomocníka) - klip bez chatu nedostane tichou stopu. */
+  chatSpans: { from: number; to: number | null }[];
   /** Kamera zvlášť (třetí recorder, jen obraz): vlastní segmenter, CSV a kousky. */
   camCsv: string;
   camFfmpeg: ChildProcessWithoutNullStreams | null;
@@ -93,7 +105,7 @@ type Generation = {
 };
 
 /** Zvukové vlastnosti generace, podle kterých se lepí klip (zvuk hry ano/ne, zpoždění mikrofonu). */
-type GenerationAudio = { id: number; hasAudio: boolean; micLatencyMs: number; systemLatencyMs?: number };
+type GenerationAudio = { id: number; hasAudio: boolean; micLatencyMs: number; systemLatencyMs?: number; chatLatencyMs?: number; chatSpans?: { from: number; to: number | null }[] };
 
 /** Nahrávka zápasu slepená po pádu z kousků, které zůstaly na disku. */
 export type RecoveredRecording = ClipResult & { since: number; game: string | null };
@@ -266,7 +278,7 @@ export class CaptureManager {
   bufferBytes(): number {
     let total = 0;
     for (const g of this.generations) {
-      for (const seg of [...g.segments, ...g.micSegments, ...g.camSegments]) {
+      for (const seg of [...g.segments, ...g.micSegments, ...g.camSegments, ...g.pipSegments, ...g.chatSegments]) {
         try {
           total += statSync(seg.file).size;
         } catch {
@@ -603,6 +615,15 @@ export class CaptureManager {
       micSegments: [],
       micSeen: new Set(),
       hasMic: false,
+      chatCsv: join(dir, 'chat.csv'),
+      chatFfmpeg: null,
+      chatFfmpegClosed: null,
+      chatPending: [],
+      chatSegments: [],
+      chatSeen: new Set(),
+      hasChat: false,
+      chatLatencyMs: 0,
+      chatSpans: [],
       hasAudio: false,
       micLatencyMs: 0,
       systemLatencyMs: 0,
@@ -614,12 +635,13 @@ export class CaptureManager {
   }
 
   /** Segmenter: WebM proud z roury krájí bez překódování na 2 s kousky a píše CSV seznam. */
-  private spawnSegmenter(gen: Generation, kind: 'av' | 'mic' | 'cam' | 'pip' = 'av'): void {
+  private spawnSegmenter(gen: Generation, kind: 'av' | 'mic' | 'cam' | 'pip' | 'chat' = 'av'): void {
     const mic = kind === 'mic';
     const cam = kind === 'cam';
     const pip = kind === 'pip';
-    const csv = mic ? gen.micCsv : cam ? gen.camCsv : pip ? gen.pipCsv : gen.csv;
-    const pattern = mic ? 'm%05d.mka' : cam ? 'c%05d.mkv' : pip ? 'p%05d.mkv' : '%05d.mkv';
+    const chat = kind === 'chat';
+    const csv = mic ? gen.micCsv : cam ? gen.camCsv : pip ? gen.pipCsv : chat ? gen.chatCsv : gen.csv;
+    const pattern = mic ? 'm%05d.mka' : cam ? 'c%05d.mkv' : pip ? 'p%05d.mkv' : chat ? 'h%05d.mka' : '%05d.mkv';
     // Jen kopíruje a krájí - nižší priorita: hra dostane procesor první (roura mezitím počká).
     const child = spawnFfmpeg([
       '-loglevel', 'error',
@@ -640,7 +662,7 @@ export class CaptureManager {
       stderr += d.toString();
       if (stderr.length > 4000) stderr = stderr.slice(-2000);
     });
-    const name = mic ? `mikrofon gen ${gen.id}` : cam ? `kamera gen ${gen.id}` : pip ? `obraz v obraze gen ${gen.id}` : `gen ${gen.id}`;
+    const name = mic ? `mikrofon gen ${gen.id}` : cam ? `kamera gen ${gen.id}` : pip ? `obraz v obraze gen ${gen.id}` : chat ? `hlasový chat gen ${gen.id}` : `gen ${gen.id}`;
     child.stdin.on('error', (e) => log(`ffmpeg stdin (${name}): ${e.message}`));
     const closed = new Promise<void>((resolve) => {
       child.on('close', (code) => {
@@ -657,6 +679,11 @@ export class CaptureManager {
       gen.micFfmpegClosed = closed;
       for (const chunk of gen.micPending) child.stdin.write(chunk);
       gen.micPending = [];
+    } else if (chat) {
+      gen.chatFfmpeg = child;
+      gen.chatFfmpegClosed = closed;
+      for (const chunk of gen.chatPending) child.stdin.write(chunk);
+      gen.chatPending = [];
     } else if (cam) {
       gen.camFfmpeg = child;
       gen.camFfmpegClosed = closed;
@@ -676,13 +703,18 @@ export class CaptureManager {
   }
 
   /** Kousek proudu ze snímací stránky ('av' = obraz + zvuk hry, 'mic' = mikrofon, 'cam' = kamera zvlášť). */
-  handleChunk(generationId: number, data: ArrayBuffer | Uint8Array, kind: 'av' | 'mic' | 'cam' | 'pip' = 'av'): void {
+  handleChunk(generationId: number, data: ArrayBuffer | Uint8Array, kind: 'av' | 'mic' | 'cam' | 'pip' | 'chat' = 'av'): void {
     const gen = this.generations.find((g) => g.id === generationId);
     if (!gen || gen.ended) return;
     const buffer = Buffer.from(data instanceof Uint8Array ? data : new Uint8Array(data));
     if (kind === 'mic') {
       if (gen.micFfmpeg && !gen.micFfmpeg.stdin.destroyed) gen.micFfmpeg.stdin.write(buffer);
       else gen.micPending.push(buffer);
+      return;
+    }
+    if (kind === 'chat') {
+      if (gen.chatFfmpeg && !gen.chatFfmpeg.stdin.destroyed) gen.chatFfmpeg.stdin.write(buffer);
+      else gen.chatPending.push(buffer);
       return;
     }
     if (kind === 'pip') {
@@ -735,7 +767,12 @@ export class CaptureManager {
       return;
     }
     if (event.type === 'chat-state') {
-      if (gen && !gen.ended) this.deps.onChatState?.(event.state);
+      if (!gen || gen.ended) return;
+      // Kdy chat hrál - podle toho klip dostane (nebo nedostane) stopu chatu.
+      const open = gen.chatSpans.find((s) => s.to === null);
+      if (event.state === 'on' && !open) gen.chatSpans.push({ from: Date.now(), to: null });
+      if (event.state === 'idle' && open) open.to = Date.now();
+      this.deps.onChatState?.(event.state);
       return;
     }
     if (event.type === 'pip-state') {
@@ -760,16 +797,19 @@ export class CaptureManager {
       gen.hasAudio = !!event.audio;
       gen.micLatencyMs = event.micLatencyMs ?? 0;
       gen.systemLatencyMs = Math.max(0, Math.min(1000, Number(event.systemLatencyMs) || 0));
+      gen.hasChat = !!event.chat;
+      gen.chatLatencyMs = Math.max(0, Math.min(1000, Number(event.chatLatencyMs) || 0));
       gen.size = event.width && event.height ? `${event.width}x${event.height}` : null;
       if (typeof event.hwEncoder === 'boolean') this.hwEncoder = event.hwEncoder;
       if (typeof event.fps === 'number') this.effectiveFps = event.fps;
       // Nová snímací stránka / generace neví, jestli se někdo dívá na měřáky.
       if (this.metersFast) this.sendSafe({ type: 'meters', fast: true });
       this.lastStarted = { mimeType: event.mimeType, audio: !!event.audio, mic: !!event.mic, micLatencyMs: gen.micLatencyMs, systemLatencyMs: gen.systemLatencyMs };
-      log(`snímání gen ${gen.id}: ${event.mimeType}, zvuk hry ${event.audio ? (gen.systemLatencyMs ? `ano (přímo z Windows, zpoždění ${gen.systemLatencyMs} ms)` : 'ano') : 'ne'}, mikrofon ${event.mic ? `ano (zpoždění ${gen.micLatencyMs} ms)` : 'ne'}, HW kodér ${event.hwEncoder === null || event.hwEncoder === undefined ? '?' : event.hwEncoder ? 'ano' : 'ne'}`);
+      log(`snímání gen ${gen.id}: ${event.mimeType}, zvuk hry ${event.audio ? (gen.systemLatencyMs ? `ano (přímo z Windows, zpoždění ${gen.systemLatencyMs} ms)` : 'ano') : 'ne'}, mikrofon ${event.mic ? `ano (zpoždění ${gen.micLatencyMs} ms)` : 'ne'}${gen.hasChat ? ', hlasový chat zvlášť' : ''}, HW kodér ${event.hwEncoder === null || event.hwEncoder === undefined ? '?' : event.hwEncoder ? 'ano' : 'ne'}`);
       this.writeGenerationInfo(gen);
       this.spawnSegmenter(gen);
       if (gen.hasMic) this.spawnSegmenter(gen, 'mic');
+      if (gen.hasChat) this.spawnSegmenter(gen, 'chat');
       if (event.camera && !gen.hasCam) {
         gen.hasCam = true;
         this.spawnSegmenter(gen, 'cam');
@@ -829,7 +869,7 @@ export class CaptureManager {
       await Promise.race([closed ?? Promise.resolve(), timeout]);
       if (child.exitCode === null) child.kill();
     };
-    await Promise.all([finish(gen.ffmpeg, gen.ffmpegClosed), finish(gen.micFfmpeg, gen.micFfmpegClosed), finish(gen.camFfmpeg, gen.camFfmpegClosed), finish(gen.pipFfmpeg, gen.pipFfmpegClosed)]);
+    await Promise.all([finish(gen.ffmpeg, gen.ffmpegClosed), finish(gen.micFfmpeg, gen.micFfmpegClosed), finish(gen.chatFfmpeg, gen.chatFfmpegClosed), finish(gen.camFfmpeg, gen.camFfmpegClosed), finish(gen.pipFfmpeg, gen.pipFfmpegClosed)]);
     this.readCsv(gen);
   }
 
@@ -899,6 +939,16 @@ export class CaptureManager {
         }
       }
     }
+    if (gen.hasChat) {
+      const chatText = this.readNewCsvText(gen.chatCsv);
+      if (chatText) {
+        for (const row of parseSegmentCsv(chatText)) {
+          if (gen.chatSeen.has(row.file)) continue;
+          gen.chatSeen.add(row.file);
+          gen.chatSegments.push(toSegment(row, gen.id, gen.startWall, gen.dir, join));
+        }
+      }
+    }
     if (gen.hasCam) {
       const camText = this.readNewCsvText(gen.camCsv);
       if (camText) {
@@ -937,11 +987,15 @@ export class CaptureManager {
     return this.generations.flatMap((g) => g.micSegments);
   }
 
+  private allChatSegments(): Segment[] {
+    return this.generations.flatMap((g) => g.chatSegments);
+  }
+
   /** Smaže segmenty, které už žádný klip nemůže chtít, a prázdné staré generace. */
   private prune(): void {
     const keep = this.deps.settings().clipSeconds + KEEP_MARGIN_SECONDS;
     const now = Date.now();
-    let old = [...expired(this.allSegments(), now, keep), ...expired(this.allMicSegments(), now, keep), ...expired(this.allCamSegments(), now, keep), ...expired(this.allPipSegments(), now, keep)];
+    let old = [...expired(this.allSegments(), now, keep), ...expired(this.allMicSegments(), now, keep), ...expired(this.allChatSegments(), now, keep), ...expired(this.allCamSegments(), now, keep), ...expired(this.allPipSegments(), now, keep)];
     const protectedSince = this.recording?.since ?? this.finishing?.since ?? null;
     if (protectedSince !== null) {
       // Co patří do nahrávaného (nebo právě ukládaného) zápasu, zůstává (s rezervou jednoho kousku před startem).
@@ -955,7 +1009,9 @@ export class CaptureManager {
     for (const g of this.generations) {
       g.segments = g.segments.filter((s) => !dead.has(s.file));
       g.micSegments = g.micSegments.filter((s) => !dead.has(s.file));
+      g.chatSegments = g.chatSegments.filter((s) => !dead.has(s.file));
       g.camSegments = g.camSegments.filter((s) => !dead.has(s.file));
+      g.pipSegments = g.pipSegments.filter((s) => !dead.has(s.file));
     }
     for (const s of old) {
       try {
@@ -967,10 +1023,11 @@ export class CaptureManager {
     // Ukončené generace bez segmentů můžou pryč i se složkou.
     const live = this.live;
     this.generations = this.generations.filter((g) => {
-      if (g === live || g.segments.length > 0 || g.micSegments.length > 0 || g.camSegments.length > 0 || g.pipSegments.length > 0 || !g.ended) return true;
+      if (g === live || g.segments.length > 0 || g.micSegments.length > 0 || g.chatSegments.length > 0 || g.camSegments.length > 0 || g.pipSegments.length > 0 || !g.ended) return true;
       rmSync(g.dir, { recursive: true, force: true });
       this.csvOffsets.delete(g.csv);
       this.csvOffsets.delete(g.micCsv);
+      this.csvOffsets.delete(g.chatCsv);
       this.csvOffsets.delete(g.camCsv);
       this.csvOffsets.delete(g.pipCsv);
       return false;
@@ -1155,6 +1212,7 @@ export class CaptureManager {
       // se slepily bez zvuku.
       const generations = [...this.generations];
       const micSegments = this.allMicSegments();
+      const chatSegments = this.allChatSegments();
       const camSegments = this.allCamSegments();
       const pipSegments = this.allPipSegments();
       const chosen = selectForClip(this.allSegments(), endWall, seconds);
@@ -1212,6 +1270,7 @@ export class CaptureManager {
               // Dlouhá nahrávka s nižší prioritou - hra při ukládání netrhá. Klip (vteřina práce) hned.
               low: recording,
               micMute,
+              chat: settings.chatAudio ? chatSegments : [],
               progress: options.onProgress ? (percent) => options.onProgress!(Math.min(99, Math.round(((done + (partSeconds * percent) / 100) / total) * 100))) : undefined,
             }
           );
@@ -1289,7 +1348,7 @@ export class CaptureManager {
     settings: Settings,
     timeoutMs: number,
     workDir: string,
-    run: { low?: boolean; progress?: (percent: number) => void; micMute?: { from: number; to: number } | null } = {}
+    run: { low?: boolean; progress?: (percent: number) => void; micMute?: { from: number; to: number } | null; chat?: Segment[] } = {}
   ): Promise<{ videoSeconds: number; audioTracks: AudioTrackKind[] }> {
     const gens = new Set(video.map((s) => s.generation));
     // Zvuk hry jen když ho mají všechny generace (concat potřebuje ve všech souborech stejné stopy).
@@ -1305,6 +1364,19 @@ export class CaptureManager {
       micList = join(workDir, `mic-${Date.now().toString(36)}.ffconcat`);
       writeFileSync(micList, concatScript(plan.mic));
     }
+    // Hlasový chat zvlášť: jen když v době klipu opravdu hrál (jinak by klip měl tichou stopu navíc).
+    let chatList: string | null = null;
+    let chatOffsetMs = 0;
+    const chatSegs = (run.chat ?? []).filter((m) => gens.has(m.generation));
+    if (chatSegs.length > 0 && chatPlayed(video, genInfo)) {
+      const chatLatency = Math.max(0, ...genInfo.map((g) => g.chatLatencyMs ?? 0));
+      const chatPlan = planClip(video, chatSegs, chatLatency);
+      if (chatPlan.mic) {
+        chatList = join(workDir, `chat-${Date.now().toString(36)}.ffconcat`);
+        writeFileSync(chatList, concatScript(chatPlan.mic));
+        chatOffsetMs = chatPlan.micOffsetMs;
+      }
+    }
     const input = {
       videoList,
       hasSystemAudio,
@@ -1319,18 +1391,21 @@ export class CaptureManager {
       output: file,
       durationSeconds: plan.videoSeconds,
       micMute: run.micMute ?? null,
+      chatList,
+      chatOffsetMs,
+      createdAt: video.length > 0 ? new Date(Math.min(...video.map((s) => s.startWall))).toISOString() : null,
     };
     const ffOptions = { low: run.low, totalSeconds: plan.videoSeconds, progress: run.progress };
     try {
       await runFfmpeg(clipMuxArgs(input), timeoutMs, ffOptions);
     } catch (e) {
-      // Mikrofon to pokazil (poškozený kousek apod.)? Klip se uloží aspoň bez něj - hlavně obraz a hra.
-      if (!micList) throw e;
-      log(`slepení s mikrofonem selhalo (${(e as Error).message}) - zkouším bez mikrofonu`);
-      await runFfmpeg(clipMuxArgs({ ...input, micList: null }), timeoutMs, ffOptions);
+      // Mikrofon / chat to pokazil (poškozený kousek apod.)? Klip se uloží aspoň bez nich - hlavně obraz a hra.
+      if (!micList && !chatList) throw e;
+      log(`slepení s mikrofonem / chatem selhalo (${(e as Error).message}) - zkouším bez nich`);
+      await runFfmpeg(clipMuxArgs({ ...input, micList: null, chatList: null }), timeoutMs, ffOptions);
       return { videoSeconds: plan.videoSeconds, audioTracks: clipAudioTracks(hasSystemAudio, false, false) };
     } finally {
-      for (const f of [videoList, micList]) {
+      for (const f of [videoList, micList, chatList]) {
         if (!f) continue;
         try {
           unlinkSync(f);
@@ -1339,7 +1414,7 @@ export class CaptureManager {
         }
       }
     }
-    return { videoSeconds: plan.videoSeconds, audioTracks: clipAudioTracks(hasSystemAudio, !!micList, settings.separateMicTrack) };
+    return { videoSeconds: plan.videoSeconds, audioTracks: clipAudioTracks(hasSystemAudio, !!micList, settings.separateMicTrack, !!chatList) };
   }
 
   /**

@@ -1385,3 +1385,61 @@ button.icon-btn.danger:hover:not(:disabled) { background-color: rgba(255, 107, 1
 .quick-panel.mini { padding: 10px; }
 .quick-panel.mini .quick-grid { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
 .quick-panel.mini .quick-tile { min-height: 64px; padding: 8px 6px; }
+
+/* ---------- Víc úhlů (angles.ts) ---------- */
+.angles-box { width: min(1280px, 100%); }
+.angles-body { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; padding: 14px 16px; overflow: auto; min-height: 0; }
+@media (max-width: 980px) { .angles-body { grid-template-columns: 1fr; } }
+.angles-stage { position: relative; aspect-ratio: 16 / 9; max-height: 56vh; background: #000; border-radius: var(--radius-sm); overflow: hidden; }
+.angle-cell {
+  position: absolute; right: 10px; width: 22%; aspect-ratio: 16 / 9; z-index: 2; cursor: pointer;
+  border-radius: 6px; overflow: hidden; background: #000; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.18);
+  transition: all var(--dur-2) var(--ease);
+}
+.angle-cell:nth-child(1) { top: 10px; }
+.angle-cell:nth-child(2) { top: calc(10px + 24%); }
+.angle-cell:nth-child(3) { top: calc(10px + 48%); }
+.angle-cell:nth-child(4) { top: calc(10px + 72%); }
+.angle-cell.big { inset: 0 !important; width: 100%; border-radius: 0; z-index: 1; box-shadow: none; cursor: default; }
+.angle-cell:hover:not(.big) { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5), 0 0 0 2px var(--brand); }
+.angle-video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+.angle-tag { position: absolute; left: 6px; top: 6px; padding: 1px 7px; border-radius: var(--radius-pill); font-size: var(--fs-2xs); font-weight: 700; color: #000; background: var(--angle); max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.angle-cell.big .angle-tag { left: 12px; top: 12px; font-size: var(--fs-xs); }
+.angle-off { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, 0.72); color: var(--text-dim); font-size: var(--fs-xs); font-weight: 600; }
+.angles-transport .pc-btn { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; }
+.angles-time { font-variant-numeric: tabular-nums; min-width: 92px; }
+.angles-switch { flex-wrap: wrap; }
+.angles-pick { gap: 6px; }
+.angles-pick.active { box-shadow: inset 0 0 0 1.5px var(--angle); color: var(--text); }
+.angles-dot { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--angle, var(--brand)); color: #000; font-size: var(--fs-2xs); font-weight: 800; flex: none; }
+.angles-pick .angles-dot { background: var(--angle); }
+.angles-timeline { position: relative; height: 34px; border-radius: var(--radius-sm); background: var(--panel-raised); border: 1px solid var(--border); cursor: pointer; overflow: hidden; touch-action: none; }
+.angles-seg { position: absolute; top: 4px; bottom: 4px; background: var(--angle); opacity: 0.55; border-radius: 4px; pointer-events: none; }
+.angles-dim { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(45deg, rgba(0, 0, 0, 0.45) 0 6px, rgba(0, 0, 0, 0.25) 6px 12px); z-index: 1; pointer-events: none; }
+.angles-cut { position: absolute; top: 0; bottom: 0; width: 12px; margin-left: -6px; z-index: 3; cursor: ew-resize; }
+.angles-cut::after { content: ''; position: absolute; left: 5px; top: 0; bottom: 0; width: 2px; background: var(--angle); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6); }
+.angles-playhead { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: #fff; z-index: 4; pointer-events: none; box-shadow: 0 0 6px rgba(255, 255, 255, 0.6); }
+.angles-lanes { display: flex; flex-direction: column; gap: 3px; }
+.angles-lane { position: relative; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.04); overflow: hidden; }
+.angles-lane-bar { position: absolute; top: 0; bottom: 0; background: var(--angle); opacity: 0.8; border-radius: 3px; }
+.angles-row { display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--panel-raised); border: 1px solid var(--border); flex-wrap: wrap; }
+.angles-row > .stack { flex: 1 1 150px; }
+.angles-row .angles-name, .angles-row .faint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.angles-offset { flex: 1 1 100%; flex-wrap: nowrap; justify-content: flex-end; }
+.angles-offset button.small { min-height: 26px; padding: 2px 7px; font-size: var(--fs-xs); }
+.angles-offset-value { min-width: 64px; text-align: center; font-variant-numeric: tabular-nums; font-size: var(--fs-xs); font-weight: 600; }
+.angles-add input { flex: 1 1 auto; min-width: 0; }
+.angles-nearby { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow: auto; padding: 6px; border-radius: var(--radius-sm); background: var(--panel-raised); border: 1px solid var(--border); }
+.angles-nearby-item { justify-content: flex-start; gap: 8px; text-align: left; }
+.angles-nearby-item img { width: 48px; height: 27px; object-fit: cover; border-radius: 4px; flex: none; }
+.angles-box.single .angles-range { opacity: 0.6; }
+.angles-status { flex: 1 1 auto; min-width: 0; }
+
+/* Spolupráce v okně nahrání, tlačítko chatu v přehrávači */
+.upload-collab .collab-chips:empty { display: none; }
+.collab-chip { display: inline-flex; align-items: center; gap: 4px; }
+.collab-chip .chip-x { min-height: 0; padding: 0 2px; background: none; border: 0; color: inherit; opacity: 0.7; }
+.collab-chip .chip-x:hover { opacity: 1; }
+.collab-suggest { display: flex; flex-wrap: wrap; gap: 6px; }
+.collab-suggest:empty { display: none; }
+.upload-copy-note { display: flex; align-items: center; gap: 4px; color: var(--brand); }

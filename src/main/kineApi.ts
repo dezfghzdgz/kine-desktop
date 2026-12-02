@@ -86,6 +86,32 @@ export type GifHit = {
 /** Stav nahrání u Cloudflare (KineApi.uploadState). */
 export type UploadState = 'uploaded' | 'pending' | 'missing' | 'error';
 
+/** Člověk, kterého jde přizvat ke spolupráci (vzájemný odběr na Kine). */
+export type CollabCandidate = { id: string; username: string; avatarUrl: string | null };
+export type CollabInviteResult = { invited: string[]; failed: { username: string; reason: string }[] };
+
+/** Video z Kine jako další úhel (víc úhlů): kdo ho nahrál a odkud se dá stáhnout. */
+export type AngleSource = {
+  videoId: string;
+  cloudflareVideoId: string;
+  title: string;
+  durationSeconds: number | null;
+  width: number | null;
+  height: number | null;
+  createdAt: string | null;
+  owner: { id: string; username: string } | null;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Id videa z odkazu na Kine (…/watch/<uuid>, …/embed/<uuid>) nebo samotné id; jinak null. */
+export function kineVideoIdFrom(text: string): string | null {
+  const t = String(text ?? '').trim();
+  if (UUID.test(t)) return t.toLowerCase();
+  const m = /\/(?:watch|embed|v)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/?#]|$)/i.exec(t);
+  return m ? m[1].toLowerCase() : null;
+}
+
 export type KineApi = {
   siteUrl(): string;
   /** Hledání GIFů (stejný zdroj jako GIFy na Kine); prázdný dotaz = trendy. */
@@ -104,6 +130,14 @@ export type KineApi = {
    * neexistuje, 'error' = Cloudflare ho odmítl; null = Kine to neumí říct (starší web, výpadek).
    */
   uploadState?(cloudflareVideoId: string): Promise<UploadState | null>;
+  /** Lidi, které jde přizvat ke spolupráci na videu (vzájemný odběr). */
+  collabCandidates?(): Promise<CollabCandidate[]>;
+  /** Pozvánky ke spolupráci na nahraném videu (jako na YouTube: video se objeví i na jejich kanálech). */
+  inviteCollaborators?(videoId: string, collaboratorIds: string[], message: string): Promise<CollabInviteResult>;
+  /** Video z Kine jako další úhel: jen když ho přihlášený smí vidět. */
+  angleSource?(videoId: string): Promise<AngleSource>;
+  /** Soubor MP4 ke stažení (Cloudflare ho připraví; 'processing' = zeptat se za chvíli). */
+  downloadUrl?(cloudflareVideoId: string): Promise<{ status: 'ready' | 'processing'; url: string | null }>;
   /**
    * Je video na Kine už zpracované? Kine se zeptá Cloudflare a když je
    * hotovo, přepne ho na "ready" - do té doby není v žádném seznamu na
@@ -281,6 +315,42 @@ export function createKineApi(deps: {
         // Starší Kine (404) nebo výpadek - nevíme.
         return null;
       }
+    },
+    async collabCandidates() {
+      const data = await get('/api/videos/collab-candidates');
+      const list = Array.isArray(data?.people) ? data.people : [];
+      return list
+        .filter((p: any) => p && typeof p.id === 'string' && UUID.test(p.id) && typeof p.username === 'string' && p.username)
+        .slice(0, 500)
+        .map((p: any) => ({ id: p.id, username: String(p.username).slice(0, 40), avatarUrl: typeof p.avatar_url === 'string' && /^https:\/\//.test(p.avatar_url) ? p.avatar_url : null }));
+    },
+    async inviteCollaborators(videoId, collaboratorIds, message) {
+      const data = await post('/api/videos/collab-invite', { videoId, collaboratorIds: collaboratorIds.slice(0, 3), message: String(message ?? '').slice(0, 300) }, 20_000);
+      const invited = Array.isArray(data?.invited) ? data.invited.filter((x: unknown) => typeof x === 'string') : [];
+      const failed = Array.isArray(data?.failed)
+        ? data.failed.filter((f: any) => f && typeof f.username === 'string').map((f: any) => ({ username: f.username, reason: typeof f.reason === 'string' ? f.reason : 'error' }))
+        : [];
+      return { invited, failed };
+    },
+    async angleSource(videoId) {
+      const data = await post('/api/videos/angle-source', { videoId }, 20_000);
+      const v = data?.video;
+      if (!v || typeof v.cloudflareVideoId !== 'string') throw new KineApiError('Video nejde použít.', 404);
+      return {
+        videoId: String(v.id ?? videoId),
+        cloudflareVideoId: v.cloudflareVideoId,
+        title: typeof v.title === 'string' ? v.title.slice(0, 150) : '',
+        durationSeconds: Number.isFinite(Number(v.durationSeconds)) && Number(v.durationSeconds) > 0 ? Number(v.durationSeconds) : null,
+        width: Number(v.width) > 0 ? Number(v.width) : null,
+        height: Number(v.height) > 0 ? Number(v.height) : null,
+        createdAt: typeof v.createdAt === 'string' ? v.createdAt : null,
+        owner: v.owner && typeof v.owner.id === 'string' && typeof v.owner.username === 'string' ? { id: v.owner.id, username: v.owner.username } : null,
+      };
+    },
+    async downloadUrl(cloudflareVideoId) {
+      const data = await post('/api/videos/enable-download', { cloudflareVideoId }, 30_000);
+      const url = typeof data?.url === 'string' && /^https:\/\/[a-z0-9.-]+\.(cloudflarestream\.com|videodelivery\.net)\//i.test(data.url) ? data.url : null;
+      return { status: data?.status === 'ready' && url ? 'ready' : 'processing', url };
     },
     async cancelUpload(cloudflareVideoId) {
       // 404 / 409 = starší Kine (bez zrušení) nebo už uložené video - není co uvolnit, chyba to není.

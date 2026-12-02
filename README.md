@@ -886,6 +886,34 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.17.0
+
+- **Víc úhlů** (přehrávač -> „Víc úhlů“): klip kamaráda ze stejné chvíle na jedné časové ose
+  s mým klipem. Úhel jde přidat ze souboru (kamarád ho pošle přes Discord), z odkazu na Kine
+  (appka ho stáhne přes `/api/videos/angle-source` + `enable-download`, se stejnými limity jako
+  stažení na webu) nebo z vlastních klipů z podobné doby. Appka úhel **sama sladí podle zvuku**
+  (`shared/angles.ts`: obálka nástupů zvuku po 10 ms a normalizovaná korelace přes FFT -
+  výstřely, hlasy, Discord; když zvuk nic neřekne, podle `creation_time`, kterou teď klipy
+  dostávají), posun jde doladit po 0,01 s. Všechny úhly hrají naráz (vybraný velký, ostatní
+  v okénkách), klávesy 1-4 / tlačítka přepínají úhel (střih), střihy jdou tahat a mazat
+  (Delete). Zvuk jde z jednoho úhlu přes celé video. Uloží se jako nový klip (ffmpeg: každý
+  úsek vlastní vstup `-ss/-t`, společný rozměr a snímky, concat; `angleExportArgs`); úsek,
+  kde úhel nemá záběr, dostane můj klip. Nejvýš 4 úhly.
+- **Spolupráce jako na YouTube** (okno nahrání -> „Spolupráce“): až 3 spolutvůrci (jen
+  vzájemný odběr, stejně jako na webu); po přijetí pozvánky se video ukáže i na jejich
+  kanálech, do té doby je soukromé. U videa z víc úhlů se autoři klipů z Kine nabídnou sami.
+  Pozvánky jdou přes nové `/api/videos/collab-invite`, seznam lidí `/api/videos/collab-candidates`
+  (web 0152).
+- **Discord jako samostatná zvuková stopa**: s „Hra, mikrofon a chat i zvlášť“ (dřív „Hra
+  a mikrofon i zvlášť“) se chat z jiného výstupu nahrává vlastním recorderem (`chat` kousky
+  vedle `mic`) a klip má stopy vše / hra / mikrofon / chat. V přehrávači tlačítko **Chat**
+  (ztlumí kamarády), v úpravách „Bez chatu“ / „Bez mého hlasu“ - dvojice zdrojů se při
+  uložení smíchá do jedné stopy (`trimAudioPlan`), v náhledu ji hraje druhý skrytý
+  přehrávač srovnaný s videem. Klip dostane stopu chatu, jen když chat v jeho době opravdu hrál.
+- **Odkaz pro Discord jedním klikem**: tlačítko „Odkaz“ i u nenahraného klipu - nahraje ho
+  (s upozorněním, že soukromé video kamarádi neotevřou) a po nahrání odkaz sám zkopíruje
+  do schránky; u klipu, který se právě nahrává, se odkaz zkopíruje po dokončení.
+
 ## Novinky 0.16.1
 
 - **Hlasový chat z jiného výstupu** (Záznam -> Zvuk, „Nahrávat i hlasový chat“, výchozí

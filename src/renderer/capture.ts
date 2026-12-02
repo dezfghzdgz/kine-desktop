@@ -394,8 +394,16 @@ function stopNativeLoopback() {
  * zvuk se přimíchá do stopy hry. Hraje-li chat do výchozího výstupu, je ve
  * stopě hry už tak - pomocník pak hlásí "nic" (prázdné zařízení) a nepřidá nic.
  */
-type ChatMix = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; feed: NativeState; own: boolean; on: boolean; off: (() => void)[] };
+/**
+ * own = vlastní Web Audio (zavřít při konci); ownDest = vlastní výstup (stopy zastavit) - v režimu
+ * "zvlášť" je výstup jen chat i ve Web Audio pomocníka pro zvuk hry.
+ */
+type ChatMix = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; feed: NativeState; own: boolean; ownDest: boolean; on: boolean; off: (() => void)[] };
 let chatMix: ChatMix | null = null;
+/** Chat zvlášť (samostatná stopa v klipu): jen chat, nahrává ho vlastní MediaRecorder. */
+let chatStream: MediaStream | null = null;
+let chatRecorder: MediaRecorder | null = null;
+let chatSendChain: Promise<void> = Promise.resolve();
 let chatRun = 0;
 /** Hlavní proces chce chat (nastavení + běží Discord a spol.) - z povelu start. */
 let chatWanted = false;
@@ -410,40 +418,47 @@ function requestChatHelper(): ChatRequest {
   return { run, result: bridge.chatLoopbackStart().catch((e: unknown): ChatStart => ({ ok: false, error: errorText(e) })) };
 }
 
-/** Stopa hry s přimíchaným chatem; když pomocník nejde, zůstane stopa hry beze změny. */
-async function startChatMix(systemTrack: MediaStreamTrack, request: ChatRequest): Promise<MediaStreamTrack> {
+/**
+ * Chat z pomocníka: `separate` = jen chat do vlastní stopy (v klipu samostatná stopa, jde ztlumit),
+ * jinak přimíchaný do stopy hry. Když pomocník nejde, zůstane stopa hry beze změny a chat nic.
+ */
+async function startChatMix(systemTrack: MediaStreamTrack, request: ChatRequest, separate: boolean): Promise<{ track: MediaStreamTrack; chat: MediaStreamTrack | null }> {
   const run = request.run;
   const result = await request.result;
+  const unchanged = { track: systemTrack, chat: null };
   if (run !== chatRun) {
     if (result.ok) bridge.chatLoopbackStop();
-    return systemTrack;
+    return unchanged;
   }
   if (!result.ok) {
     console.warn(`hlasový chat: pomocník nejde (${result.error})`);
     bridge.chatLoopbackStop();
-    return systemTrack;
+    return unchanged;
   }
   try {
-    // Jde-li zvuk hry přes pomocníka, chat se přidá do jeho Web Audio (žádné další zpoždění); jinak vlastní mixér.
+    // Jde-li zvuk hry přes pomocníka, chat jde do jeho Web Audio (žádné další zpoždění); jinak vlastní.
     const native = systemAudioNative && nativeState ? nativeState : null;
     let ctx: AudioContext;
-    let dest: MediaStreamAudioDestinationNode;
-    if (native) {
-      ctx = native.ctx;
-      dest = native.dest;
-    } else {
+    if (native) ctx = native.ctx;
+    else {
       try {
         ctx = new AudioContext({ latencyHint: 'interactive', sinkId: { type: 'none' } } as AudioContextOptions);
       } catch {
         ctx = new AudioContext({ latencyHint: 'interactive' });
       }
       if (ctx.state !== 'running') void ctx.resume().catch(() => undefined);
+    }
+    let dest: MediaStreamAudioDestinationNode;
+    if (separate || !native) {
       dest = ctx.createMediaStreamDestination();
       dest.channelCount = 2;
-      ctx.createMediaStreamSource(new MediaStream([systemTrack])).connect(dest);
+      // Přimíchat: zvuk hry jde přes stejný výstup jako chat.
+      if (!separate) ctx.createMediaStreamSource(new MediaStream([systemTrack])).connect(dest);
+    } else {
+      dest = native!.dest;
     }
     const feed: NativeState = { ctx, dest, rate: result.format.sampleRate || 48000, next: 0, off: [], live: true };
-    const mix: ChatMix = { ctx, dest, feed, own: !native, on: !!result.format.device, off: [] };
+    const mix: ChatMix = { ctx, dest, feed, own: !native, ownDest: separate || !native, on: !!result.format.device, off: [] };
     mix.off.push(
       bridge.onChatLoopbackFormat((format) => {
         if (format.sampleRate > 0) feed.rate = format.sampleRate;
@@ -464,11 +479,13 @@ async function startChatMix(systemTrack: MediaStreamTrack, request: ChatRequest)
       })
     );
     chatMix = mix;
-    return native ? systemTrack : dest.stream.getAudioTracks()[0] ?? systemTrack;
+    const out = dest.stream.getAudioTracks()[0] ?? null;
+    if (separate) return { track: systemTrack, chat: out };
+    return { track: native ? systemTrack : out ?? systemTrack, chat: null };
   } catch (e) {
     console.warn(`hlasový chat: mixér nejde (${errorText(e)})`);
     stopChatMix();
-    return systemTrack;
+    return unchanged;
   }
 }
 
@@ -485,9 +502,8 @@ function stopChatMix() {
   if (!mix) return;
   mix.feed.live = false;
   for (const off of mix.off) off();
-  if (!mix.own) return;
-  for (const track of mix.dest.stream.getTracks()) track.stop();
-  void mix.ctx.close().catch(() => undefined);
+  if (mix.ownDest) for (const track of mix.dest.stream.getTracks()) track.stop();
+  if (mix.own) void mix.ctx.close().catch(() => undefined);
 }
 
 /**
@@ -673,9 +689,14 @@ async function getStreams(settings: Settings): Promise<void> {
   }
   const recordVideo = settings.clipCamera && !settings.clipCameraSeparate && screenTrack ? startClipCamera(settings, screenTrack) ?? screenTrack : screenTrack;
   // Hlasový chat z jiného výstupu do stopy hry (jen loopback výchozího výstupu - vstupní zařízení si hráč skládá sám).
+  chatStream = null;
   if (chatRequest) {
-    if (systemTrack && !systemAudioFallback) systemTrack = await startChatMix(systemTrack, chatRequest);
-    else stopChatMix();
+    if (systemTrack && !systemAudioFallback) {
+      // "Hra, mikrofon a chat i zvlášť": chat jako vlastní stopa (v úpravách jde kamarády ztlumit).
+      const r = await startChatMix(systemTrack, chatRequest, settings.separateMicTrack);
+      systemTrack = r.track;
+      chatStream = r.chat ? new MediaStream([r.chat]) : null;
+    } else stopChatMix();
   }
   stream = new MediaStream([...(recordVideo ? [recordVideo] : []), ...(systemTrack ? [systemTrack] : [])]);
   micStream = micTrack ? new MediaStream([micTrack]) : null;
@@ -1033,6 +1054,22 @@ function startRecorders(settings: Settings, gen: number) {
     };
   }
 
+  // Hlasový chat zvlášť (z jiného výstupu): jen zvuk (Opus) jako mikrofon - v klipu samostatná stopa.
+  let chat: MediaRecorder | null = null;
+  if (chatStream && chatStream.getAudioTracks().length > 0) {
+    const chatMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+    chat = new MediaRecorder(chatStream, { mimeType: chatMime, audioBitsPerSecond: 96_000 });
+    chat.ondataavailable = (e) => {
+      if (!e.data || e.data.size === 0) return;
+      const blob = e.data;
+      chatSendChain = chatSendChain.then(async () => {
+        const buffer = await blob.arrayBuffer();
+        bridge.chunk(myGen, buffer, 'chat');
+      });
+    };
+    chat.onerror = (e) => console.warn(`hlasový chat: nahrávání selhalo (${String((e as ErrorEvent).error ?? e)})`);
+  }
+
   // Kamera zvlášť: třetí recorder, jen obraz (VP8/VP9 WebM), nižší datový tok - kamera je malá.
   // Když kamera ještě nenaběhla (otevírá se, je obsazená), recorder se spustí, až přijde stopa;
   // kousky mají časy, takže se v klipu srovnají s obrazem jako mikrofon.
@@ -1086,16 +1123,19 @@ function startRecorders(settings: Settings, gen: number) {
   // "stopped" až když dorazily poslední kousky VŠECH proudů - jinak by hlavní proces zavřel roury dřív.
   const stoppedMain = new Promise<void>((resolve) => (rec.onstop = () => resolve()));
   const stoppedMic = mic ? new Promise<void>((resolve) => (mic!.onstop = () => resolve())) : Promise.resolve();
-  void Promise.all([stoppedMain, stoppedMic])
+  const stoppedChat = chat ? new Promise<void>((resolve) => (chat!.onstop = () => resolve())) : Promise.resolve();
+  void Promise.all([stoppedMain, stoppedMic, stoppedChat])
     .then(() => Promise.all([cam ? camStopped : Promise.resolve(), pip ? pipStopped : Promise.resolve()]))
-    .then(() => Promise.all([sendChain, micSendChain, camSendChain, pipSendChain]))
+    .then(() => Promise.all([sendChain, micSendChain, chatSendChain, camSendChain, pipSendChain]))
     .then(() => report({ type: 'stopped', generation: myGen, at: Date.now() }));
 
   // Oba naráz, ať mají společný začátek (rozdíl se při stavbě klipu dorovná z časů kousků).
   rec.start(1000);
   mic?.start(1000);
+  chat?.start(1000);
   recorder = rec;
   micRecorder = mic;
+  chatRecorder = chat;
   generation = myGen;
   // Kamera zvlášť až teď (startCam kontroluje, že jde o běžící generaci): stopa už je, nebo přijde (onTrack).
   if (camFeed) {
@@ -1117,6 +1157,7 @@ function startRecorders(settings: Settings, gen: number) {
     camera: !!camFeed,
     micLatencyMs,
     systemLatencyMs: systemAudioNative ? NATIVE_LATENCY_MS : 0,
+    ...(chat ? { chat: true, chatLatencyMs: NATIVE_LATENCY_MS } : {}),
     hwEncoder,
     fps: effectiveFps,
     ...(size ? { width: size.width, height: size.height } : {}),
@@ -1165,12 +1206,14 @@ function stopWatchSize() {
 function stopRecorders() {
   if (recorder && recorder.state !== 'inactive') recorder.stop();
   if (micRecorder && micRecorder.state !== 'inactive') micRecorder.stop();
+  if (chatRecorder && chatRecorder.state !== 'inactive') chatRecorder.stop();
   if (camRecorder && camRecorder.state !== 'inactive') camRecorder.stop();
   if (pipRecorder && pipRecorder.state !== 'inactive') pipRecorder.stop();
   if (camFeed) camFeed.onTrack = null;
   startPipRecorder = null;
   recorder = null;
   micRecorder = null;
+  chatRecorder = null;
   camRecorder = null;
   pipRecorder = null;
 }
@@ -1284,6 +1327,9 @@ async function startLive(gen: number, preset: LivePreset, wanted: LiveAudio = { 
   const micLevel = Math.max(0, Math.min(2, currentSettings?.micGain ?? 1));
   const micGain = micTrack ? mix(micTrack, micLevel) : null;
   if (micGain && scene.micMuted) micGain.gain.value = 0;
+  // Chat zvlášť (samostatná stopa v klipech) do vysílání patří ke zvuku hry.
+  const chatTrack = wanted.game ? chatStream?.getAudioTracks()[0] ?? null : null;
+  if (chatTrack) mix(chatTrack, currentSettings?.systemGain ?? 1);
   if (!systemTrack && !micTrack) {
     // Bez zvuku by některé přehrávače proud nebraly - tiché ticho.
     const silent = ctx.createConstantSource();
@@ -1362,6 +1408,7 @@ function stopAll() {
   stopMeters();
   // Chat může viset na Web Audio pomocníka pro zvuk hry - pryč dřív než on.
   stopChatMix();
+  chatStream = null;
   stopNativeLoopback();
   stopWatchSize();
   clipCompositor?.stop();

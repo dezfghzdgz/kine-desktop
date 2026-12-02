@@ -199,10 +199,21 @@ export type ClipMuxInput = {
   durationSeconds: number;
   /** Hlasový povel: úsek klipu (s), kde se mikrofon ztlumí; null = nic. */
   micMute?: { from: number; to: number } | null;
+  /** Hlasový chat zvlášť (z jiného výstupu, vlastní proud), nebo null. */
+  chatList?: string | null;
+  /** Kde v klipu začíná chat (ms) - z planClip jako u mikrofonu. */
+  chatOffsetMs?: number;
+  /** Kdy klip začíná (ISO) - creation_time v souboru; podle něj Víc úhlů odhadne posun klipu kamaráda. */
+  createdAt?: string | null;
 };
 
 /** Stopy zvuku v hotovém klipu, v pořadí (první hraje přehrávač i Kine). */
-export type AudioTrackKind = 'mix' | 'game' | 'mic';
+export type AudioTrackKind = 'mix' | 'game' | 'mic' | 'chat';
+
+/** Zdroje zvuku, ze kterých se skládá smíchaná stopa (pořadí samostatných stop v souboru). */
+export const AUDIO_SOURCES = ['game', 'mic', 'chat'] as const;
+export type AudioSource = (typeof AUDIO_SOURCES)[number];
+const SOURCE_TITLES: Record<AudioSource, string> = { game: 'Game', mic: 'Mic', chat: 'Voice chat' };
 
 /** Posun zvukové stopy: kladný = zpozdit (ticho na začátek), záporný = uříznout začátek. */
 function shiftFilter(ms: number): string | null {
@@ -244,12 +255,15 @@ function volumeFilter(gain: number | undefined): string | null {
 const RESAMPLE = 'aresample=async=1:min_hard_comp=0.100:first_pts=0';
 const STEREO = 'aformat=sample_fmts=fltp:channel_layouts=stereo';
 
-/** Které stopy klip bude mít (podle toho, co se nahrálo a jak je nastaveno). */
-export function clipAudioTracks(hasSystemAudio: boolean, hasMic: boolean, separate: boolean): AudioTrackKind[] {
-  if (hasSystemAudio && hasMic) return separate ? ['mix', 'game', 'mic'] : ['mix'];
-  if (hasSystemAudio) return ['game'];
-  if (hasMic) return ['mic'];
-  return [];
+/**
+ * Které stopy klip bude mít (podle toho, co se nahrálo a jak je nastaveno):
+ * jeden zdroj = jedna stopa; víc zdrojů = smíchaná stopa (hraje všude) a se
+ * `separate` za ní každý zdroj zvlášť (hra, mikrofon, chat - pro střih).
+ */
+export function clipAudioTracks(hasSystemAudio: boolean, hasMic: boolean, separate: boolean, hasChat = false): AudioTrackKind[] {
+  const sources: AudioSource[] = [...(hasSystemAudio ? (['game'] as const) : []), ...(hasMic ? (['mic'] as const) : []), ...(hasChat ? (['chat'] as const) : [])];
+  if (sources.length <= 1) return sources;
+  return separate ? ['mix', ...sources] : ['mix'];
 }
 
 /**
@@ -264,44 +278,59 @@ export function clipMuxArgs(input: ClipMuxInput): string[] {
   const mp4 = input.container === 'mp4';
   const args = ['-loglevel', 'error', '-fflags', '+genpts', '-f', 'concat', '-safe', '0', '-i', input.videoList];
   const mic = !!input.micList;
+  const chat = !!input.chatList;
+  // Vstupy: 0 obraz + hra, pak mikrofon, pak chat (když jsou).
+  let next = 1;
+  const micIndex = mic ? next++ : -1;
+  const chatIndex = chat ? next++ : -1;
   if (mic) args.push('-f', 'concat', '-safe', '0', '-i', input.micList!);
+  if (chat) args.push('-f', 'concat', '-safe', '0', '-i', input.chatList!);
 
   const audioOffset = input.audioOffsetMs ?? 0;
-  const tracks = clipAudioTracks(input.hasSystemAudio, mic, !!input.separateTracks);
+  const tracks = clipAudioTracks(input.hasSystemAudio, mic, !!input.separateTracks, chat);
   const chains: string[] = [];
   const maps: string[] = ['-map', '0:v:0'];
   const titles: string[] = [];
 
   const gameShift = audioOffset - Math.max(0, input.systemLatencyMs ?? 0);
-  const gameFilters = [RESAMPLE, volumeFilter(input.systemGain), shiftFilter(gameShift), STEREO].filter((f): f is string => !!f);
-  const micFilters = [RESAMPLE, volumeFilter(input.micGain), shiftFilter((input.micOffsetMs ?? 0) + audioOffset), micMuteFilter(input.micMute), STEREO].filter((f): f is string => !!f);
+  const filters: Record<AudioSource, string[]> = {
+    game: [RESAMPLE, volumeFilter(input.systemGain), shiftFilter(gameShift), STEREO].filter((f): f is string => !!f),
+    mic: [RESAMPLE, volumeFilter(input.micGain), shiftFilter((input.micOffsetMs ?? 0) + audioOffset), micMuteFilter(input.micMute), STEREO].filter((f): f is string => !!f),
+    // Chat se nahrával místo ve stopě hry - stejná hlasitost jako hra.
+    chat: [RESAMPLE, volumeFilter(input.systemGain), shiftFilter((input.chatOffsetMs ?? 0) + audioOffset), STEREO].filter((f): f is string => !!f),
+  };
+  const inputOf: Record<AudioSource, number> = { game: 0, mic: micIndex, chat: chatIndex };
+  const sources = AUDIO_SOURCES.filter((src) => (src === 'game' ? input.hasSystemAudio : src === 'mic' ? mic : chat));
 
   // WebM (VP8/VP9) se zvukem hry beze změn: zvuk se jen zkopíruje (Opus zůstane Opusem).
   const copyGame = !mp4 && tracks.length === 1 && tracks[0] === 'game' && Math.abs((input.systemGain ?? 1) - 1) < 0.005 && Math.round(gameShift) === 0;
 
-  if (tracks.length === 3) {
-    chains.push(`[0:a]${gameFilters.join(',')},asplit=2[g1][g2]`);
-    chains.push(`[1:a]${micFilters.join(',')},asplit=2[m1][m2]`);
-    chains.push('[g1][m1]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.97:attack=5:release=50:level=false:latency=1[mix]');
-    maps.push('-map', '[mix]', '-map', '[g2]', '-map', '[m2]');
-    titles.push('Game + mic', 'Game', 'Mic');
-  } else if (tracks[0] === 'mix') {
-    chains.push(`[0:a]${gameFilters.join(',')}[g1]`);
-    chains.push(`[1:a]${micFilters.join(',')}[m1]`);
-    chains.push('[g1][m1]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.97:attack=5:release=50:level=false:latency=1[mix]');
+  const tag: Record<AudioSource, string> = { game: 'g', mic: 'm', chat: 'c' };
+  if (tracks.length > 1 || tracks[0] === 'mix') {
+    // Víc zdrojů: smíchaná stopa (s omezovačem, ať součet nepřebudí), za ní samostatné stopy.
+    const separate = tracks.length > 1;
+    for (const src of sources) chains.push(`[${inputOf[src]}:a]${filters[src].join(',')}${separate ? `,asplit=2[${tag[src]}1][${tag[src]}2]` : `[${tag[src]}1]`}`);
+    chains.push(`${sources.map((src) => `[${tag[src]}1]`).join('')}amix=inputs=${sources.length}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.97:attack=5:release=50:level=false:latency=1[mix]`);
     maps.push('-map', '[mix]');
-    titles.push('Game + mic');
+    titles.push(sources.map((src) => (src === 'chat' ? 'chat' : SOURCE_TITLES[src].toLowerCase())).join(' + ').replace(/^./, (c) => c.toUpperCase()));
+    if (separate) {
+      for (const src of sources) {
+        maps.push('-map', `[${tag[src]}2]`);
+        titles.push(SOURCE_TITLES[src]);
+      }
+    }
   } else if (tracks[0] === 'game') {
     if (copyGame) maps.push('-map', '0:a:0');
     else {
-      chains.push(`[0:a]${gameFilters.join(',')}[g1]`);
+      chains.push(`[0:a]${filters.game.join(',')}[g1]`);
       maps.push('-map', '[g1]');
     }
     titles.push('Game');
-  } else if (tracks[0] === 'mic') {
-    chains.push(`[1:a]${micFilters.join(',')}[m1]`);
-    maps.push('-map', '[m1]');
-    titles.push('Mic');
+  } else if (tracks[0] === 'mic' || tracks[0] === 'chat') {
+    const src = tracks[0];
+    chains.push(`[${inputOf[src]}:a]${filters[src].join(',')}[${tag[src]}1]`);
+    maps.push('-map', `[${tag[src]}1]`);
+    titles.push(SOURCE_TITLES[src]);
   }
 
   if (chains.length > 0) args.push('-filter_complex', chains.join(';'));
@@ -315,6 +344,7 @@ export function clipMuxArgs(input: ClipMuxInput): string[] {
     // Jen první stopa je výchozí - přehrávače bez výběru stop hrají ji.
     if (titles.length > 1) titles.forEach((_, i) => args.push(`-disposition:a:${i}`, i === 0 ? 'default' : '0'));
   }
+  if (input.createdAt) args.push('-metadata', `creation_time=${input.createdAt}`);
   // Zvuk může být delší než obraz - uříznout na délku obrazu.
   args.push('-t', (input.durationSeconds + 0.05).toFixed(3));
   if (mp4) args.push('-movflags', '+faststart');
@@ -322,22 +352,44 @@ export function clipMuxArgs(input: ClipMuxInput): string[] {
   return args;
 }
 
-/** Zvuk při úpravě klipu: všechno jako v originále, jen hra, jen mikrofon, nebo nic. */
-export type AudioChoice = 'mix' | 'game' | 'mic' | 'none';
+/**
+ * Zvuk při úpravě klipu: všechno jako v originále ('mix'), nic, nebo vybrané
+ * zdroje ('game', 'mic', 'chat' i dvojice jako 'game+mic' = bez chatu).
+ */
+export type AudioChoice = 'mix' | 'none' | AudioSource | 'game+mic' | 'game+chat' | 'mic+chat';
+
+/** Výběr zdrojů z volby ('game+mic' -> ['game', 'mic']); 'mix' / 'none' -> null. */
+export function choiceSources(choice: AudioChoice | undefined): AudioSource[] | null {
+  if (!choice || choice === 'mix' || choice === 'none') return null;
+  const list = String(choice).split('+').filter((x): x is AudioSource => (AUDIO_SOURCES as readonly string[]).includes(x));
+  return list.length > 0 ? AUDIO_SOURCES.filter((src) => list.includes(src)) : null;
+}
+
+/** Volba ze zapnutých zdrojů (tlačítka v přehrávači): všechny = 'mix', žádný = 'none'. */
+export function choiceFrom(on: AudioSource[], available: AudioSource[]): AudioChoice {
+  const picked = available.filter((src) => on.includes(src));
+  if (picked.length === 0) return 'none';
+  if (picked.length === available.length) return 'mix';
+  return picked.join('+') as AudioChoice;
+}
 
 /**
  * Které zvukové stopy vzít při úpravě klipu a jaké stopy bude mít výsledek.
  * `layout` = stopy zdroje (u starších klipů neznámé -> jedna stopa).
- * 'mix' nechá všechny stopy (i samostatné hra / mikrofon), 'game' / 'mic'
- * vezme jen tu jednu - když ve zdroji není, použije se první stopa.
+ * 'mix' nechá všechny stopy (i samostatné), jeden zdroj vezme jen tu stopu,
+ * dva zdroje se smíchají do jedné stopy (`mix` = filtr pro -filter_complex,
+ * výstup [amix]). Když zdroj ve zdroji není, použije se první stopa.
  */
-export function trimAudioPlan(layout: AudioTrackKind[] | undefined, choice: AudioChoice | undefined): { maps: string[]; tracks: AudioTrackKind[] | null } {
+export function trimAudioPlan(layout: AudioTrackKind[] | undefined, choice: AudioChoice | undefined): { maps: string[]; tracks: AudioTrackKind[] | null; mix?: string } {
   if (choice === 'none') return { maps: [], tracks: [] };
   const known = layout && layout.length > 0 ? layout : null;
-  if (!choice || choice === 'mix' || !known) return { maps: ['-map', '0:a?'], tracks: known };
-  const idx = known.indexOf(choice);
-  if (idx < 0) return { maps: ['-map', '0:a:0?'], tracks: known.slice(0, 1) };
-  return { maps: ['-map', `0:a:${idx}`], tracks: [choice] };
+  const wanted = choiceSources(choice);
+  if (!wanted || !known) return { maps: ['-map', '0:a?'], tracks: known };
+  const idx = wanted.map((src) => known.indexOf(src)).filter((i) => i >= 0);
+  if (idx.length === 0) return { maps: ['-map', '0:a:0?'], tracks: known.slice(0, 1) };
+  if (idx.length === 1) return { maps: ['-map', `0:a:${idx[0]}`], tracks: [known[idx[0]]] };
+  const mix = `${idx.map((i) => `[0:a:${i}]`).join('')}amix=inputs=${idx.length}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.97:attack=5:release=50:level=false:latency=1[amix]`;
+  return { maps: ['-map', '[amix]'], tracks: ['mix'], mix };
 }
 
 // ---- zkrácení klipu: rychlost, text, výřez, zvuk -----------------------------------------
@@ -696,6 +748,10 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
     // Po setpts neví kodér snímkovou frekvenci (a vzal by 25 fps, zpomalení by ztrácelo snímky) - srovná se na frekvenci zdroje.
     speedFilters.push(`setpts=(PTS-STARTPTS)/${speed}`, `fps=${Math.min(120, Math.max(1, Math.round(o.sourceFps ?? 60)))}`);
   }
+  // Zvuk podle volby (všechny stopy / jeden zdroj / dvojice smíchaná / nic); rychlost přes atempo (výška hlasu zůstane).
+  const audio: { maps: string[]; tracks: AudioTrackKind[] | null; mix?: string } = o.firstAudioOnly && !o.mute ? { maps: ['-map', '0:a:0?'], tracks: (o.audioTracks ?? []).slice(0, 1) } : trimAudioPlan(o.audioTracks, o.mute ? 'none' : o.audio);
+  const tempo = atempoChain(speed);
+  const audioMix = audio.mix ? (tempo ? audio.mix.replace(/\[amix\]$/, `,${tempo}[amix]`) : audio.mix) : null;
   const layered = !!(o.overlay || overlays.length > 0 || camera || pip);
   if (layered) {
     const chains: string[] = [];
@@ -758,10 +814,13 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
     const last = chains[chains.length - 1];
     if (last && last.endsWith(label)) chains[chains.length - 1] = last.slice(0, -label.length) + '[vout]';
     else chains.push(`${label}null[vout]`);
+    if (audioMix) chains.push(audioMix);
     args.push('-filter_complex', chains.join(';'), '-map', '[vout]');
   } else {
     const vf = [crop, ...speedFilters].filter((f): f is string => !!f);
     if (vf.length) args.push('-vf', vf.join(','));
+    // Dva zdroje zvuku smíchané do jedné stopy (třeba bez chatu) - zvuk má vlastní složitý filtr.
+    if (audioMix) args.push('-filter_complex', audioMix);
     args.push('-map', '0:v:0');
   }
   if (o.webm) {
@@ -769,13 +828,11 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   } else {
     args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-movflags', '+faststart');
   }
-  // Zvuk podle volby (všechny stopy / jen hra / jen mikrofon / nic); rychlost přes atempo (výška hlasu zůstane).
-  const audio = o.firstAudioOnly && !o.mute ? { maps: ['-map', '0:a:0?'], tracks: (o.audioTracks ?? []).slice(0, 1) } : trimAudioPlan(o.audioTracks, o.mute ? 'none' : o.audio);
   args.push(...audio.maps);
   if (audio.maps.length === 0) args.push('-an');
   else {
-    const tempo = atempoChain(speed);
-    if (tempo) args.push('-af', tempo);
+    // Smíchaná dvojice má rychlost už ve svém filtru (-af na výstup složitého filtru nejde).
+    if (tempo && !audioMix) args.push('-af', tempo);
     args.push('-c:a', o.webm ? 'libopus' : 'aac', '-b:a', o.webm ? '128k' : '192k');
   }
   // Překryvy (a maska kamery, rámečky, podržený obraz v obraze) jsou nekonečné vstupy - výsledek se usekne na délku videa.

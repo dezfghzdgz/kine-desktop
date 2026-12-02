@@ -212,9 +212,9 @@ export async function runTestDriver(kine: {
       result.nativeLoopbackMeanDb = mean;
       result.nativeLoopbackClip = info.hasAudio && mean > -30;
       // V jedné stopě hra (440 Hz z pomocníka pro zvuk hry) i chat (660 Hz z pomocníka pro chat).
-      const tone = async (hz: number) => {
+      const tone = async (hz: number, stream = 0) => {
         try {
-          const out = await runFfmpeg(['-i', clip1.file, '-af', `bandpass=f=${hz}:width_type=h:w=40,volumedetect`, '-vn', '-f', 'null', '-'], 30000);
+          const out = await runFfmpeg(['-i', clip1.file, '-map', `0:a:${stream}`, '-af', `bandpass=f=${hz}:width_type=h:w=40,volumedetect`, '-vn', '-f', 'null', '-'], 30000);
           const m = /mean_volume:\s*(-?\d+(?:\.\d+)?) dB/.exec(out);
           return m ? Number(m[1]) : -100;
         } catch (e) {
@@ -225,6 +225,18 @@ export async function runTestDriver(kine: {
       result.chatToneDb = { game440: await tone(440), chat660: await tone(660), off1000: await tone(1000) };
       const t = result.chatToneDb as { game440: number; chat660: number; off1000: number };
       result.chatAudioClip = t.game440 > -35 && t.chat660 > -35 && t.off1000 < Math.min(t.game440, t.chat660) - 12;
+      // Chat zvlášť (výchozí "Hra, mikrofon a chat i zvlášť"): samostatná stopa chatu, stopa hry bez něj.
+      const tracks = (clip1.audioTracks ?? []) as string[];
+      result.chatTracks = tracks;
+      const gi = tracks.indexOf('game');
+      const ci = tracks.indexOf('chat');
+      if (gi > 0 && ci > 0) {
+        result.chatTrackDb = { game660: await tone(660, gi), game440: await tone(440, gi), chat660: await tone(660, ci), chat440: await tone(440, ci) };
+        const d = result.chatTrackDb as { game660: number; game440: number; chat660: number; chat440: number };
+        result.chatTrackSeparate = d.game440 - d.game660 > 15 && d.chat660 - d.chat440 > 15;
+      } else {
+        result.chatTrackSeparate = false;
+      }
     }
     await sleep(3500);
     const clip2 = await kine.onClipHotkey();
@@ -1022,6 +1034,84 @@ export async function runTestDriver(kine: {
           result.playerSpeedOk = r0.rate === 1 && r0.label === '1×' && menu === 7 && r1.rate === 0.5 && r2.rate === 0.75 && full.full && full.tools && (full.label === '0.75×' || full.label === '0,75×');
           await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
           await sleep(300);
+          // Hlasový chat jako čtvrtá stopa (0.17.0): tlačítko Chat, vypnutí = hra + mikrofon bez chatu -
+          // video hraje stopu hry a pomocník <audio> stopu mikrofonu, úpravy uloží "game+mic".
+          try {
+            const chatFile = join((kine as any).settings.clipsDir(), 'E2E chat tracks.mp4');
+            await runFfmpeg(
+              [
+                '-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=30:duration=8',
+                '-f', 'lavfi', '-i', 'sine=frequency=440:duration=8:sample_rate=48000',
+                '-f', 'lavfi', '-i', 'sine=frequency=1000:duration=8:sample_rate=48000',
+                '-f', 'lavfi', '-i', 'sine=frequency=660:duration=8:sample_rate=48000',
+                '-filter_complex', '[1:a][2:a][3:a]amix=inputs=3:normalize=0[mix]',
+                '-map', '0:v', '-map', '[mix]', '-map', '1:a', '-map', '2:a', '-map', '3:a',
+                '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', chatFile,
+              ],
+              120000
+            );
+            (kine as any).library.add({ id: 'e2e-chat-tracks', file: chatFile, thumb: null, title: 'E2E chat tracks', game: null, createdAt: new Date().toISOString(), durationSeconds: 8, sizeBytes: statSync(chatFile).size, width: 640, height: 360, sessionId: 'e2e-chat-tracks', upload: null, audioTracks: ['mix', 'game', 'mic', 'chat'] });
+            await sleep(700);
+            await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+            await sleep(400);
+            await win.webContents.executeJavaScript(`(() => { const c = document.querySelector('.clips .clip[data-id="e2e-chat-tracks"] .thumb'); if (c) { c.scrollIntoView({ block: 'center' }); c.click(); } return !!c; })()`);
+            let chatReady = false;
+            for (let i = 0; i < 40 && !chatReady; i++) {
+              await sleep(150);
+              chatReady = await win.webContents.executeJavaScript(`(() => { const v = document.querySelector('.player-stage video'); return !!v && v.readyState >= 2 && !!v.audioTracks && v.audioTracks.length === 4; })()`);
+            }
+            const measure = `async (el) => {
+              const stream = el.captureStream();
+              const at = stream.getAudioTracks();
+              if (at.length === 0) return null;
+              const ctx = new AudioContext();
+              const an = ctx.createAnalyser(); an.fftSize = 4096;
+              ctx.createMediaStreamSource(new MediaStream([at[0]])).connect(an);
+              await new Promise((r) => setTimeout(r, 700));
+              const data = new Float32Array(an.frequencyBinCount); an.getFloatFrequencyData(data);
+              const bin = (f) => Math.round(f / (ctx.sampleRate / an.fftSize));
+              const lvl = (f) => Math.round(Math.max(...data.slice(bin(f) - 2, bin(f) + 3)));
+              const out = { game: lvl(440), mic: lvl(1000), chat: lvl(660) };
+              ctx.close();
+              return out;
+            }`;
+            const chatState = () =>
+              win.webContents.executeJavaScript(`(async () => {
+                const v = document.querySelector('.player-stage video');
+                v.muted = false; v.volume = 1;
+                if (v.paused) await v.play().catch(() => {});
+                await new Promise((r) => setTimeout(r, 500));
+                const c = document.querySelector('.player-tools .tool-chat');
+                const m = ${measure};
+                const pair = window.__kinePairAudio;
+                return { enabled: [...v.audioTracks].map((t) => t.enabled), chip: !!c && !c.classList.contains('hidden'), chatOn: !!c && !c.classList.contains('off'), video: await m(v), pair: pair && !pair.paused ? await m(pair) : null, pairDrift: pair && !pair.paused ? Math.round(Math.abs(pair.currentTime - v.currentTime) * 1000) : null };
+              })()`);
+            const c0 = await chatState();
+            await click('.player-tools .tool-chat');
+            const c1 = await chatState();
+            await click('.player-head .player-edit');
+            await sleep(400);
+            const chatEdit = await win.webContents.executeJavaScript(`(() => { const s = document.querySelector('.player-box.editing select.trim-audio'); return s ? { value: s.value, options: [...s.options].map((o) => o.value) } : null; })()`);
+            await click('.player-head .player-edit');
+            await sleep(300);
+            result.playerChat = { chatReady, c0, c1, chatEdit };
+            const loud = (x: number | undefined) => typeof x === 'number' && x > -80;
+            const quiet = (x: number | undefined) => typeof x === 'number' && x < -100;
+            result.playerChatOk =
+              chatReady && c0.chip && c0.chatOn && JSON.stringify(c0.enabled) === '[true,false,false,false]' && loud(c0.video?.chat) && !c0.pair &&
+              !c1.chatOn && JSON.stringify(c1.enabled) === '[false,true,false,false]' && loud(c1.video?.game) && quiet(c1.video?.chat) && loud(c1.pair?.mic) && quiet(c1.pair?.chat) &&
+              !!chatEdit && chatEdit.value === 'game+mic' && chatEdit.options.includes('game+chat') && chatEdit.options.includes('chat');
+          } catch (e) {
+            result.playerChatError = (e as Error).message;
+          }
+          await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+          await sleep(300);
+          try {
+            (kine as any).library.purge('e2e-chat-tracks');
+          } catch {
+            // nic
+          }
+
         }
         try {
           (kine as any).library.purge('e2e-tracks');
@@ -1029,6 +1119,88 @@ export async function runTestDriver(kine: {
           // nic
         }
         await sleep(400);
+      }
+
+      // Víc úhlů (0.17.0): můj klip (červený) + klip kamaráda (modrý) se stejnými pípnutími o 1,37 s
+      // později - appka ho sama sladí podle zvuku, klávesa 2 přepne úhel, uloží se nový klip se střihem.
+      try {
+        const beeps = [0.7, 1.9, 2.4, 4.1, 5.0, 5.6, 7.3, 8.8, 9.2, 10.9, 12.5, 13.1, 14.6];
+        const expr = (shift: number) => beeps.map((b) => `between(t,${(b + shift).toFixed(3)},${(b + shift + 0.08).toFixed(3)})*sin(2*PI*900*t)`).join('+');
+        const angleA = join((kine as any).settings.clipsDir(), 'E2E angle A.mp4');
+        const angleB = join(outDir, 'E2E angle B.mp4');
+        await runFfmpeg(['-f', 'lavfi', '-i', 'color=c=red:s=640x360:r=30:d=16', '-f', 'lavfi', '-i', `aevalsrc='0.6*(${expr(0)})':s=48000:d=16`, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', '-metadata', 'creation_time=2026-12-02T10:00:00.000000Z', angleA], 120000);
+        await runFfmpeg(['-f', 'lavfi', '-i', 'color=c=blue:s=1280x720:r=30:d=16', '-f', 'lavfi', '-i', `aevalsrc='0.25*(${expr(1.37)})+0.02*(random(0)-0.5)':s=48000:d=16`, '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', angleB], 120000);
+        (kine as any).library.add({ id: 'e2e-angle-a', file: angleA, thumb: null, title: 'E2E angle', game: null, createdAt: new Date().toISOString(), durationSeconds: 16, sizeBytes: statSync(angleA).size, width: 640, height: 360, sessionId: 'e2e-angles', upload: null });
+        process.env.KINE_TEST_ANGLE_FILE = angleB;
+        await sleep(700);
+        const js = (code: string) => win.webContents.executeJavaScript(code, true);
+        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+        await sleep(300);
+        await js(`(() => { const c = document.querySelector('.clips .clip[data-id="e2e-angle-a"] .thumb'); if (c) { c.scrollIntoView({ block: 'center' }); c.click(); } return !!c; })()`);
+        await sleep(900);
+        const button = await js(`(() => { const b = document.querySelector('.player-head .player-angles'); if (b) b.click(); return !!b; })()`);
+        await sleep(800);
+        const opened = await js(`!!document.querySelector('.angles-box')`);
+        await js(`(() => { const b = document.querySelector('.angles-add-file'); if (b) b.click(); return !!b; })()`);
+        let offsetText = '';
+        for (let i = 0; i < 60; i++) {
+          await sleep(300);
+          offsetText = await js(`(() => { const v = document.querySelector('.angles-row[data-index="1"] .angles-offset-value'); const r = document.querySelector('.angles-row[data-index="1"]'); return v && r && !/Slaďuji|Syncing/.test(r.textContent) ? v.textContent : ''; })()`);
+          if (offsetText) break;
+        }
+        const offset = Number(String(offsetText).replace(/[^0-9.+-]/g, ''));
+        await sleep(800);
+        // Střih: na 4 s klávesa 2 (úhel kamaráda); na 1 s je velký můj klip, na 6 s kamarád.
+        const bigAt = async (time: number) => {
+          await js(`(() => { const v = document.querySelectorAll('.angle-video')[0]; v.currentTime = ${time}; return true; })()`);
+          await sleep(500);
+          return js(`(() => { const b = document.querySelector('.angle-cell.big'); return b ? Number(b.getAttribute('data-index')) : -1; })()`);
+        };
+        await js(`(() => { const v = document.querySelectorAll('.angle-video')[0]; v.currentTime = 4; return true; })()`);
+        await sleep(400);
+        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }))`);
+        await sleep(300);
+        const cuts = await js(`document.querySelectorAll('.angles-timeline .angles-cut').length`);
+        const big1 = await bigAt(1);
+        const big6 = await bigAt(6);
+        const tiles = await js(`[...document.querySelectorAll('.angle-cell')].map((c) => { const r = c.getBoundingClientRect(); return Math.round(r.width); })`);
+        await shot(win, 'angles-editor');
+        const before = new Set((kine as any).library.list().map((c: any) => c.id));
+        await js(`(() => { const b = document.querySelector('.angles-save'); if (b && !b.disabled) b.click(); return !!b && !b.disabled; })()`);
+        let made: any = null;
+        for (let i = 0; i < 160 && !made; i++) {
+          await sleep(500);
+          made = (kine as any).library.list().find((c: any) => !before.has(c.id) && c.angles);
+        }
+        let pixels: { before: number[]; after: number[] } | null = null;
+        let duration = 0;
+        if (made) {
+          duration = made.durationSeconds;
+          const pixel = async (t: number) => {
+            const tmp = join(outDir, `angle-px-${t}.raw`);
+            await runFfmpeg(['-ss', String(t), '-i', made.file, '-frames:v', '1', '-vf', 'crop=2:2:320:180,format=rgb24', '-f', 'rawvideo', tmp], 30000);
+            return [...readFileSync(tmp)].slice(0, 3);
+          };
+          pixels = { before: await pixel(2), after: await pixel(6) };
+        }
+        await sleep(800);
+        const afterUi = await js(`({ editor: !!document.querySelector('.angles-box'), title: document.querySelector('.player-head .title')?.textContent ?? null })`);
+        result.angles = { button, opened, offsetText, offset, cuts, big1, big6, tiles, made: made ? { title: made.title, duration, angles: made.angles } : null, pixels, afterUi };
+        result.anglesOk =
+          button && opened && Math.abs(offset - 1.37) <= 0.05 && cuts === 1 && big1 === 0 && big6 === 1 &&
+          !!made && Math.abs(duration - 14.63) < 0.3 && !!pixels && pixels.before[0] > 150 && pixels.before[2] < 90 && pixels.after[2] > 150 && pixels.after[0] < 90 &&
+          !afterUi.editor && String(afterUi.title ?? '').includes('E2E angle');
+        delete process.env.KINE_TEST_ANGLE_FILE;
+        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+        await sleep(300);
+        try {
+          (kine as any).library.purge('e2e-angle-a');
+          if (made) (kine as any).library.purge(made.id);
+        } catch {
+          // nic
+        }
+      } catch (e) {
+        result.anglesError = (e as Error).message;
       }
 
       // Klip s jednou stopou: "bez zvuku" v úpravách ztlumí i náhled (dřív hrál dál) a po zavření
@@ -2620,7 +2792,7 @@ export async function runTestDriver(kine: {
     const common = [
       'inlinePlayer', 'gridUntouched', 'trimPanel', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
-      'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
+      'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',
       'colorPicker', 'brandIcon', 'brandMarkSvg', 'textSpeedOk', 'recordingMarkersOk', 'clipToastInstant', 'recordingStopOnceOk', 'updateProgressOk', 'playerFullscreenOk', 'lookOk', 'lookSizesOk', 'lookFollowOk',
       'updateIssueOk', 'settingsSectionsOk', 'compressOk', 'uploadCancelUiOk', 'overlayUiOk',

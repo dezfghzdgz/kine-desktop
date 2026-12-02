@@ -86,8 +86,11 @@ export const PLAYER_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 /** Výška písma vůči výšce výsledného videa. */
 const TEXT_SIZES: Record<TextSize, number> = { s: 0.045, m: 0.065, l: 0.09 };
 const TEXT_MAX = 80;
-/** Zvuk ukládaného klipu (klip se samostatnými stopami hra / mikrofon). */
-type AudioChoice = 'mix' | 'game' | 'mic' | 'none';
+/** Zdroje zvuku klipu se samostatnými stopami (Clip.audioTracks za smíchanou stopou). */
+type AudioSource = 'game' | 'mic' | 'chat';
+const AUDIO_SOURCES: AudioSource[] = ['game', 'mic', 'chat'];
+/** Zvuk ukládaného klipu: všechno, nic, nebo vybrané zdroje ('game+mic' = bez chatu) - jako editPlan.AudioChoice. */
+type AudioChoice = 'mix' | 'none' | AudioSource | 'game+mic' | 'game+chat' | 'mic+chat';
 type CropAnchor = 'left' | 'center' | 'right' | 'blur';
 /** Formát výstupu v úpravách: původní video, výřez na výšku, nebo GIF (soubor vedle klipu). */
 type ExportFormat = 'original' | 'vertical' | 'gif';
@@ -118,6 +121,8 @@ export type PlayerOptions = {
    * `range` = výběr z úprav (null = celý klip). Bez tohohle tlačítko není.
    */
   onSocialExport?: (clip: Clip, range: { start: number; end: number } | null) => void;
+  /** Víc úhlů: klip kamaráda ze stejné chvíle na jedné časové ose (angles.ts). */
+  onAngles?: (clip: Clip) => void;
   /** Zrušit rozjeté / čekající nahrávání klipu. */
   onCancelUpload?: (clip: Clip) => void;
   /** Rovnou otevřít úpravy (tlačítko Upravit na kartě). */
@@ -433,6 +438,14 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     icon('mic', 15),
     h('span', {}, t('playerMicAudio'))
   ) as HTMLButtonElement;
+  // Hlasový chat (Discord…) jako samostatná stopa - kamarády jde ztlumit a klip uložit bez nich.
+  const chatChip = h(
+    'button',
+    { class: 'tool-chip tool-chat hidden', 'aria-pressed': 'true', title: t('playerChatAudioHint'), onclick: () => toggleTrack('chat') },
+    icon('headphones', 15),
+    h('span', {}, t('playerChatAudio'))
+  ) as HTMLButtonElement;
+  const sourceChips: Record<AudioSource, HTMLButtonElement> = { game: gameChip, mic: micChip, chat: chatChip };
   const rateFormat = new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 2 });
   const rateValue = h('span', { class: 'tool-rate-value' }, '1×');
   const rateChip = h(
@@ -446,7 +459,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       h('button', { class: `tool-rate-item ${value === 1 ? 'active' : ''}`, role: 'menuitemradio', 'aria-checked': value === 1 ? 'true' : 'false', onclick: () => setViewRate(value, true) }, `${rateFormat.format(value)}×`) as HTMLButtonElement
   );
   const rateMenu = h('div', { class: 'tool-rate-menu hidden', role: 'menu', 'aria-label': t('playerSpeed') }, ...rateItems);
-  const tools = h('div', { class: 'player-tools' }, gameChip, micChip, h('div', { class: 'tool-rate-wrap' }, rateMenu, rateChip));
+  const tools = h('div', { class: 'player-tools' }, gameChip, micChip, chatChip, h('div', { class: 'tool-rate-wrap' }, rateMenu, rateChip));
   const controls = h(
     'div',
     { class: 'player-controls' },
@@ -463,7 +476,10 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   /** "3 / 24" - kde v seznamu klip je (jen se sousedy). */
   const positionEl = h('span', { class: 'player-pos faint hidden' });
   const editBtn = h('button', { class: 'small quiet player-edit', onclick: () => toggleEdit() }, icon('scissors', 15), h('span', { class: 'lbl' }, t('libraryEdit')));
-  const copyBtn = h('button', { class: 'small quiet player-copy hidden', onclick: () => { if (options.onCopyLink) { options.onCopyLink(clip); showNote(t('linkCopied'), 'ok'); } } }, icon('link', 15), h('span', { class: 'lbl' }, t('libraryCopyLink')));
+  // Odkaz: nahraný klip hned do schránky, jinak se nahraje (nebo dohraje) a odkaz se zkopíruje sám.
+  const copyBtn = h('button', { class: 'small quiet player-copy hidden', onclick: () => { if (options.onCopyLink) { const done = clip.upload?.state === 'done'; options.onCopyLink(clip); if (done) showNote(t('linkCopied'), 'ok'); } } }, icon('link', 15), h('span', { class: 'lbl' }, t('libraryCopyLink')));
+  /** Odkaz jde i u nenahraného klipu (nahraje se), ne u nahrávky zápasu bez účtu - to rozhodne okno. */
+  const showCopy = () => copyBtn.classList.toggle('hidden', clip.kind === 'recording' && clip.upload?.state !== 'done');
   // Hlavička přímo u klipu: oblíbené (hvězdička) a nahrát na Kine - jako na kartě v knihovně.
   const favBtn = h('button', {
     class: 'small quiet player-fav',
@@ -476,6 +492,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     },
   }) as HTMLButtonElement;
   const uploadBtn = h('button', { class: 'small quiet player-upload', onclick: () => options.onUpload?.(clip) }) as HTMLButtonElement;
+  const anglesBtn = h('button', { class: 'small quiet player-angles', title: t('anglesButtonHint'), onclick: () => { video.pause(); options.onAngles?.(clip); } }, icon('camera', 15), h('span', { class: 'lbl' }, t('anglesButton')));
   // Export na sítě: v úpravách s vybraným úsekem, jinak celý klip.
   const shareBtn = h(
     'button',
@@ -546,6 +563,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
         options.onCancelUpload ? cancelUploadBtn : null,
         options.onCopyLink ? copyBtn : null,
         options.onSocialExport ? shareBtn : null,
+        options.onAngles ? anglesBtn : null,
         edit ? editBtn : null,
         h('button', { class: 'small quiet player-open', title: t('playerOpenExternal'), 'aria-label': t('playerOpenExternal'), onclick: () => options.onOpenExternal(clip) }, icon('external', 15), h('span', { class: 'lbl' }, t('playerOpenExternal'))),
         h('button', { class: 'small quiet player-close', title: t('playerClose'), 'aria-label': t('playerClose'), onclick: () => close() }, icon('close', 16))
@@ -725,7 +743,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     if (editing) toggleEdit(false);
     titleEl.textContent = clip.title;
     titleEl.title = clip.title;
-    copyBtn.classList.toggle('hidden', clip.upload?.state !== 'done');
+    showCopy();
     refreshHeadButtons();
     note.classList.add('hidden');
     syncAudioChoice();
@@ -956,29 +974,58 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   const muteBox = h('input', { type: 'checkbox', onchange: (e: Event) => { mute = (e.target as HTMLInputElement).checked; refreshButtons(); applyPreviewAudio(); } }) as HTMLInputElement;
   const muteLabel = h('label', { class: 'check trim-mute', style: 'align-items:center' }, muteBox, t('trimMute'));
   // Klip se samostatnými stopami: místo "bez zvuku" výběr, co v uloženém klipu bude (třeba bez vlastního hlasu).
-  const audioSelect = h(
-    'select',
-    {
-      class: 'trim-audio',
-      style: 'width:auto;min-height:32px;padding:4px 10px',
-      title: t('trimAudioHint'),
-      onchange: (e: Event) => {
-        audioChoice = (e.target as HTMLSelectElement).value as AudioChoice;
-        mute = audioChoice === 'none';
-        refreshButtons();
-        applyPreviewAudio();
-      },
+  const audioSelect = h('select', {
+    class: 'trim-audio',
+    style: 'width:auto;min-height:32px;padding:4px 10px',
+    title: t('trimAudioHint'),
+    onchange: (e: Event) => {
+      audioChoice = (e.target as HTMLSelectElement).value as AudioChoice;
+      mute = audioChoice === 'none';
+      refreshTrackChips();
+      refreshButtons();
+      applyPreviewAudio();
     },
-    h('option', { value: 'mix' }, t('trimAudioMix')),
-    h('option', { value: 'game' }, t('trimAudioGame')),
-    h('option', { value: 'mic' }, t('trimAudioMic')),
-    h('option', { value: 'none' }, t('trimAudioNone'))
-  ) as HTMLSelectElement;
+  }) as HTMLSelectElement;
   const audioLabel = h('label', { class: 'row trim-audio-row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('trimAudio')), audioSelect);
-  /** Má klip samostatné stopy hra / mikrofon? */
+  /** Zdroje, které má klip jako samostatné stopy (hra, mikrofon, chat). */
+  function availableSources(): AudioSource[] {
+    const tracks = (clip.audioTracks ?? []) as string[];
+    return AUDIO_SOURCES.filter((src) => tracks.includes(src));
+  }
+  /** Má klip samostatné stopy (aspoň dva zdroje)? */
   function separateTracks(): boolean {
-    const tracks = clip.audioTracks ?? [];
-    return tracks.includes('game') && tracks.includes('mic');
+    return availableSources().length >= 2;
+  }
+  /** Které zdroje teď hrají (podle volby). */
+  function sourcesOn(): AudioSource[] {
+    const available = availableSources();
+    if (mute || audioChoice === 'none') return [];
+    if (audioChoice === 'mix') return available;
+    const picked = String(audioChoice).split('+');
+    return available.filter((src) => picked.includes(src));
+  }
+  /** Volba ze zapnutých zdrojů: všechny = 'mix', žádný = 'none'. */
+  function choiceOf(on: AudioSource[]): AudioChoice {
+    const available = availableSources();
+    const picked = available.filter((src) => on.includes(src));
+    if (picked.length === 0) return 'none';
+    if (picked.length === available.length) return 'mix';
+    return picked.join('+') as AudioChoice;
+  }
+  /** Nabídka zvuku v úpravách podle stop klipu (se chatem i "bez chatu" / "bez mého hlasu"). */
+  function fillAudioSelect() {
+    const available = availableSources();
+    const label: Record<AudioSource, string> = { game: t('trimAudioGame'), mic: t('trimAudioMic'), chat: t('trimAudioChat') };
+    const items: [AudioChoice, string][] = [['mix', available.includes('chat') ? t('trimAudioAll') : t('trimAudioMix')]];
+    if (available.length === 3) {
+      items.push(['game+mic', t('trimAudioNoChat')], ['game+chat', t('trimAudioNoVoice')]);
+    }
+    for (const src of available) items.push([src, label[src]]);
+    items.push(['none', t('trimAudioNone')]);
+    clear(audioSelect);
+    for (const [value, text] of items) audioSelect.append(h('option', { value }, text));
+    // Výběr, který nabídka nemá (zapnutý mikrofon + chat tlačítky) - ukáže se taky.
+    if (!items.some(([v]) => v === audioChoice)) audioSelect.append(h('option', { value: audioChoice }, sourcesOn().map((src) => label[src]).join(' + ')));
   }
   /**
    * Podle stop klipu výběr zvuku, nebo jen "bez zvuku". `reset` (jiný klip) začne se vším;
@@ -992,51 +1039,109 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       audioChoice = 'mix';
       mute = false;
     }
+    fillAudioSelect();
     audioSelect.value = audioChoice;
     muteBox.checked = mute;
-    gameChip.classList.toggle('hidden', !separate);
-    micChip.classList.toggle('hidden', !separate);
+    const available = availableSources();
+    for (const src of AUDIO_SOURCES) sourceChips[src].classList.toggle('hidden', !separate || !available.includes(src));
     refreshTrackChips();
     applyPreviewAudio();
   }
-  /** Tlačítka zvuku hry a mikrofonu podle toho, co se zrovna hraje. */
+  /** Tlačítka zdrojů zvuku podle toho, co se zrovna hraje. */
   function refreshTrackChips() {
-    const gameOn = !mute && (audioChoice === 'mix' || audioChoice === 'game');
-    const micOn = !mute && (audioChoice === 'mix' || audioChoice === 'mic');
-    gameChip.classList.toggle('off', !gameOn);
-    micChip.classList.toggle('off', !micOn);
-    gameChip.setAttribute('aria-pressed', gameOn ? 'true' : 'false');
-    micChip.setAttribute('aria-pressed', micOn ? 'true' : 'false');
+    const on = sourcesOn();
+    for (const src of AUDIO_SOURCES) {
+      const active = on.includes(src);
+      sourceChips[src].classList.toggle('off', !active);
+      sourceChips[src].setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
   }
-  /** Vypne / zapne zvuk hry nebo mikrofon - v náhledu hned a stejně se pak uloží v úpravách. */
-  function toggleTrack(kind: 'game' | 'mic') {
-    let gameOn = !mute && (audioChoice === 'mix' || audioChoice === 'game');
-    let micOn = !mute && (audioChoice === 'mix' || audioChoice === 'mic');
-    if (kind === 'game') gameOn = !gameOn;
-    else micOn = !micOn;
-    audioChoice = gameOn && micOn ? 'mix' : gameOn ? 'game' : micOn ? 'mic' : 'none';
+  /** Vypne / zapne zvuk hry, mikrofon nebo chat - v náhledu hned a stejně se pak uloží v úpravách. */
+  function toggleTrack(kind: AudioSource) {
+    const on = sourcesOn();
+    const next = on.includes(kind) ? on.filter((src) => src !== kind) : [...on, kind];
+    audioChoice = choiceOf(next);
     mute = audioChoice === 'none';
+    if (![...audioSelect.options].some((o) => o.value === audioChoice)) fillAudioSelect();
     audioSelect.value = audioChoice;
     refreshTrackChips();
     refreshButtons();
     applyPreviewAudio();
   }
+
+  // Dva zdroje naráz (třeba hra + mikrofon bez chatu): prohlížeč hraje jen jednu stopu - druhou
+  // pustí tichý pomocník <audio> se stejným souborem, srovnaný s videem.
+  let pairAudio: HTMLAudioElement | null = null;
+  let pairTrack = -1;
+  function pairEnableTrack() {
+    const list = (pairAudio as (HTMLAudioElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }) | null)?.audioTracks;
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) if (list[i].enabled !== (i === pairTrack)) list[i].enabled = i === pairTrack;
+  }
+  function syncPair(force = false) {
+    if (!pairAudio || pairTrack < 0) return;
+    pairAudio.volume = video.volume;
+    pairAudio.muted = video.muted;
+    if (Math.abs(pairAudio.playbackRate - video.playbackRate) > 0.001) pairAudio.playbackRate = video.playbackRate;
+    if (pairAudio.readyState >= 1 && (force || Math.abs(pairAudio.currentTime - video.currentTime) > 0.06)) pairAudio.currentTime = video.currentTime;
+    if (video.paused || video.ended) {
+      if (!pairAudio.paused) pairAudio.pause();
+    } else if (pairAudio.paused) void pairAudio.play().catch(() => undefined);
+  }
+  function startPair(track: number) {
+    const src = video.currentSrc || video.src;
+    if (!src) return;
+    if (!pairAudio) {
+      pairAudio = new Audio();
+      pairAudio.preload = 'auto';
+      // Zkouška (testDriver) změří, co pomocník hraje.
+      (window as unknown as { __kinePairAudio?: HTMLAudioElement }).__kinePairAudio = pairAudio;
+      pairAudio.addEventListener('loadedmetadata', () => {
+        pairEnableTrack();
+        syncPair(true);
+      });
+    }
+    pairTrack = track;
+    if (pairAudio.src !== src) {
+      pairAudio.src = src;
+      pairAudio.load();
+    } else {
+      pairEnableTrack();
+      syncPair(true);
+    }
+  }
+  function stopPair() {
+    pairTrack = -1;
+    if (pairAudio && !pairAudio.paused) pairAudio.pause();
+  }
+  /** Pomocník pustí soubor z ruky (přepsání klipu, zavření, jiný klip). */
+  function releasePair() {
+    stopPair();
+    if (!pairAudio) return;
+    pairAudio.removeAttribute('src');
+    pairAudio.load();
+  }
+  for (const ev of ['play', 'pause', 'seeked', 'ratechange', 'volumechange', 'ended']) video.addEventListener(ev, () => syncPair(ev === 'seeked'));
+  video.addEventListener('timeupdate', () => syncPair());
+
   /**
-   * Co se v náhledu hraje: stopa podle výběru (0 = smíchaná, pak hra, mikrofon - Clip.audioTracks).
-   * Stopy přepíná prohlížeč (okno má zapnuté AudioVideoTracks - main.ts); bez toho aspoň "bez zvuku".
+   * Co se v náhledu hraje: stopa podle výběru (0 = smíchaná, pak samostatné - Clip.audioTracks),
+   * dvojice = jedna stopa ve videu a druhá v pomocníkovi. Stopy přepíná prohlížeč (okno má
+   * zapnuté AudioVideoTracks - main.ts); bez toho aspoň "bez zvuku".
    */
   function applyPreviewAudio() {
-    const choice = audioChoice;
-    const silent = mute || choice === 'none';
+    const silent = mute || audioChoice === 'none';
     const layoutTracks: string[] = clip.audioTracks ?? [];
-    const want = silent ? -1 : choice === 'mix' ? 0 : Math.max(0, layoutTracks.indexOf(choice));
+    const on = sourcesOn();
+    const pairIdx = !silent && audioChoice !== 'mix' && on.length === 2 ? on.map((src) => layoutTracks.indexOf(src)) : null;
+    const want = silent ? -1 : audioChoice === 'mix' ? 0 : pairIdx ? pairIdx[0] : Math.max(0, layoutTracks.indexOf(on[0] ?? ''));
     const list = (video as HTMLVideoElement & { audioTracks?: { length: number; [index: number]: { enabled: boolean } } }).audioTracks;
     if (list && list.length > 0) {
       let wasSilent = true;
       for (let i = 0; i < list.length; i++) if (list[i].enabled) wasSilent = false;
       for (let i = 0; i < list.length; i++) {
-        const on = i === want;
-        if (list[i].enabled !== on) list[i].enabled = on;
+        const enable = i === want;
+        if (list[i].enabled !== enable) list[i].enabled = enable;
       }
       // Po vypnutí všech stop pustí Chromium tutéž stopu znovu až za 1-2 s (změřeno); skok na
       // stejné místo ji rozjede hned (do 0,1 s). Přepnutí mezi stopami je rychlé i bez toho.
@@ -1045,8 +1150,11 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
         previewSilenced = false;
         video.muted = userMuted;
       }
+      if (pairIdx && pairIdx[1] >= 0) startPair(pairIdx[1]);
+      else stopPair();
       return;
     }
+    stopPair();
     if (silent && !previewSilenced) {
       previewSilenced = true;
       userMuted = video.muted;
@@ -1249,6 +1357,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     clear(stage);
     stage.append(video, pipBg, pipWrap, camWrap, shadeLeft, shadeRight, cropWin, overlayLayer, ...stageChrome);
     if (guard) clearTimeout(guard);
+    releasePair();
     video.src = fileUrl(clip.file) + (bust ? `?v=${Date.now()}` : '');
     video.load();
     loadCamera(bust);
@@ -2368,6 +2477,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       video.pause();
       video.removeAttribute('src');
       video.load();
+      releasePair();
     }
     try {
       // Překryvy: text jako PNG (stejný obrázek jako v náhledu), obrázky a GIFy jako soubor; ffmpeg je položí na obraz.
@@ -2398,8 +2508,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
 
   // ---- klávesy ----------------------------------------------------------------------
   const onKey = (e: KeyboardEvent) => {
-    // Nad přehrávačem je otevřený dialog nahrání (Nahrát z hlavičky) - klávesy patří jemu.
-    if (document.querySelector('.upload-overlay')) return;
+    // Nad přehrávačem je otevřený dialog nahrání (Nahrát z hlavičky) nebo Víc úhlů - klávesy patří jemu.
+    if (document.querySelector('.upload-overlay, .angles-overlay')) return;
     if (e.key === 'Escape') {
       // Opravdovou celou obrazovku zavře Escape sám prohlížeč; náhradní (okno) tady.
       if (document.fullscreenElement) return;
@@ -2478,6 +2588,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       video.pause();
       video.removeAttribute('src');
       video.load();
+      releasePair();
     } catch {
       // video už je pryč
     }
@@ -2510,7 +2621,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       else if (!pipDragging) layoutPip();
       renderLayers();
       uploadedNote.classList.toggle('hidden', clip.upload?.state !== 'done');
-      copyBtn.classList.toggle('hidden', clip.upload?.state !== 'done');
+      showCopy();
       refreshHeadButtons();
       refreshNav();
     },
@@ -2519,7 +2630,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
 
   titleEl.textContent = clip.title;
   titleEl.title = clip.title;
-  copyBtn.classList.toggle('hidden', clip.upload?.state !== 'done');
+  showCopy();
   refreshHeadButtons();
   document.body.append(overlay);
   loadVideo(false);

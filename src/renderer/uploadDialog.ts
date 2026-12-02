@@ -28,7 +28,18 @@ export type UploadDialogOptions = {
   askToggle?: boolean;
   onConfirm: (requests: UploadRequest[], options: { askNextTime: boolean }) => void;
   onCancel?: () => void;
+  /** Tlačítko „Odkaz“: po nahrání se odkaz sám zkopíruje (soukromé video kamarádi neotevřou - upozornit). */
+  copyLink?: boolean;
+  /**
+   * Spolupráce (jen jeden klip, přihlášený): lidi se vzájemným odběrem a koho rovnou předvyplnit
+   * (víc úhlů: autoři klipů z Kine). Bez toho se sekce neukáže.
+   */
+  collab?: { candidates: Promise<CollabPerson[]>; preset?: { id?: string | null; username: string }[] };
 };
+
+export type CollabPerson = { id: string; username: string; avatarUrl: string | null };
+/** Na jednom videu jsou nejvýš 4 lidi: ty a další tři (jako na webu). */
+export const COLLAB_MAX = 3;
 
 export type UploadDialogHandle = { close: () => void };
 
@@ -174,7 +185,10 @@ export function openUploadDialog(options: UploadDialogOptions): UploadDialogHand
   function setVisibility(v: Visibility) {
     visibility = v;
     for (const [key, btn] of visButtons) btn.classList.toggle('active', key === v);
-    visHint.textContent = t(VIS_HINT[v]);
+    // Odkaz pro kamarády: soukromé video by neotevřeli.
+    const warn = !!options.copyLink && v === 'private';
+    visHint.textContent = warn ? t('uploadCopyLinkPrivate') : t(VIS_HINT[v]);
+    visHint.classList.toggle('warn-text', warn);
   }
   const visRow = h(
     'div',
@@ -186,6 +200,65 @@ export function openUploadDialog(options: UploadDialogOptions): UploadDialogHand
     })
   );
   setVisibility(visibility);
+
+  // ---- spolupráce (jako na YouTube) ----------------------------------------------------------
+  let collaborators: CollabPerson[] = [];
+  let candidates: CollabPerson[] = [];
+  let collabQuery = '';
+  const collabChips = h('div', { class: 'upload-tags collab-chips' });
+  const collabSuggest = h('div', { class: 'collab-suggest' });
+  const collabNote = h('p', { class: 'hint', style: 'margin:0' }, t('uploadCollabHint'));
+  const collabInput = h('input', {
+    type: 'text',
+    class: 'collab-search',
+    placeholder: t('uploadCollabPlaceholder'),
+    oninput: (e: Event) => {
+      collabQuery = (e.target as HTMLInputElement).value;
+      renderCollab();
+    },
+  }) as HTMLInputElement;
+  function addCollaborator(p: CollabPerson) {
+    if (collaborators.some((c) => c.id === p.id) || collaborators.length >= COLLAB_MAX) return;
+    collaborators.push(p);
+    collabQuery = '';
+    collabInput.value = '';
+    renderCollab();
+  }
+  function renderCollab() {
+    clear(collabChips);
+    for (const c of collaborators) {
+      collabChips.append(
+        h('span', { class: 'tag collab-chip' }, `@${c.username}`, h('button', { type: 'button', class: 'chip-x', title: t('uploadCollabRemove'), 'aria-label': t('uploadCollabRemove'), onclick: () => { collaborators = collaborators.filter((x) => x.id !== c.id); renderCollab(); } }, icon('close', 11)))
+      );
+    }
+    clear(collabSuggest);
+    const q = collabQuery.trim().toLowerCase().replace(/^@/, '');
+    const full = collaborators.length >= COLLAB_MAX;
+    collabInput.disabled = full;
+    if (full) collabSuggest.append(h('span', { class: 'faint' }, t('uploadCollabMax', { max: COLLAB_MAX + 1 })));
+    else if (q) {
+      const hits = candidates.filter((p) => p.username.toLowerCase().includes(q) && !collaborators.some((c) => c.id === p.id)).slice(0, 6);
+      for (const p of hits) collabSuggest.append(h('button', { type: 'button', class: 'small quiet collab-hit', onclick: () => addCollaborator(p) }, `@${p.username}`));
+      if (hits.length === 0) collabSuggest.append(h('span', { class: 'faint' }, t('uploadCollabNone')));
+    }
+  }
+  if (options.collab && single) {
+    void options.collab.candidates.then((list) => {
+      candidates = list;
+      // Předvyplnění (víc úhlů): jen ti, se kterými se vzájemně odebíráte - ostatní jen poznámka.
+      const missing: string[] = [];
+      for (const pre of options.collab?.preset ?? []) {
+        const hit = list.find((p) => (pre.id && p.id === pre.id) || p.username.toLowerCase() === pre.username.toLowerCase());
+        if (hit) addCollaborator(hit);
+        else missing.push(pre.username);
+      }
+      if (missing.length > 0) collabNote.textContent = `${t('uploadCollabHint')} ${t('uploadCollabNotMutual', { names: missing.map((n) => '@' + n).join(', ') })}`;
+      renderCollab();
+    });
+  }
+  const collabField = options.collab && single
+    ? h('div', { class: 'field upload-collab' }, h('label', {}, icon('users', 14), ' ', t('uploadCollabLabel')), collabChips, collabInput, collabSuggest, collabNote)
+    : null;
 
   // ---- kategorie, jazyk ---------------------------------------------------------------------
   const categorySelect = h(
@@ -222,6 +295,8 @@ export function openUploadDialog(options: UploadDialogOptions): UploadDialogHand
         hasPaidPromotion,
         isAiGenerated,
         thumbnail,
+        ...(options.copyLink ? { copyLink: true } : {}),
+        ...(single && collaborators.length > 0 ? { collaborators: collaborators.map((c) => ({ id: c.id, username: c.username })) } : {}),
       };
     });
     close();
@@ -239,9 +314,11 @@ export function openUploadDialog(options: UploadDialogOptions): UploadDialogHand
       'div',
       { class: 'upload-body stack' },
       clipRows,
+      options.copyLink ? h('p', { class: 'hint upload-copy-note', style: 'margin:0' }, icon('link', 14), ' ', t('uploadCopyLinkNote')) : null,
       h('div', { class: 'field' }, h('label', {}, t('uploadDescriptionLabel')), descField),
       h('div', { class: 'field' }, h('label', {}, t('uploadHashtagsLabel')), tagsField, tagsPreview),
       h('div', { class: 'field' }, h('label', {}, t('uploadVisibilityLabel')), visRow, visHint),
+      collabField,
       h(
         'div',
         { class: 'row', style: 'gap:12px;align-items:flex-end' },

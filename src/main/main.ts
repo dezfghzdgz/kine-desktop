@@ -105,13 +105,15 @@ import { runTestDriver } from './testDriver';
 import { WinHelper } from './winHelper';
 import { NativeLoopback } from './audioLoopback';
 import { chatAppRunning, wantChatAudio } from '../shared/chatApps';
+import { AngleEditor, type AngleInfo } from './angleEditor';
+import { ANGLES_MAX, angleExportArgs, defaultRange, normalizeCuts, type AngleInput, type AngleProject } from '../shared/angles';
 import { ClipCompressor } from './compress';
 import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/compress';
 import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './edit';
 import { probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { LiveController } from './live';
 import { LIVE_QUALITIES, cleanLiveError, liveElapsed, liveErrorTextKey, looksLikeLiveThumbnail } from '../shared/live';
-import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition } from './editPlan';
+import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, choiceSources, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type AudioChoice, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition } from './editPlan';
 import { APP_USER_MODEL_IDS, PRODUCT_NAMES, detectVariant, modeForVariant, siblingExe } from './variant';
 import { brandIcon, trayIcon } from './icon';
 import { HotkeyManager, type HotkeyId, type HotkeyReason } from './hotkeys';
@@ -184,7 +186,7 @@ type TrimIpcRequest = {
   vertical?: 'left' | 'center' | 'right' | 'blur';
   /** Vlastní poloha výřezu na výšku (0-1). */
   cropPos?: number | null;
-  audio?: 'mix' | 'game' | 'mic' | 'none';
+  audio?: string;
   speed?: number;
   /** Text přes video jako PNG (nakreslené oknem) a kde leží (starší okno). */
   text?: { png: Uint8Array | ArrayBuffer; position: TextPosition } | null;
@@ -246,9 +248,32 @@ function sanitizeUploadRequests(raw: unknown, settings: Settings): UploadRequest
       hasPaidPromotion: flag(r.hasPaidPromotion),
       isAiGenerated: flag(r.isAiGenerated),
       thumbnail: flag(r.thumbnail),
+      copyLink: r.copyLink === true ? true : undefined,
+      collaborators: sanitizeCollaborators(r.collaborators),
     });
   }
   return out;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Spolutvůrci z okna: jen platné id + přezdívka, bez dvojic, nejvýš 3 (na videu jsou nejvýš 4 lidi). */
+function sanitizeCollaborators(raw: unknown): { id: string; username: string }[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: { id: string; username: string }[] = [];
+  for (const item of raw) {
+    const c = item as { id?: unknown; username?: unknown } | null;
+    if (!c || typeof c.id !== 'string' || !UUID_RE.test(c.id) || typeof c.username !== 'string') continue;
+    if (out.some((x) => x.id === c.id)) continue;
+    out.push({ id: c.id.toLowerCase(), username: c.username.trim().slice(0, 40) });
+    if (out.length >= 3) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+/** Dialog "vybrat klip kamaráda" - jen videa. */
+function angleDialog(title: string): Electron.OpenDialogOptions {
+  return { title, properties: ['openFile'], filters: [{ name: 'Video', extensions: ['mp4', 'webm', 'mkv', 'mov', 'm4v', 'avi'] }] };
 }
 
 function mimeFor(file: string): string {
@@ -297,6 +322,10 @@ class KineApp {
   private trayDotShown = false;
   /** Výchozí výstup zvuku se změnil během nahrávání zápasu - po uložení nahrávky se snímání rozjede znovu. */
   private restartAfterRecording = false;
+  /** Klipy, jejichž odkaz se po nahrání zkopíruje do schránky (tlačítko „Odkaz“ během nahrávání). */
+  private copyLinkOnDone = new Set<string>();
+  /** Víc úhlů: co smí okno použít jako úhel, sladění, stažení klipu kamaráda z Kine. */
+  angles!: AngleEditor;
   /** Kdy se naposledy hlásilo ticho zvuku hry (jednou za start zásobníku stačí). */
   private silenceWarnedFor: number | null = null;
   private lastAudioRestart = 0;
@@ -438,6 +467,12 @@ class KineApp {
       onUpdateRequired: () => this.markUpdateRequired(),
     });
     this.kineApi = api;
+    this.angles = new AngleEditor({
+      cacheDir: () => join(app.getPath('userData'), 'angles'),
+      api: () => this.kineApi,
+      isLibraryFile: (file) => this.inClipsDir(file) && this.library.list().some((c) => c.file === file),
+      onProgress: (p) => this.broadcast('angles:progress', p),
+    });
 
     this.toast = new Toast({
       preload: PRELOAD,
@@ -634,12 +669,23 @@ class KineApp {
       chapters: (clip) => markerChapters(clip.markers, this.t('markerStart'), clip.durationSeconds),
       prepareFile: (clip) => this.uploadFileFor(clip),
       releaseFile: (clip) => this.releaseUploadFile(clip.id),
+      collabMessage: (title) => this.t('collabInviteMessage', { title }),
     });
     this.uploader.on((e) => {
       if (e.type === 'done') {
-        // Nahrané, ale Kine ho ještě zpracovává - jen okénko v rohu; systémové oznámení až když je vidět.
         const id = e.clip.id;
-        void this.toast.show(this.t('toastUploadedProcessing', { title: e.clip.title }), 'ok', { onClick: () => this.openClipOnKine(id) });
+        if (this.copyLinkOnDone.delete(id) || e.clip.uploadOptions?.copyLink) {
+          // Tlačítko „Odkaz“ u nenahraného klipu: odkaz rovnou do schránky (Discord: Ctrl+V).
+          clipboard.writeText(e.url);
+          log(`odkaz na klip zkopírován po nahrání: ${e.clip.title}`);
+          void this.toast.show(this.t('toastLinkCopied', { title: e.clip.title }), 'ok', { notification: true, onClick: () => this.openClipOnKine(id) });
+        } else {
+          // Nahrané, ale Kine ho ještě zpracovává - jen okénko v rohu; systémové oznámení až když je vidět.
+          void this.toast.show(this.t('toastUploadedProcessing', { title: e.clip.title }), 'ok', { onClick: () => this.openClipOnKine(id) });
+        }
+      }
+      if (e.type === 'collab' && e.failed.length > 0) {
+        void this.toast.show(this.t('toastCollabFailed', { names: e.failed.map((f) => f.username).join(', ') }), 'warn', { notification: true });
       }
       if (e.type === 'ready') {
         const id = e.clip.id;
@@ -3327,7 +3373,8 @@ class KineApp {
     // Konec nejdál na konci klipu (když délku neznáme, věří se stránce).
     const total = clip.durationSeconds > 0 ? clip.durationSeconds : Infinity;
     const vertical = opts.vertical === 'left' || opts.vertical === 'center' || opts.vertical === 'right' || opts.vertical === 'blur' ? opts.vertical : undefined;
-    const audio = opts.audio === 'game' || opts.audio === 'mic' || opts.audio === 'none' ? opts.audio : 'mix';
+    // Volba zvuku z okna: všechno / nic / zdroje (hra, mikrofon, chat i dvojice) - nic jiného.
+    const audio: AudioChoice = opts.audio === 'none' ? 'none' : choiceSources(opts.audio as AudioChoice) ? (choiceSources(opts.audio as AudioChoice)!.join('+') as AudioChoice) : 'mix';
     const speed = normalizeSpeed(opts.speed ?? 1);
     const options = {
       start: Math.max(0, Number(opts.start) || 0),
@@ -3822,6 +3869,84 @@ class KineApp {
     return clip;
   }
 
+  /** Klipy z knihovny z podobné doby (±20 min) - nabídka dalšího úhlu z vlastních klipů. */
+  private nearbyClips(id: string): { id: string; title: string; createdAt: string; durationSeconds: number; thumb: string | null }[] {
+    const base = this.library.get(id);
+    if (!base) return [];
+    const at = Date.parse(base.createdAt);
+    return this.library
+      .list()
+      .filter((c) => c.id !== id && !c.deletedAt && Math.abs(Date.parse(c.createdAt) - at) <= 20 * 60 * 1000)
+      .sort((a, b) => Math.abs(Date.parse(a.createdAt) - at) - Math.abs(Date.parse(b.createdAt) - at))
+      .slice(0, 20)
+      .map((c) => ({ id: c.id, title: c.title, createdAt: c.createdAt, durationSeconds: c.durationSeconds, thumb: c.thumb }));
+  }
+
+  /**
+   * Víc úhlů -> nový klip vedle původního: úseky podle střihů, zvuk z jednoho
+   * úhlu. Soubory jen ty, které appka pustila (knihovna, dialog, Kine).
+   * Průběh jako ostatní úpravy ("clips:trimProgress", id "angles").
+   */
+  async exportAngles(id: string, raw: AngleProject): Promise<Clip> {
+    const base = this.library.get(id);
+    if (!base) throw new Error('not found');
+    const list = Array.isArray(raw?.angles) ? raw.angles.slice(0, ANGLES_MAX) : [];
+    if (list.length < 2) throw new Error('too-few');
+    if (list[0].file !== base.file) throw new Error('first-angle');
+    const angles: AngleInput[] = list.map((a, i) => {
+      if (!this.angles.allowed(a.file)) throw new Error('not-allowed');
+      const num = (v: unknown, d: number | null) => (Number.isFinite(Number(v)) ? Number(v) : d);
+      return {
+        file: a.file,
+        title: String(a.title ?? '').slice(0, 150),
+        offset: i === 0 ? 0 : Math.max(-3600, Math.min(3600, num(a.offset, 0)!)),
+        durationSeconds: Math.max(0, num(a.durationSeconds, 0)!),
+        width: num(a.width, null),
+        height: num(a.height, null),
+        fps: num(a.fps, null),
+        hasAudio: a.hasAudio === true,
+        own: a.own === true,
+        owner: a.owner && typeof a.owner.id === 'string' && typeof a.owner.username === 'string' ? { id: a.owner.id, username: a.owner.username.slice(0, 40) } : null,
+      };
+    });
+    const range = defaultRange(angles);
+    const start = Math.max(0, Math.min(angles[0].durationSeconds, Number.isFinite(Number(raw.start)) ? Number(raw.start) : range.start));
+    const end = Math.max(start, Math.min(angles[0].durationSeconds, Number.isFinite(Number(raw.end)) ? Number(raw.end) : range.end));
+    if (end - start < 1) throw new Error('too-short');
+    const project: AngleProject = { angles, start, end, cuts: [], audioAngle: Number.isInteger(raw.audioAngle) && raw.audioAngle >= 0 && raw.audioAngle < angles.length ? raw.audioAngle : 0 };
+    project.cuts = normalizeCuts(Array.isArray(raw.cuts) ? raw.cuts : [], project);
+    const dir = dirname(base.file);
+    const stem = `${basename(base.file, extname(base.file))} ${safeFilePart(this.t('anglesWord'))}`;
+    let out = join(dir, `${stem}.mp4`);
+    for (let n = 2; existsSync(out); n++) out = join(dir, `${stem} ${n}.mp4`);
+    const plan = angleExportArgs(project, out);
+    const progress = (percent: number) => this.broadcast('clips:trimProgress', { id: 'angles', percent });
+    await runFfmpeg(plan.args.slice(1), Math.max(120000, plan.outputSeconds * 20000), { totalSeconds: plan.outputSeconds, progress });
+    const info = await probe(out);
+    const thumbsDir = join(app.getPath('userData'), 'thumbs');
+    mkdirSync(thumbsDir, { recursive: true });
+    const thumb = join(thumbsDir, `${basename(out, '.mp4')}.jpg`);
+    const thumbOk = await makeThumbnail(out, thumb);
+    const clip: Clip = {
+      id: randomUUID(),
+      file: out,
+      thumb: thumbOk ? thumb : null,
+      title: `${base.title} · ${this.t('anglesCount', { count: angles.length })}`.slice(0, 150),
+      game: base.game,
+      createdAt: new Date().toISOString(),
+      durationSeconds: info.durationSeconds ?? plan.outputSeconds,
+      sizeBytes: statSync(out).size,
+      width: info.width,
+      height: info.height,
+      sessionId: base.sessionId,
+      upload: null,
+      angles: angles.map((a) => ({ title: a.title, own: a.own, owner: a.owner ?? null })),
+    };
+    this.library.add(clip);
+    log(`víc úhlů: ${out} (${angles.length} úhly, ${plan.segments.length} úseků, ${plan.outputSeconds.toFixed(1)} s)`);
+    return clip;
+  }
+
   /**
    * GIF z úseku klipu (nejvýš GIF_MAX_SECONDS s) - soubor vedle klipu,
    * do knihovny nepatří (jsou v ní jen videa). Vrací cestu k souboru.
@@ -3944,8 +4069,8 @@ class KineApp {
       const win = BrowserWindow.fromWebContents(e.sender);
       return !!win && win.webContents.getURL().endsWith('capture.html');
     };
-    ipcMain.on('capture:chunk', (e, generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' | 'pip' = 'av') => {
-      if (isCaptureSender(e)) this.capture.handleChunk(generation, data, kind === 'mic' ? 'mic' : kind === 'cam' ? 'cam' : kind === 'pip' ? 'pip' : 'av');
+    ipcMain.on('capture:chunk', (e, generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' | 'pip' | 'chat' = 'av') => {
+      if (isCaptureSender(e)) this.capture.handleChunk(generation, data, kind === 'mic' ? 'mic' : kind === 'cam' ? 'cam' : kind === 'pip' ? 'pip' : kind === 'chat' ? 'chat' : 'av');
     });
     ipcMain.on('capture:liveChunk', (e, generation: number, data: ArrayBuffer) => {
       if (isCaptureSender(e)) this.live.handleChunk(generation, data);
@@ -4073,6 +4198,27 @@ class KineApp {
       const clip = this.library.get(String(id));
       if (clip && this.inClipsDir(clip.file)) shell.showItemInFolder(clip.file);
     });
+    // „Odkaz“ u klipu, který se právě nahrává: zkopírovat, až bude nahraný.
+    ipcMain.handle('clips:copyLinkWhenDone', (_e, id: unknown) => {
+      const clip = this.library.get(String(id));
+      if (!clip) return false;
+      if (clip.upload?.state === 'done') {
+        clipboard.writeText(clip.upload.url);
+        return true;
+      }
+      this.copyLinkOnDone.add(clip.id);
+      return false;
+    });
+    // Lidi pro spolupráci (vzájemný odběr) - okno nahrání si je načte, když je přihlášený.
+    ipcMain.handle('kine:collabCandidates', async () => {
+      if (!this.auth.current()) return [];
+      try {
+        return (await this.kineApi.collabCandidates?.()) ?? [];
+      } catch (e) {
+        log(`spolupráce: seznam lidí nejde načíst: ${(e as Error).message}`);
+        return [];
+      }
+    });
     ipcMain.handle('clips:upload', (_e, requests: unknown) => {
       // Hráč klikl Nahrát (knihovna, přehrávač, "Nahrát hned"): jede hned, i když se zrovna hraje.
       this.uploader.enqueue(sanitizeUploadRequests(requests, this.settings.get()), { now: true });
@@ -4117,6 +4263,29 @@ class KineApp {
     ipcMain.handle('clips:discordFile', (_e, file: string, title: string) => this.shareFileToDiscord(String(file ?? ''), String(title ?? '')));
     ipcMain.handle('clips:favorite', (_e, id: string, favorite: boolean) => this.library.update(id, { favorite: Boolean(favorite) }));
     ipcMain.handle('clips:merge', (_e, ids: string[]) => this.mergeSelected(Array.isArray(ids) ? ids.map(String) : []));
+    // Víc úhlů (Úpravy -> Víc úhlů): úhly ze souboru / z knihovny / z Kine, sladění, export.
+    ipcMain.handle('angles:fromClip', (_e, id: unknown) => {
+      const clip = this.library.get(String(id));
+      if (!clip) throw new Error('not found');
+      return this.angles.info(clip.file, { title: clip.title, own: true });
+    });
+    ipcMain.handle('angles:pickFile', async () => {
+      // Zkouška (bez dialogu): soubor z proměnné prostředí.
+      const testFile = TEST_MODE ? process.env.KINE_TEST_ANGLE_FILE : undefined;
+      let file = testFile ?? null;
+      if (!file) {
+        const win = this.settingsWindow && !this.settingsWindow.isDestroyed() ? this.settingsWindow : undefined;
+        const res = await (win ? dialog.showOpenDialog(win, angleDialog(this.t('anglesPickTitle'))) : dialog.showOpenDialog(angleDialog(this.t('anglesPickTitle'))));
+        if (res.canceled || !res.filePaths[0]) return null;
+        file = res.filePaths[0];
+      }
+      this.angles.allowPicked(file);
+      return this.angles.info(file, { title: basename(file, extname(file)), own: false });
+    });
+    ipcMain.handle('angles:fromKine', (_e, link: unknown) => this.angles.fromKine(String(link ?? '')));
+    ipcMain.handle('angles:sync', (_e, base: AngleInfo, other: AngleInfo) => this.angles.sync(base, other));
+    ipcMain.handle('angles:nearby', (_e, id: unknown) => this.nearbyClips(String(id)));
+    ipcMain.handle('angles:export', (_e, id: unknown, project: AngleProject) => this.exportAngles(String(id), project));
     ipcMain.handle('clips:gif', (_e, id: string, range: { start: number; end: number }) => this.gifFromClip(id, range ?? { start: 0, end: 0 }));
     ipcMain.handle('clips:revealFile', (_e, file: string) => this.revealFile(file));
     ipcMain.handle('clips:exportSocial', (_e, id: string, req: SocialExportIpcRequest) => this.exportSocialClip(String(id), req));

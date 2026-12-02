@@ -62,6 +62,8 @@ type Running = {
 
 export type UploaderEvent =
   | { type: 'done'; clip: Clip; url: string }
+  /** Pozvánky ke spolupráci: komu odešly a komu ne (a proč). */
+  | { type: 'collab'; clip: Clip; invited: string[]; failed: { username: string; reason: string }[] }
   /** Kine video zpracovala - teď je vidět v seznamech i pro ostatní. */
   | { type: 'ready'; clip: Clip; url: string }
   | { type: 'error'; clip: Clip; message: string }
@@ -118,6 +120,8 @@ export class Uploader {
       releaseFile?: (clip: Clip) => void;
       /** Kapitoly videa na Kine (značky z nahrávky zápasu); prázdné = žádné. */
       chapters?: (clip: Clip) => { time: number; title: string }[];
+      /** Text pozvánky ke spolupráci (v jazyce appky). */
+      collabMessage?: (title: string) => string;
     }
   ) {}
 
@@ -563,6 +567,20 @@ export class Uploader {
     const url = `${api.siteUrl()}/watch/${id}`;
     // Nahrané - ale Kine ho ještě zpracovává; vidět bude až po 'ready' (watchReady).
     library.setUpload(clip.id, { state: 'done', videoId: id, url, ready: false });
+
+    // Spolupráce (jako na YouTube): pozvánky hned po uložení - video je do přijetí soukromé (hlídá Kine).
+    const collaborators = request.collaborators ?? [];
+    if (collaborators.length > 0 && api.inviteCollaborators) {
+      const title = (request.title ?? clip.title).trim() || clip.title;
+      try {
+        const r = await api.inviteCollaborators(id, collaborators.map((c) => c.id), this.deps.collabMessage?.(title) ?? title);
+        this.deps.log(`spolupráce: pozváno ${r.invited.join(', ') || 'nikdo'}${r.failed.length ? `, nepovedlo se ${r.failed.map((f) => `${f.username} (${f.reason})`).join(', ')}` : ''}`);
+        this.emit({ type: 'collab', clip: this.deps.library.get(clip.id) ?? clip, invited: r.invited, failed: r.failed });
+      } catch (e) {
+        this.deps.log(`spolupráce: pozvánky se nepovedly: ${(e as Error).message}`);
+        this.emit({ type: 'collab', clip: this.deps.library.get(clip.id) ?? clip, invited: [], failed: collaborators.map((c) => ({ username: c.username, reason: 'error' })) });
+      }
+    }
 
     // Náhled z appky jako náhled na Kine (stejná karta tady i tam). Když to nejde, video zůstane s náhledem od Kine.
     const wantThumb = request.thumbnail ?? settings.uploadThumbnail;

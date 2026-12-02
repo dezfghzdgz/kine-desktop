@@ -1,5 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AudioLevels, CaptureCommand, CaptureEvent, CaptureSourceOption, Clip, DisplayInfo, PreviewFrameInfo, PreviewKind, GameSource, LiveAfterStream, LiveQuality, LiveStatus, ProcessInfo, ResourceUsage, Settings, Status, UploadRequest, Visibility } from '../shared/types';
+import type { AngleInput, AngleProject } from '../shared/angles';
+
+/** Úhel pro okno Víc úhlů (jako angleEditor.AngleInfo). */
+type AngleInfo = AngleInput & { startedAt: number | null };
 
 /**
  * Most mezi stránkami a hlavním procesem. Stránky nemají Node ani
@@ -37,6 +41,18 @@ const kine = {
   openClip: (id: string): Promise<string> => ipcRenderer.invoke('clips:open', id),
   revealClip: (id: string): Promise<void> => ipcRenderer.invoke('clips:reveal', id),
   uploadClips: (requests: UploadRequest[]): Promise<void> => ipcRenderer.invoke('clips:upload', requests),
+  /** Odkaz na klip, který se nahrává: zkopíruje se, až bude nahraný (true = už je, zkopírováno hned). */
+  copyLinkWhenDone: (id: string): Promise<boolean> => ipcRenderer.invoke('clips:copyLinkWhenDone', id),
+  /** Víc úhlů: úhel z klipu v knihovně / ze souboru (dialog) / z odkazu na Kine; sladění; klipy z podobné doby; export. */
+  anglesFromClip: (id: string): Promise<AngleInfo> => ipcRenderer.invoke('angles:fromClip', id),
+  anglesPickFile: (): Promise<AngleInfo | null> => ipcRenderer.invoke('angles:pickFile'),
+  anglesFromKine: (link: string): Promise<AngleInfo> => ipcRenderer.invoke('angles:fromKine', link),
+  anglesSync: (base: AngleInfo, other: AngleInfo): Promise<{ offset: number; source: 'audio' | 'time' | 'none'; confidence: number }> => ipcRenderer.invoke('angles:sync', base, other),
+  anglesNearby: (id: string): Promise<{ id: string; title: string; createdAt: string; durationSeconds: number; thumb: string | null }[]> => ipcRenderer.invoke('angles:nearby', id),
+  anglesExport: (id: string, project: AngleProject): Promise<Clip> => ipcRenderer.invoke('angles:export', id, project),
+  onAnglesProgress: (cb: (p: { phase: 'prepare' | 'download'; percent: number }) => void) => on('angles:progress', cb),
+  /** Lidi, které jde přizvat ke spolupráci (vzájemný odběr na Kine). */
+  collabCandidates: (): Promise<{ id: string; username: string; avatarUrl: string | null }[]> => ipcRenderer.invoke('kine:collabCandidates'),
   /** Zrušit nahrávání klipu (klip zůstane nenahraný). */
   cancelUpload: (id: string): Promise<boolean> => ipcRenderer.invoke('clips:cancelUpload', id),
   /** Zkusit nahrát znovu od začátku (hned, i během hraní). */
@@ -55,7 +71,7 @@ const kine = {
       mode: 'new' | 'replace';
       vertical?: 'left' | 'center' | 'right' | 'blur';
       cropPos?: number | null;
-      audio?: 'mix' | 'game' | 'mic' | 'none';
+      audio?: 'mix' | 'none' | 'game' | 'mic' | 'chat' | 'game+mic' | 'game+chat' | 'mic+chat';
       speed?: number;
       overlays?: { kind: 'text' | 'image' | 'gif'; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null }[] | null;
       text?: { png: Uint8Array; position: 'top' | 'center' | 'bottom' } | null;
@@ -235,7 +251,7 @@ const kineCapture = {
   platform: process.platform,
   onCommand: (cb: (c: CaptureCommand) => void) => on<CaptureCommand>('capture:command', cb),
   /** Kousek proudu: 'av' (obraz + zvuk hry, výchozí) nebo 'mic' (samostatný proud mikrofonu). */
-  chunk: (generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' | 'pip' = 'av') => ipcRenderer.send('capture:chunk', generation, data, kind),
+  chunk: (generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' | 'pip' | 'chat' = 'av') => ipcRenderer.send('capture:chunk', generation, data, kind),
   /** Kousek proudu živého vysílání (generace vysílání). */
   liveChunk: (generation: number, data: ArrayBuffer) => ipcRenderer.send('capture:liveChunk', generation, data),
   event: (event: CaptureEvent) => ipcRenderer.send('capture:event', event),

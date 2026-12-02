@@ -80,6 +80,10 @@ export type UploadOptions = {
   isAiGenerated?: boolean;
   /** Poslat náhled klipu z appky jako vlastní náhled na Kine (jinak si Kine vezme snímek sama). */
   thumbnail?: boolean;
+  /** Po nahrání zkopírovat odkaz do schránky (tlačítko „Odkaz“ u nenahraného klipu - pro Discord). */
+  copyLink?: boolean;
+  /** Spolupráce (jako na YouTube): pozvat tyhle lidi - video se po přijetí ukáže i na jejich kanálech. Nejvýš 3. */
+  collaborators?: { id: string; username: string }[];
 };
 
 /** Požadavek na nahrání jednoho klipu (knihovna, okýnko po hře, automaticky po hře). */
@@ -408,11 +412,16 @@ export type Clip = {
   /** S čím se klip nahrává / nahrál (ať se po restartu appky neztratí hashtagy a spol.). */
   uploadOptions?: UploadRequest;
   /**
+   * Video z víc úhlů (Úpravy -> Víc úhlů): ze kterých klipů se složilo. Autoři klipů z Kine
+   * se při nahrání nabídnou jako spolutvůrci (spolupráce jako na YouTube).
+   */
+  angles?: { title: string; own: boolean; owner?: { id: string; username: string } | null }[];
+  /**
    * Zvukové stopy v souboru, v pořadí: 'mix' (hra + mikrofon), 'game', 'mic'.
    * Starší klipy to nemají (jedna stopa). Podle toho jde v úpravách vybrat,
    * jestli klip uložit jen se zvukem hry, jen s mikrofonem, nebo se vším.
    */
-  audioTracks?: ('mix' | 'game' | 'mic')[];
+  audioTracks?: ('mix' | 'game' | 'mic' | 'chat')[];
   /** Klip zmenšený (Klipy -> úložiště): jakou úrovní, kdy a kolik měl předtím. */
   compressed?: { level: 'light' | 'medium' | 'strong'; at: string; originalBytes: number };
   /**
@@ -705,6 +714,10 @@ export type CaptureEvent =
       micLatencyMs?: number;
       /** O kolik je zvuk hry v proudu obrazu pozadu (ms) - jen když jde přímo z Windows přes pomocníka. */
       systemLatencyMs?: number;
+      /** Běží vedle i proud hlasového chatu (chat z jiného výstupu zvlášť - samostatná stopa)? */
+      chat?: boolean;
+      /** O kolik je záznam chatu pozadu (ms) - náskok přehrávání kousků z pomocníka. */
+      chatLatencyMs?: number;
       /** Je v počítači hardwarový kodér H.264 (podle WebCodecs)? null = nejde zjistit. */
       hwEncoder?: boolean | null;
       /** Snímky za sekundu, se kterými se opravdu nahrává (bez hardwarového kodéru nejvýš 30). */

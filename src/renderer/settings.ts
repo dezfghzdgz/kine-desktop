@@ -20,6 +20,7 @@ import { VOICE_COMMANDS, VOICE_PHRASE_TEXT, type VoiceCommandId } from '../share
 import { VOICE_CUSTOM_MAX, VOICE_ENROLL_SECONDS, VOICE_ENROLL_TAKES, newCustomId, normalizePhraseText } from '../shared/voiceCustom';
 import { VoiceTap } from './voiceTap';
 import { openSocialExport } from './socialExport';
+import { openAngleEditor } from './angles';
 import { validateUsername } from '../shared/username';
 
 /**
@@ -4116,7 +4117,7 @@ function audioPanel(win: boolean) {
           { id: 'gain', help: t('audioGainHint') }
         )
       : null,
-    settings.microphone && settings.systemAudio ? checkbox('separateMicTrack', t('separateMicTrack'), { help: t('separateMicTrackHint'), icon: 'sliders' }) : null,
+    settings.systemAudio && (settings.microphone || settings.chatAudio) ? checkbox('separateMicTrack', t('separateMicTrack'), { help: t('separateMicTrackHint'), icon: 'sliders' }) : null,
     offsetSlider()
   );
 }
@@ -4420,17 +4421,38 @@ function renderGames() {
  * hashtagy, viditelnost, kategorie…), nebo rovnou s výchozím, když si to
  * hráč tak nastavil (uploadAsk = false). `force` = dialog vždycky (⚙).
  */
-function startUpload(list: Clip[], force = false) {
+/**
+ * „Odkaz“ u klipu: nahraný = do schránky hned; nahrává se = zkopíruje se po nahrání;
+ * nenahraný = okno nahrání (s upozorněním, že soukromé video kamarádi neotevřou) a po nahrání do schránky.
+ */
+function copyClipLink(clip: Clip) {
+  if (clip.upload?.state === 'done') {
+    void kine.copyText(clip.upload.url);
+    showShareNote(clip.id, t('linkCopied'), 'ok');
+    return;
+  }
+  if (clip.upload?.state === 'queued' || clip.upload?.state === 'uploading' || clip.upload?.state === 'paused') {
+    void kine.copyLinkWhenDone(clip.id).then((now) => showShareNote(clip.id, now ? t('linkCopied') : t('linkCopyWhenDone'), 'ok'));
+    return;
+  }
+  startUpload([clip], true, { copyLink: true });
+}
+
+function startUpload(list: Clip[], force = false, extra: { copyLink?: boolean } = {}) {
   if (list.length === 0) return;
-  if (!settings.uploadAsk && !force) {
+  if (!settings.uploadAsk && !force && !extra.copyLink) {
     void kine.uploadClips(list.map((c): UploadRequest => ({ clipId: c.id, visibility: settings.visibility })));
     return;
   }
+  const single = list.length === 1 ? list[0] : null;
   openUploadDialog({
     clips: list,
     settings,
     t,
     askToggle: true,
+    copyLink: extra.copyLink,
+    // Spolupráce jen u jednoho klipu a s účtem; víc úhlů předvyplní autory klipů z Kine.
+    collab: single && status.account ? { candidates: kine.collabCandidates().catch(() => []), preset: single.angles?.filter((a) => a.owner && !a.own).map((a) => ({ id: a.owner!.id, username: a.owner!.username })) } : undefined,
     onConfirm: (requests, opts) => {
       if (opts.askNextTime !== settings.uploadAsk) update({ uploadAsk: opts.askNextTime });
       void kine.uploadClips(requests);
@@ -4738,9 +4760,7 @@ function showClip(clip: Clip, edit = false) {
       void kine.setPlayerClip(null);
     },
     neighbors: neighborsOf,
-    onCopyLink: (c) => {
-      if (c.upload?.state === 'done') void kine.copyText(c.upload.url);
-    },
+    onCopyLink: (c) => copyClipLink(clips.find((x) => x.id === c.id) ?? c),
     // Hlavička přehrávače přímo u klipu: hvězdička (oblíbené) a Nahrát na Kine (dialog jako na kartě).
     onFavorite: (c, favorite) => void kine.setFavorite(c.id, favorite),
     onUpload: (c) => startUpload([clips.find((x) => x.id === c.id) ?? c]),
@@ -4764,6 +4784,23 @@ function showClip(clip: Clip, edit = false) {
         reveal: (file) => void kine.revealFile(file),
         copy: (text) => kine.copyText(text),
         openUrl: (url) => void kine.openExternal(url),
+      }),
+    // Víc úhlů: klip kamaráda ze stejné chvíle, sladění podle zvuku, střihy, nový klip.
+    onAngles: (c) =>
+      openAngleEditor({
+        clip: clips.find((x) => x.id === c.id) ?? c,
+        t,
+        api: {
+          fromClip: (id) => kine.anglesFromClip(id),
+          pickFile: () => kine.anglesPickFile(),
+          fromKine: (link) => kine.anglesFromKine(link),
+          sync: (a, b) => kine.anglesSync(a, b),
+          nearby: (id) => kine.anglesNearby(id),
+          export: (id, project) => kine.anglesExport(id, project),
+          onProgress: (cb) => kine.onTrimProgress(cb),
+          onDownload: (cb) => kine.onAnglesProgress(cb),
+        },
+        onDone: (made) => showClip(made),
       }),
     // Kamera zvlášť přetažená v obraze - poloha se uloží ke klipu (i mimo úpravy).
     onCameraLayout: (c, layout) => kine.setClipCamera(c.id, layout),
@@ -5414,14 +5451,14 @@ function clipCard(clip: Clip): HTMLElement {
     // Vedlejší akce vpravo jen ikonkami: odkaz, Kine, Discord, složka, přejmenovat, smazat.
     const tools = h('div', { class: 'card-tools' });
     if (clip.upload?.state === 'done') {
-      const url = clip.upload.url;
       tools.append(
         iconBtn('external', t('libraryOpenOnKine'), () => void kine.openOnKine(clip.id), 'open-on-kine'),
-        iconBtn('link', t('libraryCopyLink'), () => {
-          void kine.copyText(url);
-          showShareNote(clip.id, t('linkCopied'), 'ok');
-        }, 'copy-link')
+        iconBtn('link', t('libraryCopyLink'), () => copyClipLink(clip), 'copy-link')
       );
+    } else if (status.account && clip.kind !== 'recording') {
+      // Odkaz i u nenahraného klipu: nahraje se a odkaz se sám zkopíruje (pro Discord).
+      const busy = clip.upload?.state === 'queued' || clip.upload?.state === 'uploading' || clip.upload?.state === 'paused';
+      tools.append(iconBtn('link', busy ? t('libraryCopyLinkWhenDone') : t('libraryUploadCopyLink'), () => copyClipLink(clip), 'copy-link'));
     }
     // Discord: nahraný klip jako odkaz, nenahraný rovnou jako soubor (do 10 MB); větší nejdřív na Kine.
     if (settings.discordWebhook) {

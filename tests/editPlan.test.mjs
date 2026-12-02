@@ -480,3 +480,90 @@ test('kopie k nahrání: jen první zvuková stopa (firstAudioOnly), bez zvuku m
   const muted = trimArgs('in.mp4', 'out.mp4', { start: 0, end: 10, mute: true, videoMbps: 8, audioTracks: ['mix', 'game'], firstAudioOnly: true, webm: false });
   assert.ok(muted.args.includes('-an'));
 });
+
+import { choiceSources, choiceFrom } from '../dist/esm/editPlan.js';
+import { chatPlayed } from '../dist/esm/segments.js';
+import { spawnSync } from 'node:child_process';
+
+test('hlasový chat zvlášť: čtyři stopy (vše, hra, mikrofon, chat), chat s hlasitostí hry a vlastním posunem', () => {
+  const args = clipMuxArgs({ videoList: 'v.txt', hasSystemAudio: true, micList: 'm.txt', micOffsetMs: 0, chatList: 'c.txt', chatOffsetMs: -70, systemGain: 0.9, separateTracks: true, container: 'mp4', output: 'o.mp4', durationSeconds: 10 });
+  assert.equal(args.filter((a) => a === '-i').length, 3);
+  assert.equal(args[args.indexOf('c.txt') - 1], '-i');
+  const fc = args[args.indexOf('-filter_complex') + 1];
+  assert.match(fc, /\[2:a\]aresample=[^,]*,volume=0\.90,atrim=start=0\.070,asetpts=PTS-STARTPTS,aformat=[^,]*,asplit=2\[c1\]\[c2\]/);
+  assert.match(fc, /\[g1\]\[m1\]\[c1\]amix=inputs=3:/);
+  assert.deepEqual(mapsOf(args), ['0:v:0', '[mix]', '[g2]', '[m2]', '[c2]']);
+  for (const [i, name] of ['Game + mic + chat', 'Game', 'Mic', 'Voice chat'].entries()) assert.ok(args.join('\u0001').includes(`-metadata:s:a:${i}\u0001handler_name=${name}`), name);
+  assert.deepEqual(clipAudioTracks(true, true, true, true), ['mix', 'game', 'mic', 'chat']);
+  assert.deepEqual(clipAudioTracks(true, false, true, true), ['mix', 'game', 'chat']);
+  assert.deepEqual(clipAudioTracks(true, true, false, true), ['mix']);
+  // Bez mikrofonu: chat je druhý vstup.
+  const noMic = clipMuxArgs({ videoList: 'v.txt', hasSystemAudio: true, chatList: 'c.txt', separateTracks: true, container: 'webm', output: 'o.webm', durationSeconds: 10 });
+  assert.match(noMic[noMic.indexOf('-filter_complex') + 1], /\[1:a\]aresample=.*\[c1\]\[c2\]/);
+  assert.deepEqual(mapsOf(noMic), ['0:v:0', '[mix]', '[g2]', '[c2]']);
+});
+
+test('úprava klipu se chatem: dvojice zdrojů se smíchá do jedné stopy (bez chatu / bez mého hlasu)', () => {
+  const layout = ['mix', 'game', 'mic', 'chat'];
+  assert.deepEqual(trimAudioPlan(layout, 'chat'), { maps: ['-map', '0:a:3'], tracks: ['chat'] });
+  const noChat = trimAudioPlan(layout, 'game+mic');
+  assert.deepEqual(noChat.maps, ['-map', '[amix]']);
+  assert.deepEqual(noChat.tracks, ['mix']);
+  assert.match(noChat.mix, /^\[0:a:1\]\[0:a:2\]amix=inputs=2:.*\[amix\]$/);
+  assert.deepEqual(choiceSources('mic+chat'), ['mic', 'chat']);
+  assert.equal(choiceSources('mix'), null);
+  assert.equal(choiceFrom(['game', 'mic'], ['game', 'mic', 'chat']), 'game+mic');
+  assert.equal(choiceFrom(['chat', 'game'], ['game', 'chat']), 'mix');
+  assert.equal(choiceFrom([], ['game', 'mic']), 'none');
+  // Do trimArgs: bez vrstev zvuk vlastním -filter_complex (obraz dál -vf), rychlost uvnitř filtru (ne -af).
+  const plan = trimArgs('in.mp4', 'out.mp4', { start: 0, end: 4, mute: false, audio: 'game+mic', audioTracks: layout, speed: 2, vertical: 'center', sourceWidth: 1920, sourceHeight: 1080 });
+  const a = plan.args;
+  assert.ok(a.includes('-vf'));
+  assert.match(a[a.indexOf('-filter_complex') + 1], /amix=inputs=2:.*,atempo=2\[amix\]$/);
+  assert.ok(!a.includes('-af'));
+  assert.deepEqual(plan.tracks, ['mix']);
+  // S vrstvou (text): smíchání jde do stejného filtru jako obraz.
+  const layered = trimArgs('in.mp4', 'out.mp4', { start: 0, end: 4, mute: false, audio: 'game+chat', audioTracks: layout, overlay: { file: 't.png', position: 'top' } });
+  const fc = layered.args[layered.args.indexOf('-filter_complex') + 1];
+  assert.match(fc, /\[vout\];\[0:a:1\]\[0:a:3\]amix=inputs=2:.*\[amix\]$/);
+  assert.equal(layered.args.filter((x) => x === '-filter_complex').length, 1);
+});
+
+test('chat v klipu jen když v jeho době hrál (jinak by klip měl tichou stopu)', () => {
+  const video = [{ startWall: 10000, endWall: 12000 }, { startWall: 12000, endWall: 14000 }];
+  assert.equal(chatPlayed(video, [{ chatSpans: [{ from: 13000, to: null }] }]), true);
+  assert.equal(chatPlayed(video, [{ chatSpans: [{ from: 1000, to: 9000 }] }]), false);
+  assert.equal(chatPlayed(video, [{ chatSpans: [{ from: 1000, to: 10500 }] }]), true);
+  assert.equal(chatPlayed(video, [{}]), false);
+  assert.equal(chatPlayed([], [{ chatSpans: [{ from: 0, to: null }] }]), false);
+});
+
+test('chat doopravdy: ffmpeg slepí hru (440 Hz) + chat (660 Hz) do tří stop a "jen hra" chat vyhodí', { skip: !existsSync(FFMPEG) && 'ffmpeg-static chybí', timeout: 120000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kine-chat-'));
+  const run = (args) => execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...args]);
+  run(['-f', 'lavfi', '-i', 'color=c=blue:s=320x180:r=30:d=4', '-f', 'lavfi', '-i', 'sine=f=440:d=4', '-c:v', 'libvpx', '-c:a', 'libopus', '-shortest', join(dir, 'v.webm')]);
+  run(['-f', 'lavfi', '-i', 'sine=f=660:d=4', '-c:a', 'libopus', join(dir, 'c.webm')]);
+  writeFileSync(join(dir, 'v.txt'), `ffconcat version 1.0\nfile '${join(dir, 'v.webm')}'\nduration 4.000\n`);
+  writeFileSync(join(dir, 'c.txt'), `ffconcat version 1.0\nfile '${join(dir, 'c.webm')}'\nduration 4.000\n`);
+  const out = join(dir, 'clip.webm');
+  run(clipMuxArgs({ videoList: join(dir, 'v.txt'), hasSystemAudio: true, chatList: join(dir, 'c.txt'), chatOffsetMs: 0, separateTracks: true, container: 'webm', output: out, durationSeconds: 4 }).slice(2));
+  const level = (file, stream, hz) => {
+    const r = spawnSyncSafe(FFMPEG, ['-hide_banner', '-i', file, '-map', `0:a:${stream}`, '-af', `bandpass=f=${hz}:width_type=h:w=40,volumedetect`, '-f', 'null', '-']);
+    const m = /mean_volume:\s*(-?\d+(?:\.\d+)?) dB/.exec(r);
+    return m ? Number(m[1]) : -100;
+  };
+  // Stopy: 0 = hra + chat, 1 = hra, 2 = chat.
+  assert.ok(level(out, 0, 440) > -40 && level(out, 0, 660) > -40, 'smíchaná: obojí');
+  assert.ok(level(out, 1, 660) < level(out, 1, 440) - 15, 'stopa hry bez chatu');
+  assert.ok(level(out, 2, 440) < level(out, 2, 660) - 15, 'stopa chatu bez hry');
+  // Úprava "jen hra" (bez chatu) z klipu.
+  const trimmed = join(dir, 'trim.mp4');
+  const plan = trimArgs(out, trimmed, { start: 0.5, end: 3.5, mute: false, audio: 'game', audioTracks: ['mix', 'game', 'chat'], videoMbps: 2 });
+  run(plan.args.filter((x, i, arr) => !(x === '-progress' || arr[i - 1] === '-progress' || x === '-nostats' || x === '-y')));
+  assert.ok(level(trimmed, 0, 660) < level(trimmed, 0, 440) - 15, 'uloženo bez chatu');
+});
+
+function spawnSyncSafe(cmd, args) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 60000 });
+  return String(r.stderr ?? '') + String(r.stdout ?? '');
+}

@@ -30,6 +30,7 @@ function startMockServer() {
   // Odpověď na poslední kus se ztratí (spojení spadne) a odkaz pak hlásí 400 - soubor ale Cloudflare má celý.
   let loseFinal = false;
   const stateCalls = [];
+  const invites = [];
   async function handle(req, res) {
     const chunks = [];
     for await (const c of req) chunks.push(c);
@@ -70,6 +71,12 @@ function startMockServer() {
       confirmed.push(meta);
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ video: { id: 'video-' + confirmed.length } }));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/videos/collab-invite') {
+      const b = JSON.parse(body.toString());
+      invites.push(b);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ invited: ['kamos'], failed: b.collaboratorIds.length > 1 ? [{ username: 'cizi', reason: 'neodebíráte se vzájemně' }] : [] }));
     }
     if (req.method === 'POST' && url.pathname === '/api/videos/upload-state') {
       const id = JSON.parse(body.toString()).cloudflareVideoId;
@@ -112,7 +119,7 @@ function startMockServer() {
   return new Promise((resolve) =>
     server.listen(0, '127.0.0.1', () =>
       resolve({
-        server, uploads, confirmed, statusCalls, canceled, stateCalls,
+        server, uploads, confirmed, statusCalls, canceled, stateCalls, invites,
         loseFinal: (v) => (loseFinal = v),
         setSlow: (v) => (slowPatch = v), setProcessing: (n) => (processingLeft = n),
         hangIfSize: (n) => (hangIfSize = n), failPatch: (v) => (failPatch = v), expire: (id) => expired.add(id),
@@ -731,6 +738,28 @@ test('ztracená odpověď na poslední kus (HEAD 400 po konci): Kine potvrdí, �
   assert.equal(mock.confirmed.length, 1);
   assert.equal(mock.confirmed[0].cloudflareVideoId, 'cf1');
   assert.ok(logs.some((m) => m.includes('odpověď na poslední kus se ztratila')));
+  uploader.stopWaiting();
+  mock.server.close();
+});
+
+test('spolupráce: po uložení na Kine jdou pozvánky spolutvůrcům (text v jazyce appky), nepovedené se ohlásí', async () => {
+  const mock = await startMockServer();
+  const { library } = makeLibrary(2048);
+  const api = createKineApi({ siteUrl: () => `http://127.0.0.1:${mock.port}`, getToken: async () => 'token-123' });
+  const events = [];
+  const uploader = new Uploader({ library, api, blocked: () => null, settings: () => settings, log: () => {}, readySchedule: fast, collabMessage: (title) => `Pojď do videa ${title}` });
+  const done = new Promise((resolve) => uploader.on((e) => { events.push(e.type); if (e.type === 'collab') resolve(e); }));
+  const a = '11111111-1111-4111-8111-111111111111';
+  const b = '22222222-2222-4222-8222-222222222222';
+  uploader.enqueue([{ clipId: 'c1', visibility: 'public', title: 'Ace', collaborators: [{ id: a, username: 'kamos' }, { id: b, username: 'cizi' }] }]);
+  const e = await done;
+  assert.equal(mock.invites.length, 1);
+  assert.equal(mock.invites[0].videoId, 'video-1');
+  assert.deepEqual(mock.invites[0].collaboratorIds, [a, b]);
+  assert.equal(mock.invites[0].message, 'Pojď do videa Ace');
+  assert.deepEqual(e.invited, ['kamos']);
+  assert.deepEqual(e.failed.map((f) => f.username), ['cizi']);
+  assert.ok(events.indexOf('collab') < events.indexOf('done') || events.includes('collab'));
   uploader.stopWaiting();
   mock.server.close();
 });

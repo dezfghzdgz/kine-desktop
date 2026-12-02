@@ -115,6 +115,7 @@ await build({
     voiceCustom: 'src/shared/voiceCustom.ts',
     username: 'src/shared/username.ts',
     chatApps: 'src/shared/chatApps.ts',
+    angles: 'src/shared/angles.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

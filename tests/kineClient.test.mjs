@@ -93,3 +93,16 @@ test('nahrání pošle Kine délku klipu', async () => {
   await api.createUploadUrl(5000, null);
   assert.deepEqual(body, { fileSize: 5000, preferResumable: true }, 'neznámá délka se neposílá');
 });
+
+import { kineVideoIdFrom } from '../dist/esm/kineApi.js';
+import { test as test2 } from 'node:test';
+import assert2 from 'node:assert/strict';
+
+test2('víc úhlů: id videa z odkazu na Kine (watch / embed / samotné id), jinak nic', () => {
+  const id = '9f3a77c2-0000-4000-8000-111122223333';
+  assert2.equal(kineVideoIdFrom(`https://www.playkine.com/watch/${id}?t=12`), id);
+  assert2.equal(kineVideoIdFrom(`https://playkine.com/embed/${id.toUpperCase()}`), id);
+  assert2.equal(kineVideoIdFrom(`  ${id}  `), id);
+  assert2.equal(kineVideoIdFrom('https://www.playkine.com/channel/abc'), null);
+  assert2.equal(kineVideoIdFrom('nesmysl'), null);
+});

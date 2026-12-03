@@ -182,6 +182,48 @@ export function hotkeyVks(h: Hotkey): number[] {
   ];
 }
 
+/**
+ * Záložní hlídání jednoduché zkratky přes pomocníka (pro hry, které systémové
+ * zkratky blokují): modifikátory, které při ní nesmí být stisknuté navíc.
+ * Alt a Win nikdy (Alt+F4, Alt+F9 v jiných programech, zkratky Windows). U
+ * F-kláves smí být navíc držený Shift nebo Ctrl - ve hrách se tak běží a
+ * plíží, a F9 má klipnout i tehdy; u ostatních kláves (písmena, čísla…) ne,
+ * jinak by třeba Shift+K při psaní spustil zkratku K.
+ */
+export function backupBlockedVks(h: Hotkey): number[] {
+  const fKey = h.keys.length === 1 && /^F([1-9]|1[0-9]|2[0-4])$/.test(h.keys[0]);
+  const never: Modifier[] = fKey ? ['Alt', 'Super'] : ['Ctrl', 'Alt', 'Shift', 'Super'];
+  return never.filter((m) => !h.mods.includes(m)).map((m) => MOD_VK[m]);
+}
+
+/**
+ * Jedna zkratka, dva motory (systémová zkratka + záložní hlídání pomocníkem):
+ * jeden stisk = jedna akce. Druhý motor, který stejný stisk ohlásí do
+ * windowMs, se zahodí; další stisk (i rychle po sobě) už zase platí.
+ */
+export class HotkeyDeduper {
+  private last = new Map<string, { engine: string; at: number; paired: boolean }>();
+
+  constructor(private windowMs = 500) {}
+
+  /** True = provést akci; false = tenhle stisk už ohlásil druhý motor. */
+  accept(id: string, engine: 'system' | 'helper', now = Date.now()): boolean {
+    const last = this.last.get(id);
+    if (last && !last.paired && last.engine !== engine && now - last.at < this.windowMs) {
+      last.paired = true;
+      return false;
+    }
+    this.last.set(id, { engine, at: now, paired: false });
+    return true;
+  }
+
+  /** Stisk z času `at` ohlásil jen jeden motor (druhý se neozval)? Na zápis do deníku. */
+  alone(id: string, at: number): boolean {
+    const last = this.last.get(id);
+    return !!last && last.at === at && !last.paired;
+  }
+}
+
 /** Lidsky čitelný tvar ("Ctrl + Shift + S", "Mouse 5", "F8 + F9", "🎮 View + RB"). */
 export function hotkeyLabel(text: string): string {
   const h = parseHotkey(text);

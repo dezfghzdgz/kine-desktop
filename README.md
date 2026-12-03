@@ -52,8 +52,8 @@ hra běží  ──►  GameWatcher (procesy z pomocníka / tasklist + okno v po
   důvod protestovat.
 - **Rozpoznání hry** (`src/main/gamesParse.ts`, `chooseGame`): vyhrává
   hra, jejíž **okno je v popředí** – to hlídá pomocník
-  (`src/main/winHelper.ts`, jeden dlouho běžící PowerShell s
-  `GetForegroundWindow`), takže CS2 před sebou vyhraje nad Robloxem
+  (`src/main/winHelper.ts` + `src/helper/KineHelper.cs`, jeden dlouho
+  běžící přeložený program s `GetForegroundWindow`), takže CS2 před sebou vyhraje nad Robloxem
   zapomenutým na pozadí. Dál Steam (registr `RunningAppID` + název z
   `appmanifest_<id>.acf`), ~300 známých her podle názvu .exe, hry přidané
   hráčem, a **neznámý program přes celou obrazovku bez rámečku** (tak běží
@@ -485,8 +485,8 @@ src/main/        hlavní proces (Electron, Node)
   live.ts        živé vysílání na Kine: klíč z Kine, ffmpeg -> RTMPS, znovupřipojení, hlídač
   livePlan.ts    čistá část vysílání: adresa, argumenty ffmpeg, průběh, pokusy (test)
   editPlan.ts    čistá část úprav: slepení klipu se stopami zvuku, zkrácení (trimArgs), sestřih, GIF, momenty, rozbor hlavičky ffmpeg (test)
-  winHelper.ts   pomocník pro Windows: podepsaný kine-helper.exe (src/helper/KineHelper.cs), jinak PowerShell + C# přes Add-Type: okno v popředí, procesy, okna, Steam, stav kláves
-  hotkeys.ts     zkratky: systémové (Electron) + složené přes pomocníka
+  winHelper.ts   pomocník pro Windows: podepsaný kine-helper.exe (src/helper/KineHelper.cs), jinak tentýž KineHelper.cs přeložený PowerShellem (winHelperScript.ts): okno v popředí, procesy, okna, Steam, stav kláves
+  hotkeys.ts     zkratky: systémové (Electron) + složené přes pomocníka + záloha jednoduchých přes pomocníka (hry, které systémové zkratky blokují)
   clips.ts       knihovna klipů (index.json ve složce s klipy)
   updater.ts     aktualizace: R2 / GitHub / web Kine jako záloha, stahování až po hře; updaterParse.ts čistá část (test)
   uploader.ts    fronta nahrávání, pauza při hře (test), tus.ts klient (test)
@@ -885,6 +885,29 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   a jednou řadou tlačítek, přehrát / pozastavit, posun kliknutím, ztlumení),
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
+
+## Novinky 0.17.2
+
+- **F9 (a ostatní jednoduché zkratky) i ve hrách, které systémové zkratky blokují** (Golf With
+  Your Friends a další hry na Unity/SDL, které čtou klávesnici přes raw input s
+  `RIDEV_NOHOTKEYS`): na Windows jednoduchou zkratku hlídá navíc i pomocník přes
+  `GetAsyncKeyState` (záloha). Když se ozve systémová zkratka i pomocník, platí první
+  (`HotkeyDeduper`, 500 ms) - jeden stisk = jeden klip. Zálohu nespustí Alt ani Win navíc
+  (Alt+F9 v jiném programu), F-klávesy jdou i s drženým Shiftem/Ctrl (běh, plížení), ostatní
+  klávesy jen s přesnými modifikátory (`KINE_HOTKEY_BLOCK`). V okně appky se záloha nepoužije.
+  Když zkratku zachytí jen záloha, deník to jednou za hru zapíše.
+- **Méně procesoru:**
+  - pomocník pro Windows bez podpisu už neběží jako smyčka v PowerShellu - PowerShell jen přeloží
+    `KineHelper.cs` (stejný kód jako podepsaný `kine-helper.exe`) a pustí ho; hlídání zkratek po
+    30 ms tak skoro nic nestojí. Kdyby se `.cs` nepřeložil, jede původní skript (záloha).
+    Pomocník navíc skončí sám, když appka spadne (hlídá stdin jako exe);
+  - zvuk z výstupu / hlasový chat (`KineLoopback.cs`): buzení po 10 ms místo 5 ms a posílání po
+    ~20 ms místo každého kousku zvlášť - zhruba polovina zpráv do appky a polovina zvukových
+    uzlů ve snímací stránce;
+  - měřáky zvuku bez výstupního zařízení (`sinkId: 'none'`) - Chromium kvůli nim neotevírá
+    zvukový výstup.
+- `KineHelper.cs` jen z mscorlib + System.dll (bez `HashSet` ze System.Core) a bez varování -
+  test to hlídá stejně, jak překládá Add-Type; nový test pouští skript naostro v PowerShellu.
 
 ## Novinky 0.17.1
 

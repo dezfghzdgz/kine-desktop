@@ -59,6 +59,22 @@ namespace KineHelperTests
             fired = Logic.NewlyPressed(new bool[] { true, false, true }, was, chords);
             Check("F8 a F9 naráz", Show(fired) == "0,2", Show(fired));
 
+            // Záložní hlídání jednoduchých zkratek: blokované klávesy na stejném místě jako zkratka.
+            int[][] blocked;
+            int[][] hk = Logic.ParseHotkeys("120;17,120;x;121", ";18,91;;18,a", out blocked);
+            Check("blokované: zarovnané se zkratkami (neplatná se přeskočí i s blokovanými)", Show(hk) == "120;17,120;121" && blocked.Length == 3, Show(hk));
+            Check("blokované: prázdné, Alt+Win, neplatné = nic", blocked[0].Length == 0 && Show(new int[][] { blocked[1] }) == "18,91" && blocked[2].Length == 0, Show(blocked));
+            hk = Logic.ParseHotkeys("120;121", null, out blocked);
+            Check("blokované: bez KINE_HOTKEY_BLOCK", blocked.Length == 2 && blocked[0].Length == 0 && blocked[1].Length == 0, null);
+
+            // Alt+F9 nespustí F9 - ani když se Alt pustí dřív než F9.
+            bool[] poisoned = new bool[1];
+            Check("F9 samotná projde", Logic.Gate(true, false, poisoned, 0), null);
+            Logic.Gate(false, false, poisoned, 0);
+            Check("Alt+F9 neprojde", !Logic.Gate(true, true, poisoned, 0), null);
+            Check("puštěný Alt s drženou F9 pořád nic", !Logic.Gate(true, false, poisoned, 0), null);
+            Check("puštěná F9 = zase čisto", !Logic.Gate(false, false, poisoned, 0) && Logic.Gate(true, false, poisoned, 0), null);
+
             // Celá obrazovka: kryje monitor a nemá titulek.
             Check("fullscreen bez rámečku", Logic.IsFullscreen(1920, 1080, 1920, 1080, 0x10000000), null);
             Check("maximalizované okno s titulkem není fullscreen", !Logic.IsFullscreen(1920, 1080, 1920, 1080, 0x10C00000), null);

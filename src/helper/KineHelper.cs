@@ -1,17 +1,21 @@
 // Pomocník Kine pro Windows (kine-helper.exe).
 //
-// Dělá totéž co PowerShell skript v src/main/winHelper.ts (okno v popředí,
-// běžící programy a hra podle Steamu, zkratky z více kláves, tlačítka myši
-// a ovladače), jen jako samostatný program. Důvod: Inteligentní řízení
-// aplikací (Smart App Control) ve Windows pouští jen podepsaný kód a
-// PowerShell tam běží v omezeném režimu, kde Add-Type nejde - podepsaný
-// kine-helper.exe projde. Do instalátoru se dává jen v podepsaném sestavení
-// (scripts/podpis.mjs); jinak appka používá PowerShell jako dřív.
+// Okno v popředí, běžící programy a hra podle Steamu, zkratky (i záložní
+// hlídání jednoduchých zkratek pro hry, které systémové zkratky blokují),
+// tlačítka myši a ovladače. Stejný kód běží dvěma způsoby:
+//  - jako podepsaný kine-helper.exe (scripts/podpis.mjs) - projde i přes
+//    Inteligentní řízení aplikací (Smart App Control), kde PowerShell běží
+//    v omezeném režimu a Add-Type nejde;
+//  - bez podpisu ho PowerShell přeloží (Add-Type) a pustí Program.Main
+//    (src/main/winHelper.ts) - smyčka tak běží jako přeložený kód, ne jako
+//    pomalý skript. Proto jen věci z mscorlib a System.dll (žádný System.Core).
 //
-// Mluví stejně jako skript - řádky JSON na stdout:
+// Mluví řádky JSON na stdout:
 //   {"t":"ready"}  {"t":"hotkey","i":N}  {"t":"fg",...}  {"t":"procs",...}  {"t":"err","m":"..."}
 // Nastavení z prostředí: KINE_HOTKEYS ("119;17,120" = F8 a Ctrl+F9),
-// KINE_FAST_MS, KINE_FG_MS, KINE_PROC_S (časy podle nastavení výkonu).
+// KINE_HOTKEY_BLOCK (ke každé zkratce klávesy, které nesmí být stisknuté,
+// např. ";18,91" = u Ctrl+F9 ne Alt ani Win), KINE_FAST_MS, KINE_FG_MS,
+// KINE_PROC_S (časy podle nastavení výkonu).
 // Skončí sám, když appka zavře stdin (appka skončila nebo spadla) nebo když
 // už nejde psát na stdout - nezůstane viset na pozadí.
 //
@@ -134,16 +138,16 @@ namespace KineHelper
         /// <summary>Procesy, které mají viditelné okno nahoře.</summary>
         public static uint[] WindowedPids()
         {
-            HashSet<uint> pids = new HashSet<uint>();
+            Dictionary<uint, bool> pids = new Dictionary<uint, bool>();
             EnumWindowsProc callback = delegate(IntPtr hWnd, IntPtr lParam)
             {
-                if (IsWindowVisible(hWnd)) { uint p = 0; GetWindowThreadProcessId(hWnd, out p); if (p != 0) pids.Add(p); }
+                if (IsWindowVisible(hWnd)) { uint p = 0; GetWindowThreadProcessId(hWnd, out p); if (p != 0) pids[p] = true; }
                 return true;
             };
             EnumWindows(callback, IntPtr.Zero);
             GC.KeepAlive(callback);
             uint[] result = new uint[pids.Count];
-            pids.CopyTo(result);
+            pids.Keys.CopyTo(result, 0);
             return result;
         }
 
@@ -170,22 +174,60 @@ namespace KineHelper
         /// <summary>"119;17,120" -> [[119], [17, 120]]; neplatné kusy se přeskočí.</summary>
         public static int[][] ParseChords(string spec)
         {
-            List<int[]> chords = new List<int[]>();
-            if (string.IsNullOrEmpty(spec)) return chords.ToArray();
-            foreach (string group in spec.Split(';'))
+            int[][] blocked;
+            return ParseHotkeys(spec, null, out blocked);
+        }
+
+        /// <summary>Kódy oddělené čárkou; prázdné nebo neplatné = null.</summary>
+        static int[] ParseVks(string group)
+        {
+            if (group == null || group.Trim().Length == 0) return null;
+            List<int> keys = new List<int>();
+            foreach (string part in group.Split(','))
             {
-                if (group.Trim().Length == 0) continue;
-                List<int> keys = new List<int>();
-                bool valid = true;
-                foreach (string part in group.Split(','))
-                {
-                    int vk;
-                    if (int.TryParse(part.Trim(), out vk) && vk > 0) keys.Add(vk);
-                    else { valid = false; break; }
-                }
-                if (valid && keys.Count > 0) chords.Add(keys.ToArray());
+                int vk;
+                if (int.TryParse(part.Trim(), out vk) && vk > 0) keys.Add(vk);
+                else return null;
             }
+            return keys.ToArray();
+        }
+
+        /// <summary>
+        /// Zkratky + ke každé klávesy, které při ní nesmí být stisknuté (KINE_HOTKEY_BLOCK,
+        /// skupiny na stejných místech jako v KINE_HOTKEYS; prázdná = nic). Neplatná zkratka se
+        /// přeskočí i se svými blokovanými; neplatné blokované = žádné.
+        /// </summary>
+        public static int[][] ParseHotkeys(string spec, string blockSpec, out int[][] blocked)
+        {
+            List<int[]> chords = new List<int[]>();
+            List<int[]> blocks = new List<int[]>();
+            if (!string.IsNullOrEmpty(spec))
+            {
+                string[] groups = spec.Split(';');
+                string[] blockGroups = string.IsNullOrEmpty(blockSpec) ? new string[0] : blockSpec.Split(';');
+                for (int g = 0; g < groups.Length; g++)
+                {
+                    int[] keys = ParseVks(groups[g]);
+                    if (keys == null) continue;
+                    chords.Add(keys);
+                    int[] block = g < blockGroups.Length ? ParseVks(blockGroups[g]) : null;
+                    blocks.Add(block ?? new int[0]);
+                }
+            }
+            blocked = blocks.ToArray();
             return chords.ToArray();
+        }
+
+        /// <summary>
+        /// Je zkratka i stisknutá "naostro"? Když se při držených klávesách zkratky stiskla
+        /// blokovaná klávesa (Alt+F9, když zkratka je F9), zkratka se nespustí, dokud se
+        /// její klávesy nepustí - ani když se Alt pustí dřív než F9.
+        /// </summary>
+        public static bool Gate(bool keysDown, bool blockedDown, bool[] poisoned, int i)
+        {
+            if (!keysDown) { poisoned[i] = false; return false; }
+            if (blockedDown) poisoned[i] = true;
+            return !poisoned[i];
         }
 
         /// <summary>Kódy od 0x100000 výš jsou tlačítka ovladače (0x100000 + maska XInput) - viz shared/hotkeys.ts.</summary>
@@ -308,10 +350,10 @@ namespace KineHelper
         }
 
         /// <summary>Množina názvů -> seřazené pole (stejné pořadí pokaždé, ať jde porovnat).</summary>
-        public static string[] Sorted(HashSet<string> set)
+        public static string[] Sorted(ICollection<string> set)
         {
             string[] arr = new string[set.Count];
-            set.CopyTo(arr);
+            set.CopyTo(arr, 0);
             Array.Sort(arr, StringComparer.Ordinal);
             return arr;
         }
@@ -379,9 +421,12 @@ namespace KineHelper
             output = writer;
             WatchStdin();
 
-            int[][] chords = Logic.ParseChords(Environment.GetEnvironmentVariable("KINE_HOTKEYS"));
+            int[][] blocked;
+            int[][] chords = Logic.ParseHotkeys(Environment.GetEnvironmentVariable("KINE_HOTKEYS"), Environment.GetEnvironmentVariable("KINE_HOTKEY_BLOCK"), out blocked);
             bool usePad = Logic.UsesPad(chords);
             bool[] wasDown = new bool[chords.Length];
+            bool[] poisoned = new bool[chords.Length];
+            bool[] down = new bool[chords.Length];
             int pad = 0;
             bool fast = chords.Length > 0;
             int[] timing = Logic.Timing(
@@ -412,12 +457,13 @@ namespace KineHelper
                     if (fast)
                     {
                         if (usePad) pad = Native.PadButtons(tick);
-                        bool[] down = new bool[chords.Length];
                         for (int i = 0; i < chords.Length; i++)
                         {
                             bool all = true;
                             foreach (int vk in chords[i]) { if (!KeyDown(vk, pad)) { all = false; break; } }
-                            down[i] = all;
+                            bool block = false;
+                            if (all) foreach (int vk in blocked[i]) { if (KeyDown(vk, pad)) { block = true; break; } }
+                            down[i] = Logic.Gate(all, block, poisoned, i);
                         }
                         foreach (int i in Logic.NewlyPressed(down, wasDown, chords)) Send("{\"t\":\"hotkey\",\"i\":" + i + "}");
                     }
@@ -457,28 +503,28 @@ namespace KineHelper
                     {
                         // Běžící programy + ty s oknem + hra podle Steamu; názvy se pamatují podle PID.
                         uint[] pids = Native.Pids();
-                        HashSet<uint> seen = new HashSet<uint>();
-                        HashSet<string> exes = new HashSet<string>(StringComparer.Ordinal);
+                        Dictionary<uint, bool> seen = new Dictionary<uint, bool>();
+                        Dictionary<string, bool> exes = new Dictionary<string, bool>(StringComparer.Ordinal);
                         foreach (uint p in pids)
                         {
-                            seen.Add(p);
+                            seen[p] = true;
                             string n;
                             if (!names.TryGetValue(p, out n)) { n = Native.ExeName(p); names[p] = n; }
-                            if (n.Length > 0) exes.Add(n.ToLowerInvariant());
+                            if (n.Length > 0) exes[n.ToLowerInvariant()] = true;
                         }
                         List<uint> gone = new List<uint>();
-                        foreach (uint k in names.Keys) if (!seen.Contains(k)) gone.Add(k);
+                        foreach (uint k in names.Keys) if (!seen.ContainsKey(k)) gone.Add(k);
                         foreach (uint k in gone) names.Remove(k);
-                        HashSet<string> win = new HashSet<string>(StringComparer.Ordinal);
+                        Dictionary<string, bool> win = new Dictionary<string, bool>(StringComparer.Ordinal);
                         foreach (uint p in Native.WindowedPids())
                         {
                             string n;
                             if (!names.TryGetValue(p, out n) || n.Length == 0) n = Native.ExeName(p);
-                            if (n.Length > 0) win.Add(n.ToLowerInvariant());
+                            if (n.Length > 0) win[n.ToLowerInvariant()] = true;
                         }
                         int steam = Native.SteamAppId();
-                        string[] exeArr = Logic.Sorted(exes);
-                        string[] winArr = Logic.Sorted(win);
+                        string[] exeArr = Logic.Sorted(exes.Keys);
+                        string[] winArr = Logic.Sorted(win.Keys);
                         string procKey = string.Join(",", exeArr) + "|" + string.Join(",", winArr) + "|" + steam;
                         DateTime nowProc = DateTime.UtcNow;
                         if (procKey != lastProcKey || (nowProc - lastProcAt).TotalSeconds >= 9)

@@ -905,7 +905,8 @@ namespace KineLoopback
                 byte[] outBytes = new byte[pending.Length * 4];
                 while (true)
                 {
-                    Thread.Sleep(5);
+                    // Windows posílá zvuk po 10 ms - častější buzení jen pálí procesor (dřív 5 ms).
+                    Thread.Sleep(10);
                     // Výchozí výstup se přepnul (třeba z reproduktorů na sluchátka), staré zařízení
                     // ale zůstalo - zachytávání by běželo dál z něj a mlčelo. Jednou za vteřinu se
                     // zeptat a jít za ním (jako "Zvuk plochy" v OBS); znovu se otevře stejnou cestou
@@ -927,9 +928,11 @@ namespace KineLoopback
                             throw new COMException("default output changed", DeviceInvalidated);
                     }
                     uint packet;
+                    bool gotAny = false;
                     Check(capture.GetNextPacketSize(out packet), "GetNextPacketSize");
                     while (packet > 0)
                     {
+                        gotAny = true;
                         IntPtr data;
                         uint frames, flags;
                         ulong devicePosition, qpc;
@@ -959,8 +962,9 @@ namespace KineLoopback
                         }
                         Check(capture.GetNextPacketSize(out packet), "GetNextPacketSize");
                     }
-                    // Nic dalšího nepřišlo (ticho - Windows pak loopbacku nic neposílá): odeslat zbytek hned.
-                    if (pendingFrames > 0)
+                    // Tohle kolo nic nepřišlo (ticho - Windows pak loopbacku nic neposílá): odeslat zbytek hned.
+                    // Jinak se čeká na celých ~20 ms - polovina zpráv appce (dřív šel každý kousek zvlášť).
+                    if (!gotAny && pendingFrames > 0)
                     {
                         Buffer.BlockCopy(pending, 0, outBytes, 0, pendingFrames * 8);
                         Send((byte)'A', outBytes, pendingFrames * 8);

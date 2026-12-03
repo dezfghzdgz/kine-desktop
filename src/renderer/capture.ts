@@ -272,8 +272,8 @@ function errorText(e: unknown): string {
  * (systemLatencyMs v 'started' -> editPlan.clipMuxArgs).
  */
 const NATIVE_LEAD_MS = 60;
-/** Celkové zpoždění proti cestě přes Chromium: náskok + čtení pomocníka (~10 ms). */
-const NATIVE_LATENCY_MS = NATIVE_LEAD_MS + 10;
+/** Celkové zpoždění proti cestě přes Chromium: náskok + čtení pomocníka (posílá po ~20 ms, v průměru ~15 ms). */
+const NATIVE_LATENCY_MS = NATIVE_LEAD_MS + 15;
 
 /** Proč pomocník nejde (krátce, do diagnostiky), když nejde. */
 let nativeLoopbackError = '';
@@ -961,7 +961,13 @@ function startMeters(systemTrack: MediaStreamTrack | null, micTrack: MediaStream
   let system: AnalyserNode | null = null;
   let mic: AnalyserNode | null = null;
   try {
-    audioContext = new AudioContext({ latencyHint: 'playback' });
+    // Měřáky nic nepřehrávají - bez výstupního zařízení (sinkId 'none') Chromium neotevírá zvukový
+    // výstup jen kvůli nim a nebudí kvůli tomu zvukovku. Starší Chromium to neumí -> jako dřív.
+    try {
+      audioContext = new AudioContext({ latencyHint: 'playback', sinkId: { type: 'none' } } as AudioContextOptions);
+    } catch {
+      audioContext = new AudioContext({ latencyHint: 'playback' });
+    }
     if (audioContext.state !== 'running') void audioContext.resume().catch(() => undefined);
     const analyser = (track: MediaStreamTrack): AnalyserNode => {
       const node = audioContext!.createAnalyser();

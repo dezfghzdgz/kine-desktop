@@ -1,5 +1,5 @@
 import { globalShortcut } from 'electron';
-import { hotkeyVks, isSimpleHotkey, parseHotkey, toAccelerator } from '../shared/hotkeys';
+import { backupBlockedVks, hotkeyLabel, hotkeyVks, HotkeyDeduper, isSimpleHotkey, parseHotkey, toAccelerator } from '../shared/hotkeys';
 import type { WinHelper } from './winHelper';
 import { log } from './log';
 
@@ -8,6 +8,12 @@ import { log } from './log';
  *  - jednoduché (modifikátory + jedna klávesa) přes Electron globalShortcut,
  *  - složené (víc kláves, tlačítka myši, Pause…) přes pomocníka na Windows,
  *    který sleduje GetAsyncKeyState.
+ *
+ * Jednoduché zkratky na Windows hlídá pomocník navíc i sám (záloha): některé
+ * hry systémové zkratky blokují (raw input s RIDEV_NOHOTKEYS - Unity, SDL…),
+ * F9 pak ve hře nic neudělá, i když mimo hru jde. Stav klávesy přes
+ * GetAsyncKeyState ale vidět je. Když se ozvou oba motory, platí první
+ * (HotkeyDeduper) - jeden stisk = jeden klip.
  *
  * Který motor se použije, řeší tahle třída; zbytek appky jen dostane
  * "zkratka X stisknuta".
@@ -19,8 +25,15 @@ const HOTKEY_IDS: HotkeyId[] = ['clip', 'toggle', 'record', 'brb', 'scene'];
 export type HotkeyProblem = { id: HotkeyId; hotkey: string; reason: HotkeyReason };
 export type HotkeyReason = 'in-use' | 'unsupported' | 'helper-down' | 'invalid';
 
+/** Do kolika ms je ohlášení druhým motorem pořád tentýž stisk. */
+const PAIR_MS = 500;
+
 export class HotkeyManager {
-  private chordIds: HotkeyId[] = [];
+  /** Co pomocník hlídá: index z pomocníka -> zkratka (backup = záloha jednoduché zkratky). */
+  private watches: { id: HotkeyId; backup: boolean }[] = [];
+  private dedupe = new HotkeyDeduper(PAIR_MS);
+  /** Už zapsáno do deníku: zkratka X ve hře Y šla jen přes zálohu. */
+  private backupOnlyLogged = new Set<string>();
   private wanted: Record<HotkeyId, string> = { clip: '', toggle: '', record: '', brb: '', scene: '' };
   private problems: HotkeyProblem[] = [];
   private registered = new Set<string>();
@@ -30,12 +43,18 @@ export class HotkeyManager {
       helper: WinHelper | null;
       onFire: (id: HotkeyId) => void;
       onProblemsChanged: () => void;
+      /** Je v popředí okno appky? Pak se záloha nepoužije (systémová zkratka tam jde vždy a v poli pro zkratku by překážela). */
+      appFocused?: () => boolean;
+      /** Program v popředí (pro deník), když ho pomocník zná. */
+      foregroundExe?: () => string;
     }
   ) {
     deps.helper?.on({
       hotkey: (index) => {
-        const id = this.chordIds[index];
-        if (id) deps.onFire(id);
+        const watch = this.watches[index];
+        if (!watch) return;
+        if (watch.backup) this.fireBackup(watch.id);
+        else deps.onFire(watch.id);
       },
       state: () => {
         // Pomocník naběhl/spadl - složené zkratky s ním ožívají/umírají.
@@ -59,7 +78,8 @@ export class HotkeyManager {
     globalShortcut.unregisterAll();
     this.registered.clear();
     const chords: number[][] = [];
-    this.chordIds = [];
+    const blocked: number[][] = [];
+    this.watches = [];
 
     for (const id of HOTKEY_IDS) {
       const text = hotkeys[id];
@@ -69,20 +89,51 @@ export class HotkeyManager {
         const acc = toAccelerator(parsed)!;
         let ok = false;
         try {
-          ok = globalShortcut.register(acc, () => this.deps.onFire(id));
+          ok = globalShortcut.register(acc, () => this.fireSystem(id));
         } catch (e) {
           log(`zkratka ${acc}: ${(e as Error).message}`);
         }
         if (ok) this.registered.add(text);
         else log(`zkratku ${acc} nejde zaregistrovat (drží ji jiný program)`);
+        // Záloha přes pomocníka (hry, které systémové zkratky blokují).
+        if (this.chordsSupported()) {
+          this.watches.push({ id, backup: true });
+          chords.push(hotkeyVks(parsed));
+          blocked.push(backupBlockedVks(parsed));
+        }
       } else if (this.chordsSupported()) {
-        this.chordIds.push(id);
+        this.watches.push({ id, backup: false });
         chords.push(hotkeyVks(parsed));
+        blocked.push([]);
       }
     }
-    this.deps.helper?.setHotkeys(chords);
+    this.deps.helper?.setHotkeys(chords, blocked);
     this.recomputeProblems();
     return this.problems;
+  }
+
+  /** Systémová zkratka (globalShortcut). */
+  private fireSystem(id: HotkeyId): void {
+    if (this.dedupe.accept(id, 'system')) this.deps.onFire(id);
+  }
+
+  /** Záložní hlídání pomocníkem - jen když stejný stisk neohlásila systémová zkratka. */
+  private fireBackup(id: HotkeyId): void {
+    // V okně appky jde systémová zkratka vždy; záloha by tam spouštěla akce při
+    // nastavování nové zkratky (Shift+F9 do pole, zatímco F9 je klip).
+    if (this.deps.appFocused?.()) return;
+    const at = Date.now();
+    if (!this.dedupe.accept(id, 'helper', at)) return;
+    this.deps.onFire(id);
+    // Systémová zkratka se neozvala vůbec = tahle hra je blokuje (do deníku jednou za hru).
+    setTimeout(() => {
+      if (!this.dedupe.alone(id, at)) return;
+      const exe = this.deps.foregroundExe?.() || '?';
+      const key = `${id}|${exe}`;
+      if (this.backupOnlyLogged.has(key)) return;
+      this.backupOnlyLogged.add(key);
+      log(`zkratka ${hotkeyLabel(this.wanted[id])}: zachytilo ji jen záložní hlídání pomocníkem (v popředí ${exe}) - systémové zkratky tu nejdou`);
+    }, PAIR_MS + 100).unref?.();
   }
 
   private recomputeProblems(): void {
@@ -119,7 +170,7 @@ export class HotkeyManager {
       if (!parsed || !isSimpleHotkey(parsed)) continue;
       const acc = toAccelerator(parsed)!;
       try {
-        if (globalShortcut.register(acc, () => this.deps.onFire(id))) {
+        if (globalShortcut.register(acc, () => this.fireSystem(id))) {
           this.registered.add(text);
           changed = true;
           log(`zkratka ${acc} se uvolnila - zaregistrovaná`);

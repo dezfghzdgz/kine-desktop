@@ -107,6 +107,7 @@ await build({
     updateOutcome: 'src/main/updateOutcome.ts',
     compress: 'src/shared/compress.ts',
     audioLoopback: 'src/main/audioLoopback.ts',
+    winHelperScript: 'src/main/winHelperScript.ts',
     redact: 'src/shared/redact.ts',
     webGuard: 'src/shared/webGuard.ts',
     safePath: 'src/main/safePath.ts',

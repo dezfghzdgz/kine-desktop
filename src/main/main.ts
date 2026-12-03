@@ -618,6 +618,8 @@ class KineApp {
         this.syncHotkeyNotices();
         this.pushStatus();
       },
+      appFocused: () => BrowserWindow.getFocusedWindow() !== null,
+      foregroundExe: () => this.helper?.foreground()?.exe ?? '',
     });
 
     this.voice = new VoiceCommands({

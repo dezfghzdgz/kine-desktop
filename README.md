@@ -886,6 +886,29 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.17.3
+
+Kontrola bezpečnosti a spolehlivosti (prosinec 2026) - žádná nová funkce, jen pojistky:
+
+- **Electron 44.4.3 -> 44.12.1** (bezpečnostní opravy Electronu a Chromia, `npm audit`: vysoká
+  závažnost) a opravy v nástrojích sestavení (`cross-spawn`, `undici`, `fast-uri`, `tar`).
+  Zbylá hlášení `npm audit` (minimatch, tar) jsou jen v electron-builderu při sestavení a
+  bez jeho nové hlavní verze opravit nejdou - do appky se nedostanou.
+- **Okna appky nikam nepřecházejí** (`web-contents-created` -> `will-navigate`): odkaz nebo
+  soubor přetažený do okna Kine by jinak načetl cizí stránku do okna, které smí mluvit
+  s hlavním procesem (mazat klipy, měnit nastavení). Nová okna (`window.open`) jsou zakázaná,
+  dokud si je okno samo nepovolí (odkazy do prohlížeče).
+- **IPC jen ze stránek appky**: každou zprávu z okna hlavní proces přijme jen od stránky
+  načtené ze souboru v relaci appky (`isAppPageUrl`, src/shared/webGuard.ts) - druhá pojistka
+  k té předchozí.
+- **Web Kine v okně** (záložka Kine): hlavní stránka smí jen na web - soubor z disku
+  přetažený do okna se už neotevře (`isWebPageUrl`).
+- **Neošetřená chyba v hlavním procesu** jde do protokolu místo okna „A JavaScript error
+  occurred in the main process“, které by hráče uprostřed hry vyhodilo na plochu
+  (`uncaughtException`, `unhandledRejection`; stejná chyba nejvýš jednou za minutu).
+- **Odkaz `kine://`**: starý nebo cizí odkaz na přihlášení (appka o něj nežádala) a rozbitý
+  odkaz už nevyvolají okno s chybou - jen záznam v protokolu.
+
 ## Novinky 0.17.2
 
 - **F9 (a ostatní jednoduché zkratky) i ve hrách, které systémové zkratky blokují** (Golf With

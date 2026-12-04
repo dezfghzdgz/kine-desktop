@@ -72,7 +72,7 @@ import { clipsPlusActive, maxClipSecondsFor } from '../shared/plan';
 import { kineAppHeader, withKineHeader } from '../shared/kineClient';
 import { redactStreamKeys } from '../shared/redact';
 import { maskEmail } from '../shared/username';
-import { isKineSite, isKineUrl as kineUrlMatches, isWebFrameUrl, kineWebPermission } from '../shared/webGuard';
+import { isKineSite, isKineUrl as kineUrlMatches, isWebFrameUrl, kineWebPermission, isAppPageUrl, isWebPageUrl } from '../shared/webGuard';
 import { isPathInside } from './safePath';
 import { performanceProfile } from '../shared/performance';
 import { initLog, log, logDir, tailLog } from './log';
@@ -280,6 +280,35 @@ function mimeFor(file: string): string {
   const ext = extname(file).toLowerCase();
   return ext === '.gif' ? 'image/gif' : ext === '.webm' ? 'video/webm' : ext === '.mp4' ? 'video/mp4' : 'application/octet-stream';
 }
+
+// Neošetřená chyba v hlavním procesu: Electron by jinak ukázal okno s chybou - uprostřed hry
+// by hráče vyhodil na plochu. Zapíše se do protokolu a appka jede dál (stejná chyba dokola
+// nejvýš jednou za minutu, ať protokol nezahltí).
+const crashSeen = new Map<string, number>();
+function logCrash(kind: string, error: unknown): void {
+  const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  const key = `${kind}:${text.slice(0, 200)}`;
+  const now = Date.now();
+  if (now - (crashSeen.get(key) ?? 0) < 60000) return;
+  if (crashSeen.size > 200) crashSeen.clear();
+  crashSeen.set(key, now);
+  log(`${kind}: ${text.slice(0, 2000)}`);
+}
+process.on('uncaughtException', (e) => logCrash('neošetřená chyba', e));
+process.on('unhandledRejection', (reason) => logCrash('neošetřený slib', reason));
+
+// Okna appky (stránky ze souboru, mají přístup k IPC) nikdy nikam nepřecházejí: odkaz nebo
+// soubor přetažený do okna by jinak načetl cizí stránku do okna s plným přístupem k appce.
+// Nová okna si povolí jen ta okna, která si to sama nastaví (odkazy do prohlížeče).
+// Web Kine v appce má vlastní relaci a vlastní pravidla (guardNavigation).
+app.on('web-contents-created', (_e, wc) => {
+  if (wc.session !== session.defaultSession) return;
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (e) => {
+    e.preventDefault();
+    log(`okno appky: přechod jinam zastaven (${e.url.slice(0, 80)})`);
+  });
+});
 
 // Pro zkoušky: vlastní složka s daty, ať se nesahá na skutečné nastavení (jen při vývoji).
 if (!app.isPackaged && process.env.KINE_USER_DATA) app.setPath('userData', process.env.KINE_USER_DATA);
@@ -3013,6 +3042,8 @@ class KineApp {
         void this.handleDeepLink(target);
         return true;
       }
+      // Soubor z disku (přetažený do okna) ani jiný protokol do hlavní stránky nepatří.
+      if (!isWebPageUrl(target)) return true;
       if (/^https?:/i.test(target) && !this.isKineSite(target)) {
         void shell.openExternal(target);
         return true;
@@ -4105,48 +4136,88 @@ class KineApp {
   // ---- IPC ---------------------------------------------------------------------
 
   private registerIpc(): void {
+    // Zprávy bere hlavní proces jen od stránek appky (hlavní rámec, načtený ze souboru,
+    // relace appky). Web Kine v okně nemá preload a zprávy posílat neumí - tohle je
+    // druhá pojistka, kdyby se do okna appky dostalo něco cizího.
+    const trusted = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean => {
+      try {
+        if (e.sender.session !== session.defaultSession || !isAppPageUrl(e.sender.getURL())) return false;
+      } catch {
+        return false;
+      }
+      try {
+        const frame = e.senderFrame;
+        // Vložený rámec ne (stránky appky žádné nemají); hlavní rámec musí být stránka appky.
+        return !frame || (frame.parent === null && isAppPageUrl(frame.url));
+      } catch {
+        // Rámec mezitím zanikl (okno se zavírá) - stránka okna je ověřená výš.
+        return true;
+      }
+    };
+    const deniedLogged = new Set<string>();
+    const denied = (channel: string): void => {
+      if (deniedLogged.has(channel)) return;
+      deniedLogged.add(channel);
+      log(`IPC ${channel}: zpráva odjinud než ze stránky appky - zahozena`);
+    };
+    const ipc = {
+      handle: (channel: string, listener: (e: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown): void =>
+        ipcMain.handle(channel, (e, ...args) => {
+          if (!trusted(e)) {
+            denied(channel);
+            throw new Error('forbidden');
+          }
+          return listener(e, ...args);
+        }),
+      on: (channel: string, listener: (e: Electron.IpcMainEvent, ...args: any[]) => void): void => {
+        ipcMain.on(channel, (e, ...args) => {
+          if (!trusted(e)) return denied(channel);
+          listener(e, ...args);
+        });
+      },
+    };
     const isCaptureSender = (e: Electron.IpcMainEvent) => {
       const win = BrowserWindow.fromWebContents(e.sender);
       return !!win && win.webContents.getURL().endsWith('capture.html');
     };
-    ipcMain.on('capture:chunk', (e, generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' | 'pip' | 'chat' = 'av') => {
+    ipc.on('capture:chunk', (e, generation: number, data: ArrayBuffer, kind: 'av' | 'mic' | 'cam' | 'pip' | 'chat' = 'av') => {
       if (isCaptureSender(e)) this.capture.handleChunk(generation, data, kind === 'mic' ? 'mic' : kind === 'cam' ? 'cam' : kind === 'pip' ? 'pip' : kind === 'chat' ? 'chat' : 'av');
     });
-    ipcMain.on('capture:liveChunk', (e, generation: number, data: ArrayBuffer) => {
+    ipc.on('capture:liveChunk', (e, generation: number, data: ArrayBuffer) => {
       if (isCaptureSender(e)) this.live.handleChunk(generation, data);
     });
-    ipcMain.handle('live:start', (_e, opts: { title?: unknown; quality?: unknown }) => this.startLive(opts ?? {}));
-    ipcMain.handle('live:stop', () => this.stopLive());
-    ipcMain.handle('live:openPage', () => this.openLivePage());
-    ipcMain.handle('live:openChat', () => this.openLiveChat());
-    ipcMain.handle('live:publishRecording', (_e, opts: { title?: unknown; visibility?: unknown }) => this.publishLiveRecording(opts ?? {}));
-    ipcMain.handle('live:dismissEnded', () => this.live.dismissEnded());
-    ipcMain.handle('live:downloadRecording', () => this.downloadLiveRecording());
-    ipcMain.handle('live:discardRecording', () => this.discardLiveRecording());
-    ipcMain.handle('live:openRecording', () => this.openLiveRecording());
-    ipcMain.handle('live:afterStream', () => this.liveAfterStream());
-    ipcMain.handle('live:setAfterStream', (_e, value: unknown) => this.setLiveAfterStream(value));
-    ipcMain.handle('live:setThumbnail', (_e, bytes: unknown) => this.setLiveThumbnail(bytes));
-    ipcMain.handle('live:removeThumbnail', () => this.removeLiveThumbnail());
-    ipcMain.handle('live:brb', (_e, on?: unknown) => this.toggleLiveBrb(typeof on === 'boolean' ? on : undefined));
-    ipcMain.handle('live:muteMic', (_e, muted: unknown) => this.setLiveMicMuted(Boolean(muted)));
-    ipcMain.handle('live:hidePip', (_e, hidden: unknown) => this.setLivePipHidden(Boolean(hidden)));
-    ipcMain.handle('live:quickWindow', () => this.openQuickWindow());
-    ipcMain.handle('app:usage', () => this.resourceUsage());
-    ipcMain.handle('notice:dismiss', (_e, id: unknown) => this.dismissNotice(String(id ?? '')));
-    ipcMain.on('capture:event', (e, event: CaptureEvent) => {
+    ipc.handle('live:start', (_e, opts: { title?: unknown; quality?: unknown }) => this.startLive(opts ?? {}));
+    ipc.handle('live:stop', () => this.stopLive());
+    ipc.handle('live:openPage', () => this.openLivePage());
+    ipc.handle('live:openChat', () => this.openLiveChat());
+    ipc.handle('live:publishRecording', (_e, opts: { title?: unknown; visibility?: unknown }) => this.publishLiveRecording(opts ?? {}));
+    ipc.handle('live:dismissEnded', () => this.live.dismissEnded());
+    ipc.handle('live:downloadRecording', () => this.downloadLiveRecording());
+    ipc.handle('live:discardRecording', () => this.discardLiveRecording());
+    ipc.handle('live:openRecording', () => this.openLiveRecording());
+    ipc.handle('live:afterStream', () => this.liveAfterStream());
+    ipc.handle('live:setAfterStream', (_e, value: unknown) => this.setLiveAfterStream(value));
+    ipc.handle('live:setThumbnail', (_e, bytes: unknown) => this.setLiveThumbnail(bytes));
+    ipc.handle('live:removeThumbnail', () => this.removeLiveThumbnail());
+    ipc.handle('live:brb', (_e, on?: unknown) => this.toggleLiveBrb(typeof on === 'boolean' ? on : undefined));
+    ipc.handle('live:muteMic', (_e, muted: unknown) => this.setLiveMicMuted(Boolean(muted)));
+    ipc.handle('live:hidePip', (_e, hidden: unknown) => this.setLivePipHidden(Boolean(hidden)));
+    ipc.handle('live:quickWindow', () => this.openQuickWindow());
+    ipc.handle('app:usage', () => this.resourceUsage());
+    ipc.handle('notice:dismiss', (_e, id: unknown) => this.dismissNotice(String(id ?? '')));
+    ipc.on('capture:event', (e, event: CaptureEvent) => {
       if (isCaptureSender(e)) this.capture.handleEvent(event);
     });
     // Hlasové povely: mikrofon (16 kHz) ze snímací stránky do procesu s modelem.
-    ipcMain.on('voice:audio', (e, data: ArrayBuffer | Uint8Array, wall: number) => {
+    ipc.on('voice:audio', (e, data: ArrayBuffer | Uint8Array, wall: number) => {
       if (isCaptureSender(e)) this.voice.feed(data, wall);
     });
     // Vlastní hlasové povely: kontrola fráze a učení ze tří nahrávek (16 kHz z okna Nastavení).
-    ipcMain.handle('voice:check', (_e, text: unknown) => {
+    ipc.handle('voice:check', (_e, text: unknown) => {
       const r = this.voice.candidates(String(text ?? '').slice(0, 80));
       return { ok: r.candidates.length > 0 && !r.tooShort, tooShort: r.tooShort, empty: r.candidates.length === 0 };
     });
-    ipcMain.handle('voice:enroll', (_e, text: unknown, takes: unknown) => {
+    ipc.handle('voice:enroll', (_e, text: unknown, takes: unknown) => {
       const list = Array.isArray(takes) ? takes : [];
       const audio = list
         .slice(0, 5)
@@ -4159,27 +4230,27 @@ class KineApp {
       const win = BrowserWindow.fromWebContents(sender);
       return !!win && win.webContents.getURL().endsWith('capture.html');
     };
-    ipcMain.handle('loopback:start', (e) => {
+    ipc.handle('loopback:start', (e) => {
       if (!fromCapture(e.sender)) return { ok: false, error: 'sender' };
       this.loopback ??= new NativeLoopback(app.getPath('userData'));
       // Vybraný výstup (Nastavení -> Zvuk); bez něj výchozí výstup.
       return this.loopback.start(e.sender, { device: this.chosenOutput() });
     });
     // Výstupy Windows pro výběr "odkud brát zvuk hry" (okno Nastavení).
-    ipcMain.handle('audio:outputs', (_e, force: unknown) => this.listAudioOutputs(force === true));
-    ipcMain.handle('loopback-chat:start', (e) => {
+    ipc.handle('audio:outputs', (_e, force: unknown) => this.listAudioOutputs(force === true));
+    ipc.handle('loopback-chat:start', (e) => {
       if (!fromCapture(e.sender)) return { ok: false, error: 'sender' };
       this.chatLoopback ??= new NativeLoopback(app.getPath('userData'), 'chat');
       // Výstup, který nahrává zvuk hry, chat přeskočí (jinak by tam byl dvakrát).
       return this.chatLoopback.start(e.sender, { exclude: this.chosenOutput() });
     });
-    ipcMain.on('loopback-chat:stop', (e) => {
+    ipc.on('loopback-chat:stop', (e) => {
       if (fromCapture(e.sender)) this.chatLoopback?.stop();
     });
-    ipcMain.on('loopback:stop', (e) => {
+    ipc.on('loopback:stop', (e) => {
       if (fromCapture(e.sender)) this.loopback?.stop();
     });
-    ipcMain.handle('capture:sources', async (e) => {
+    ipc.handle('capture:sources', async (e) => {
       if (!fromCapture(e.sender)) return [];
       const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
       const picked = await this.startingSource();
@@ -4188,47 +4259,47 @@ class KineApp {
       if (picked && picked.kind === 'window') list.unshift({ id: picked.source.id, name: picked.source.name, display_id: '', preferred: true });
       return list;
     });
-    ipcMain.on('capture:preview', (e, data: ArrayBuffer | Uint8Array, info: { kind?: unknown; width?: unknown; height?: unknown }) => {
+    ipc.on('capture:preview', (e, data: ArrayBuffer | Uint8Array, info: { kind?: unknown; width?: unknown; height?: unknown }) => {
       if (!fromCapture(e.sender) || !info || typeof info !== 'object') return;
       const kind = info.kind === 'live' || info.kind === 'record' ? info.kind : 'screen';
       this.capture.handlePreview(data, { kind, width: Number(info.width) || 0, height: Number(info.height) || 0 });
     });
-    ipcMain.handle('capture:listSources', () => this.listCaptureSources());
-    ipcMain.handle('preview:want', (_e, want: unknown) => this.setPreviewWant(want));
-    ipcMain.handle('live:scene', (_e, id: unknown) => this.setLiveScene(id));
+    ipc.handle('capture:listSources', () => this.listCaptureSources());
+    ipc.handle('preview:want', (_e, want: unknown) => this.setPreviewWant(want));
+    ipc.handle('live:scene', (_e, id: unknown) => this.setLiveScene(id));
 
-    ipcMain.handle('settings:get', () => this.settings.get());
-    ipcMain.handle('settings:update', (_e, patch: Partial<Settings>) => {
+    ipc.handle('settings:get', () => this.settings.get());
+    ipc.handle('settings:update', (_e, patch: Partial<Settings>) => {
       // Složku s klipy mění jen dialog (clips:pickDir) - z okna se nebere: kontroly cest
       // (otevřít, ukázat, poslat na Discord) stojí právě na ní.
       const clean: Partial<Settings> = patch && typeof patch === 'object' ? { ...patch } : {};
       delete clean.clipsDir;
       return this.settings.update(clean);
     });
-    ipcMain.handle('status:get', () => this.status());
-    ipcMain.handle('platform', () => process.platform);
+    ipc.handle('status:get', () => this.status());
+    ipc.handle('platform', () => process.platform);
 
-    ipcMain.handle('clips:list', () => this.library.listAll());
-    ipcMain.handle('clips:restore', (_e, id: string) => {
+    ipc.handle('clips:list', () => this.library.listAll());
+    ipc.handle('clips:restore', (_e, id: string) => {
       const clip = this.library.restore(String(id));
       // Nahraný klip, který Kine ještě zpracovává: zase čekat na "hotovo" (jinak karta visí na procentech).
       if (clip?.upload?.state === 'done' && clip.upload.ready === false) this.uploader.watchReady(clip.id, clip.upload.videoId, clip.upload.url);
       return clip;
     });
     // Jen do koše. Klip, který už v koši je, tu zůstane - dvojklik na ikonku koše ho nesmí smazat nadobro.
-    ipcMain.handle('clips:trash', (_e, id: string) => {
+    ipc.handle('clips:trash', (_e, id: string) => {
       const clip = this.library.get(String(id));
       if (clip && !clip.deletedAt) this.library.remove(clip.id);
     });
-    ipcMain.handle('clips:emptyTrash', () => this.library.emptyTrash());
-    ipcMain.handle('storage:info', () => this.storageInfo());
-    ipcMain.handle('clips:delete', (_e, id: string) => this.library.remove(id));
-    ipcMain.handle('clips:rename', (_e, id: string, title: string) => this.library.update(id, { title: String(title).trim().slice(0, 150) || this.t('clipDefaultName') }));
-    ipcMain.handle('clips:setGame', (_e, id: string, game: string | null) => {
+    ipc.handle('clips:emptyTrash', () => this.library.emptyTrash());
+    ipc.handle('storage:info', () => this.storageInfo());
+    ipc.handle('clips:delete', (_e, id: string) => this.library.remove(id));
+    ipc.handle('clips:rename', (_e, id: string, title: string) => this.library.update(id, { title: String(title).trim().slice(0, 150) || this.t('clipDefaultName') }));
+    ipc.handle('clips:setGame', (_e, id: string, game: string | null) => {
       const name = typeof game === 'string' ? game.trim().slice(0, 80) : '';
       return this.library.update(id, { game: name || null });
     });
-    ipcMain.handle('clips:open', (_e, id: string) => {
+    ipc.handle('clips:open', (_e, id: string) => {
       const clip = this.library.get(String(id));
       if (!clip) return '';
       // Systém soubor "spustí" podle přípony - jen video ze složky s klipy, nic jiného.
@@ -4238,12 +4309,12 @@ class KineApp {
       }
       return shell.openPath(clip.file);
     });
-    ipcMain.handle('clips:reveal', (_e, id: string) => {
+    ipc.handle('clips:reveal', (_e, id: string) => {
       const clip = this.library.get(String(id));
       if (clip && this.inClipsDir(clip.file)) shell.showItemInFolder(clip.file);
     });
     // „Odkaz“ u klipu, který se právě nahrává: zkopírovat, až bude nahraný.
-    ipcMain.handle('clips:copyLinkWhenDone', (_e, id: unknown) => {
+    ipc.handle('clips:copyLinkWhenDone', (_e, id: unknown) => {
       const clip = this.library.get(String(id));
       if (!clip) return false;
       if (clip.upload?.state === 'done') {
@@ -4254,7 +4325,7 @@ class KineApp {
       return false;
     });
     // Lidi pro spolupráci (vzájemný odběr) - okno nahrání si je načte, když je přihlášený.
-    ipcMain.handle('kine:collabCandidates', async () => {
+    ipc.handle('kine:collabCandidates', async () => {
       if (!this.auth.current()) return [];
       try {
         return (await this.kineApi.collabCandidates?.()) ?? [];
@@ -4263,27 +4334,27 @@ class KineApp {
         return [];
       }
     });
-    ipcMain.handle('clips:upload', (_e, requests: unknown) => {
+    ipc.handle('clips:upload', (_e, requests: unknown) => {
       // Hráč klikl Nahrát (knihovna, přehrávač, "Nahrát hned"): jede hned, i když se zrovna hraje.
       this.uploader.enqueue(sanitizeUploadRequests(requests, this.settings.get()), { now: true });
       this.pushStatus();
     });
     // Zrušit nahrávání / zkusit znovu od začátku (karta klipu, přehrávač).
-    ipcMain.handle('clips:cancelUpload', (_e, id: unknown) => {
+    ipc.handle('clips:cancelUpload', (_e, id: unknown) => {
       if (typeof id !== 'string') return false;
       const ok = this.uploader.cancel(id);
       this.pushStatus();
       return ok;
     });
-    ipcMain.handle('clips:restartUpload', (_e, id: unknown) => {
+    ipc.handle('clips:restartUpload', (_e, id: unknown) => {
       if (typeof id !== 'string') return false;
       const ok = this.uploader.restart(id);
       this.pushStatus();
       return ok;
     });
-    ipcMain.handle('clips:openOnKine', (_e, id: string) => this.openClipOnKine(id));
-    ipcMain.handle('clips:openDir', () => shell.openPath(this.settings.clipsDir()));
-    ipcMain.handle('clips:pickDir', async () => {
+    ipc.handle('clips:openOnKine', (_e, id: string) => this.openClipOnKine(id));
+    ipc.handle('clips:openDir', () => shell.openPath(this.settings.clipsDir()));
+    ipc.handle('clips:pickDir', async () => {
       const result = await dialog.showOpenDialog(this.settingsWindow ?? undefined!, {
         properties: ['openDirectory', 'createDirectory'],
         defaultPath: this.settings.clipsDir(),
@@ -4292,28 +4363,28 @@ class KineApp {
       this.settings.update({ clipsDir: result.filePaths[0] });
       return result.filePaths[0];
     });
-    ipcMain.handle('clips:clipNow', () => this.onClipHotkey());
-    ipcMain.handle('clips:trim', (_e, id: string, opts: TrimIpcRequest) => this.trimClip(id, opts));
-    ipcMain.handle('clips:pickOverlayImage', () => this.pickOverlayImage());
-    ipcMain.handle('gifs:search', (_e, query: unknown, offset: unknown) => this.searchGifs(query, offset));
-    ipcMain.handle('gifs:pick', (_e, gif: unknown) => this.pickGif(gif));
-    ipcMain.handle('clips:setCamera', (_e, id: unknown, layout: unknown) => (typeof id === 'string' ? this.setClipCameraLayout(id, (layout ?? {}) as { x: number; y: number; w: number }) : null));
+    ipc.handle('clips:clipNow', () => this.onClipHotkey());
+    ipc.handle('clips:trim', (_e, id: string, opts: TrimIpcRequest) => this.trimClip(id, opts));
+    ipc.handle('clips:pickOverlayImage', () => this.pickOverlayImage());
+    ipc.handle('gifs:search', (_e, query: unknown, offset: unknown) => this.searchGifs(query, offset));
+    ipc.handle('gifs:pick', (_e, gif: unknown) => this.pickGif(gif));
+    ipc.handle('clips:setCamera', (_e, id: unknown, layout: unknown) => (typeof id === 'string' ? this.setClipCameraLayout(id, (layout ?? {}) as { x: number; y: number; w: number }) : null));
     // Obraz v obraze a kamera v přehrávači: poloha, schovat (vyhodit z klipu), prohodit s hlavním obrazem.
-    ipcMain.handle('clips:setLayers', (_e, id: unknown, patch: unknown) => (typeof id === 'string' && patch && typeof patch === 'object' ? this.setClipLayers(id, patch as Parameters<KineApp['setClipLayers']>[1]) : null));
+    ipc.handle('clips:setLayers', (_e, id: unknown, patch: unknown) => (typeof id === 'string' && patch && typeof patch === 'object' ? this.setClipLayers(id, patch as Parameters<KineApp['setClipLayers']>[1]) : null));
     // Vlastní rámeček (PNG s průhledností): zkopíruje se k appce, ať nezmizí s původním souborem.
-    ipcMain.handle('frames:pick', () => this.pickFrameImage());
-    ipcMain.handle('app:copy', (_e, text: string) => clipboard.writeText(String(text ?? '')));
-    ipcMain.handle('clips:discord', (_e, id: string) => this.shareToDiscord(id));
-    ipcMain.handle('clips:discordFile', (_e, file: string, title: string) => this.shareFileToDiscord(String(file ?? ''), String(title ?? '')));
-    ipcMain.handle('clips:favorite', (_e, id: string, favorite: boolean) => this.library.update(id, { favorite: Boolean(favorite) }));
-    ipcMain.handle('clips:merge', (_e, ids: string[]) => this.mergeSelected(Array.isArray(ids) ? ids.map(String) : []));
+    ipc.handle('frames:pick', () => this.pickFrameImage());
+    ipc.handle('app:copy', (_e, text: string) => clipboard.writeText(String(text ?? '')));
+    ipc.handle('clips:discord', (_e, id: string) => this.shareToDiscord(id));
+    ipc.handle('clips:discordFile', (_e, file: string, title: string) => this.shareFileToDiscord(String(file ?? ''), String(title ?? '')));
+    ipc.handle('clips:favorite', (_e, id: string, favorite: boolean) => this.library.update(id, { favorite: Boolean(favorite) }));
+    ipc.handle('clips:merge', (_e, ids: string[]) => this.mergeSelected(Array.isArray(ids) ? ids.map(String) : []));
     // Víc úhlů (Úpravy -> Víc úhlů): úhly ze souboru / z knihovny / z Kine, sladění, export.
-    ipcMain.handle('angles:fromClip', (_e, id: unknown) => {
+    ipc.handle('angles:fromClip', (_e, id: unknown) => {
       const clip = this.library.get(String(id));
       if (!clip) throw new Error('not found');
       return this.angles.info(clip.file, { title: clip.title, own: true });
     });
-    ipcMain.handle('angles:pickFile', async () => {
+    ipc.handle('angles:pickFile', async () => {
       // Zkouška (bez dialogu): soubor z proměnné prostředí.
       const testFile = TEST_MODE ? process.env.KINE_TEST_ANGLE_FILE : undefined;
       let file = testFile ?? null;
@@ -4326,30 +4397,30 @@ class KineApp {
       this.angles.allowPicked(file);
       return this.angles.info(file, { title: basename(file, extname(file)), own: false });
     });
-    ipcMain.handle('angles:fromKine', (_e, link: unknown) => this.angles.fromKine(String(link ?? '')));
-    ipcMain.handle('angles:sync', (_e, base: AngleInfo, other: AngleInfo) => this.angles.sync(base, other));
-    ipcMain.handle('angles:nearby', (_e, id: unknown) => this.nearbyClips(String(id)));
-    ipcMain.handle('angles:export', (_e, id: unknown, project: AngleProject) => this.exportAngles(String(id), project));
-    ipcMain.handle('clips:gif', (_e, id: string, range: { start: number; end: number }) => this.gifFromClip(id, range ?? { start: 0, end: 0 }));
-    ipcMain.handle('clips:revealFile', (_e, file: string) => this.revealFile(file));
-    ipcMain.handle('clips:exportSocial', (_e, id: string, req: SocialExportIpcRequest) => this.exportSocialClip(String(id), req));
+    ipc.handle('angles:fromKine', (_e, link: unknown) => this.angles.fromKine(String(link ?? '')));
+    ipc.handle('angles:sync', (_e, base: AngleInfo, other: AngleInfo) => this.angles.sync(base, other));
+    ipc.handle('angles:nearby', (_e, id: unknown) => this.nearbyClips(String(id)));
+    ipc.handle('angles:export', (_e, id: unknown, project: AngleProject) => this.exportAngles(String(id), project));
+    ipc.handle('clips:gif', (_e, id: string, range: { start: number; end: number }) => this.gifFromClip(id, range ?? { start: 0, end: 0 }));
+    ipc.handle('clips:revealFile', (_e, file: string) => this.revealFile(file));
+    ipc.handle('clips:exportSocial', (_e, id: string, req: SocialExportIpcRequest) => this.exportSocialClip(String(id), req));
     // Zmenšování klipů (Klipy -> úložiště): odhad, spuštění, zrušení, zavření hlášení.
     const level = (value: unknown): CompressLevel => (COMPRESS_LEVELS.includes(value as CompressLevel) ? (value as CompressLevel) : 'medium');
-    ipcMain.handle('clips:compressSummary', (_e, value: unknown) => {
+    ipc.handle('clips:compressSummary', (_e, value: unknown) => {
       const { count, bytes, estimatedBytes, savingBytes } = compressSummary(this.library.list(), level(value));
       return { count, bytes, estimatedBytes, savingBytes };
     });
-    ipcMain.handle('clips:compress', (_e, value: unknown, ids: unknown) =>
+    ipc.handle('clips:compress', (_e, value: unknown, ids: unknown) =>
       this.compressor.start(level(value), Array.isArray(ids) ? ids.map(String) : undefined)
     );
-    ipcMain.handle('clips:compressCancel', () => this.compressor.cancel());
-    ipcMain.handle('clips:compressDismiss', () => this.compressor.dismiss());
-    ipcMain.handle('player:current', (_e, id: unknown) => {
+    ipc.handle('clips:compressCancel', () => this.compressor.cancel());
+    ipc.handle('clips:compressDismiss', () => this.compressor.dismiss());
+    ipc.handle('player:current', (_e, id: unknown) => {
       this.playerClipId = typeof id === 'string' && id ? id : null;
     });
-    ipcMain.handle('clips:thumbFrame', (_e, id: string, atSeconds: number) => this.setThumbnailFrame(String(id), Number(atSeconds)));
+    ipc.handle('clips:thumbFrame', (_e, id: string, atSeconds: number) => this.setThumbnailFrame(String(id), Number(atSeconds)));
     // Tažení karty klipu ven z okna: systémové drag & drop se souborem (Discord, prohlížeč, Průzkumník).
-    ipcMain.on('clips:dragStart', (e, id: string) => {
+    ipc.on('clips:dragStart', (e, id: string) => {
       const clip = this.library.get(String(id));
       if (!clip || !existsSync(clip.file)) return;
       let icon = this.appIcon();
@@ -4367,13 +4438,13 @@ class KineApp {
         log(`tažení klipu: ${(err as Error).message}`);
       }
     });
-    ipcMain.handle('capture:pause', () => this.togglePause());
-    ipcMain.handle('audio:levels', () => this.capture.levels);
+    ipc.handle('capture:pause', () => this.togglePause());
+    ipc.handle('audio:levels', () => this.capture.levels);
     // Okno nastavení ukazuje měřáky - ať jsou plynulé (jinak se hladiny posílají jednou za sekundu).
-    ipcMain.handle('audio:watch', (_e, fast: boolean) => this.capture.setMetersFast(Boolean(fast)));
-    ipcMain.handle('capture:record', () => this.toggleRecording());
+    ipc.handle('audio:watch', (_e, fast: boolean) => this.capture.setMetersFast(Boolean(fast)));
+    ipc.handle('capture:record', () => this.toggleRecording());
 
-    ipcMain.handle('auth:loginBrowser', async (_e, opts?: { signup?: unknown }) => {
+    ipc.handle('auth:loginBrowser', async (_e, opts?: { signup?: unknown }) => {
       this.browserLoginWaiting = true;
       this.broadcast('auth:waiting', true);
       try {
@@ -4383,22 +4454,22 @@ class KineApp {
         this.broadcast('auth:waiting', false);
       }
     });
-    ipcMain.handle('auth:cancelBrowser', () => this.auth.cancelBrowserLogin());
+    ipc.handle('auth:cancelBrowser', () => this.auth.cancelBrowserLogin());
     // Vlastní přezdívka (@jméno) - vrací klíč chyby, nebo null.
-    ipcMain.handle('auth:setUsername', async (_e, name: unknown) => {
+    ipc.handle('auth:setUsername', async (_e, name: unknown) => {
       const error = await this.auth.setUsername(String(name ?? ''));
       this.pushStatus();
       return error;
     });
-    ipcMain.handle('auth:logout', async () => {
+    ipc.handle('auth:logout', async () => {
       await this.auth.logout();
       await this.clearWebLogin();
     });
-    ipcMain.handle('auth:refresh', () => this.auth.refresh());
+    ipc.handle('auth:refresh', () => this.auth.refresh());
 
-    ipcMain.handle('games:listProcesses', () => this.games.listProcesses());
-    ipcMain.handle('games:current', () => this.games.current());
-    ipcMain.handle('games:names', () => {
+    ipc.handle('games:listProcesses', () => this.games.listProcesses());
+    ipc.handle('games:current', () => this.games.current());
+    ipc.handle('games:names', () => {
       const names = new Set<string>();
       for (const c of this.library.list()) if (c.game) names.add(c.game);
       for (const name of Object.values(this.settings.get().customGames)) names.add(name);
@@ -4407,20 +4478,20 @@ class KineApp {
       for (const name of Object.values(KNOWN_GAMES)) names.add(name);
       return [...names].sort((a, b) => a.localeCompare(b));
     });
-    ipcMain.handle('games:add', async (_e, exe: string, name: string) => {
+    ipc.handle('games:add', async (_e, exe: string, name: string) => {
       const key = String(exe).trim().toLowerCase();
       if (!key) return;
       this.settings.update({ customGames: { ...this.settings.get().customGames, [key]: String(name).trim() || key } });
       await this.games.refresh();
     });
-    ipcMain.handle('games:remove', async (_e, exe: string) => {
+    ipc.handle('games:remove', async (_e, exe: string) => {
       const games = { ...this.settings.get().customGames };
       delete games[String(exe).toLowerCase()];
       this.settings.update({ customGames: games });
       await this.games.refresh();
     });
 
-    ipcMain.handle('displays:list', (): DisplayInfo[] => {
+    ipc.handle('displays:list', (): DisplayInfo[] => {
       const primary = screen.getPrimaryDisplay().id;
       return screen.getAllDisplays().map((d, i) => ({
         id: String(d.id),
@@ -4430,27 +4501,27 @@ class KineApp {
         primary: d.id === primary,
       }));
     });
-    ipcMain.handle('hotkey:available', (_e, hotkey: string) => this.hotkeys.available(String(hotkey)));
+    ipc.handle('hotkey:available', (_e, hotkey: string) => this.hotkeys.available(String(hotkey)));
 
-    ipcMain.handle('review:clips', (_e, sessionId: string) => this.library.bySession(sessionId));
-    ipcMain.handle('review:done', (_e, requests: unknown) => {
+    ipc.handle('review:clips', (_e, sessionId: string) => this.library.bySession(sessionId));
+    ipc.handle('review:done', (_e, requests: unknown) => {
       const list = sanitizeUploadRequests(requests, this.settings.get());
       if (list.length > 0) this.uploader.enqueue(list);
       this.reviewWindow?.close();
       this.pushStatus();
     });
 
-    ipcMain.handle('app:checkUpdate', () => checkForUpdates());
-    ipcMain.handle('app:installUpdate', () => this.installUpdate());
-    ipcMain.handle('app:downloadUpdate', () => downloadUpdateNow());
-    ipcMain.handle('app:openLogs', () => shell.openPath(logDir()));
+    ipc.handle('app:checkUpdate', () => checkForUpdates());
+    ipc.handle('app:installUpdate', () => this.installUpdate());
+    ipc.handle('app:downloadUpdate', () => downloadUpdateNow());
+    ipc.handle('app:openLogs', () => shell.openPath(logDir()));
     // Zvuk hry nejde: "Zkusit znovu" (snímání se rozjede znovu) a Zvuk ve Windows (zařízení, Stereo Mix, výhradní režim).
-    ipcMain.handle('capture:restart', async () => {
+    ipc.handle('capture:restart', async () => {
       if (this.capture.recordingInfo() || this.finishingRecording || this.live.active()) return 'busy';
       await this.capture.restartIfOn();
       return 'ok';
     });
-    ipcMain.handle('app:openSoundSettings', () => {
+    ipc.handle('app:openSoundSettings', () => {
       if (process.platform !== 'win32') return;
       try {
         spawn('control', ['mmsys.cpl', 'sounds'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
@@ -4459,14 +4530,14 @@ class KineApp {
       }
     });
     // Náhradní celá obrazovka přehrávače: okno, ze kterého přišla žádost, přes celou obrazovku.
-    ipcMain.handle('window:fullscreen', (e, on: unknown) => {
+    ipc.handle('window:fullscreen', (e, on: unknown) => {
       const win = BrowserWindow.fromWebContents(e.sender);
       if (win && !win.isDestroyed()) win.setFullScreen(on === true);
     });
     // Ikona celé obrazovky ve videu (vpravo dole) dá přes celou obrazovku holé video a prohlížeč
     // si to kliknutí "spotřebuje" - scénu se šipkami (player.ts) proto zapne tohle, jako by
     // kliknul uživatel (executeJavaScript s gestem). Pevný kód, žádná data z okna.
-    ipcMain.handle('player:stageFullscreen', async (e) => {
+    ipc.handle('player:stageFullscreen', async (e) => {
       if (e.sender.isDestroyed()) return;
       await e.sender
         .executeJavaScript('window.__kinePlayerStageFullscreen ? window.__kinePlayerStageFullscreen() : false', true)
@@ -4474,35 +4545,35 @@ class KineApp {
     });
     // Zabezpečení Windows: Smart App Control / Historie ochrany (jen tyhle dvě stránky -
     // windowsdefender:// umí i věci jako restart počítače, nic jiného se odsud neotevře).
-    ipcMain.handle('app:openWindowsSecurity', (_e, page: unknown) => {
+    ipc.handle('app:openWindowsSecurity', (_e, page: unknown) => {
       if (process.platform !== 'win32') return;
       const url = page === 'smartapp' ? 'windowsdefender://smartapp/' : page === 'history' ? 'windowsdefender://history' : null;
       if (url) void shell.openExternal(url).catch((e) => log(`Zabezpečení Windows nejde otevřít: ${(e as Error).message}`));
     });
-    ipcMain.handle('app:copyDiagnostics', async () => {
+    ipc.handle('app:copyDiagnostics', async () => {
       await clipboard.writeText(await this.diagnostics());
       return true;
     });
-    ipcMain.handle('app:openExternal', (_e, url: string) => {
+    ipc.handle('app:openExternal', (_e, url: string) => {
       if (/^https?:\/\//.test(url)) void shell.openExternal(url);
     });
-    ipcMain.handle('app:openKine', (_e, path: string) => this.openKine(typeof path === 'string' ? path : ''));
-    ipcMain.handle('kineView:show', (_e, bounds: { x: number; y: number; width: number; height: number }) => {
+    ipc.handle('app:openKine', (_e, path: string) => this.openKine(typeof path === 'string' ? path : ''));
+    ipc.handle('kineView:show', (_e, bounds: { x: number; y: number; width: number; height: number }) => {
       if (bounds && typeof bounds.width === 'number') this.showKineView(bounds);
     });
-    ipcMain.handle('kineView:hide', () => this.hideKineView());
-    ipcMain.handle('kineView:reload', () => this.reloadKineView());
+    ipc.handle('kineView:hide', () => this.hideKineView());
+    ipc.handle('kineView:reload', () => this.reloadKineView());
     // Barva Kine (5x klik na logo): uloží se v appce a - když je hráč
     // přihlášený - i na jeho účet, ať ji má stejnou na webu.
-    ipcMain.handle('brand:set', async (_e, color: string | null) => {
+    ipc.handle('brand:set', async (_e, color: string | null) => {
       const clean = typeof color === 'string' && hexToRgbTriplet(color) ? color.trim() : '';
       this.settings.update({ brandColor: clean });
       await this.auth.setBrandColor(clean || null);
     });
     // Stránky nemají přístup k protokolu - chyby přehrávače a podobně sem.
-    ipcMain.handle('app:log', (_e, message: string) => log(`[okno] ${String(message).slice(0, 500)}`));
-    ipcMain.handle('app:quit', () => this.quit());
-    ipcMain.handle('capture:toggle', () => this.onToggleHotkey());
+    ipc.handle('app:log', (_e, message: string) => log(`[okno] ${String(message).slice(0, 500)}`));
+    ipc.handle('app:quit', () => this.quit());
+    ipc.handle('capture:toggle', () => this.onToggleHotkey());
   }
 
   /**
@@ -4524,8 +4595,12 @@ class KineApp {
       if (['clips', 'live', 'settings', 'games', 'upload', 'account', 'app', 'about'].includes(tab)) this.openSettings(tab);
       else if (target === 'kine') this.openKine(parsed.searchParams.get('path') ?? '');
     } catch (e) {
-      log(`kine:// odkaz: ${(e as Error).message}`);
-      dialog.showErrorBox(PRODUCT, (e as Error).message);
+      const message = (e as Error).message;
+      log(`kine:// odkaz: ${message}`);
+      // Odkaz na přihlášení, o které appka nežádala (starý odkaz, cizí stránka) nebo rozbitý
+      // odkaz: jen do protokolu - okno s chybou by si jinak mohla vyvolat jakákoli stránka.
+      if (message === 'bad-state' || e instanceof TypeError) return;
+      dialog.showErrorBox(PRODUCT, message);
     }
   }
 

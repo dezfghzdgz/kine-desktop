@@ -35,6 +35,29 @@ export function isWebFrameUrl(url: string): boolean {
   return /^(?:https?:|about:|blob:|data:)/i.test(url);
 }
 
+/**
+ * Stránka appky načtená ze souboru (okno nastavení, klipy, okénko, snímací stránka)?
+ * Jen takové smí mluvit s hlavním procesem (IPC) - cizí stránka, která by se do okna
+ * appky nějak dostala (přetažený odkaz nebo soubor), ne. Schválně jen podle protokolu:
+ * okna appky nikam nepřecházejí (main.ts to hlídá), takže jiný soubor v nich být nemůže.
+ */
+export function isAppPageUrl(url: string | null | undefined): boolean {
+  if (typeof url !== 'string' || !url) return false;
+  try {
+    return new URL(url).protocol === 'file:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Smí hlavní stránka webu Kine v appce přejít na tuhle adresu? Jen web (http/https,
+ * blob stránky) - soubor z disku (přetažený do okna) ani jiný protokol ne.
+ */
+export function isWebPageUrl(url: string): boolean {
+  return /^(?:https?:|blob:https?:)/i.test(url);
+}
+
 export type KineWebPermissionRequest = {
   /** Adresa rámce, který o oprávnění žádá (u kontroly bez stránky aspoň jeho původ). */
   requestingUrl?: string | null;

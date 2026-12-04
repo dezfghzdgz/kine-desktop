@@ -46,6 +46,10 @@ export type TrimOptions = {
   pip?: PipBake | null;
   /** Jen první (smíchaná) zvuková stopa (kopie k nahrání na Kine). */
   firstAudioOnly?: boolean;
+  /** Hlasitost výsledku (1 = beze změny, 0-2) a roztmívačka / zatmívačka (editPlan.fadeFilters). */
+  volume?: number;
+  fadeIn?: boolean;
+  fadeOut?: boolean;
   /** Práce na pozadí (kopie k nahrání): nižší priorita procesu, ať hra nebo přehrávání neseká. */
   low?: boolean;
 };
@@ -130,6 +134,9 @@ export async function trimClip(input: string, output: string, options: TrimOptio
     camera: options.camera ?? null,
     pip: options.pip ?? null,
     firstAudioOnly: options.firstAudioOnly,
+    volume: options.volume,
+    fadeIn: options.fadeIn,
+    fadeOut: options.fadeOut,
     sourceWidth: info?.width ?? null,
     sourceHeight: info?.height ?? null,
     webm: /\.webm$/i.test(output),

@@ -38,6 +38,10 @@ export type TrimRequest = {
   audio?: AudioChoice;
   /** Rychlost (0,5 = zpomalení, 2 = dvakrát rychleji). */
   speed?: number;
+  /** Hlasitost výsledku (1 = beze změny, 0-2) a roztmívačka / zatmívačka (půl vteřiny, obraz i zvuk). */
+  volume?: number;
+  fadeIn?: boolean;
+  fadeOut?: boolean;
   /** Text přes video: PNG v rozměru výsledku (jen oblast textu) a kde leží. */
   text?: { png: Uint8Array; position: TextPosition } | null;
   /** Překryvy kdekoli v obraze (text jako PNG, obrázek / GIF jako soubor z dialogu). */
@@ -45,6 +49,7 @@ export type TrimRequest = {
 };
 export type OverlayRequest = { kind: 'text' | 'image' | 'gif'; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null };
 type TextPosition = 'top' | 'center' | 'bottom';
+type EditTab = 'format' | 'sound' | 'overlays';
 
 /**
  * Překryv v úpravách: text (nakreslený do canvasu), obrázek nebo GIF (soubor
@@ -337,6 +342,12 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   let gif = false;
   /** Rychlost výsledku - náhled v úpravách hraje stejnou rychlostí. */
   let speed = 1;
+  /** Hlasitost uloženého klipu (1 = beze změny, 0-2) a roztmívačka / zatmívačka. */
+  let editVolume = 1;
+  let fadeIn = false;
+  let fadeOut = false;
+  /** Která karta úprav je vidět (formát a rychlost / zvuk / překryvy). */
+  let editTab: EditTab = 'format';
   /** Rychlost přehrávání při prohlížení (tlačítko vpravo dole u celé obrazovky); platí i pro další klipy. */
   let viewRate = 1;
   /** Překryvy (text, obrázky, GIFy) kdekoli v obraze a který je zrovna vybraný. */
@@ -987,6 +998,39 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     },
   }) as HTMLSelectElement;
   const audioLabel = h('label', { class: 'row trim-audio-row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('trimAudio')), audioSelect);
+  // Hlasitost uloženého klipu (0-200 %) a roztmívačka / zatmívačka - platí pro uložený klip, náhled hraje původní.
+  const volumeVal = h('b', { class: 'trim-volume-val' }, '100 %');
+  const editVolumeRange = h('input', {
+    type: 'range',
+    class: 'trim-volume',
+    min: '0',
+    max: '200',
+    step: '5',
+    value: '100',
+    'aria-label': t('trimVolume'),
+    oninput: (e: Event) => {
+      editVolume = clamp(Number((e.target as HTMLInputElement).value) / 100, 0, 2);
+      volumeVal.textContent = `${Math.round(editVolume * 100)} %`;
+      refreshButtons();
+    },
+  }) as HTMLInputElement;
+  // Dvojklik na posuvník = zpátky na 100 %.
+  editVolumeRange.addEventListener('dblclick', () => setEditVolume(1));
+  function setEditVolume(value: number) {
+    editVolume = clamp(value, 0, 2);
+    editVolumeRange.value = String(Math.round(editVolume * 100));
+    volumeVal.textContent = `${Math.round(editVolume * 100)} %`;
+    refreshButtons();
+  }
+  const volumeRow = h('div', { class: 'row trim-volume-row', style: 'gap:10px;align-items:center' }, h('span', { class: 'faint' }, t('trimVolume')), editVolumeRange, volumeVal);
+  const fadeInBox = h('input', { type: 'checkbox', class: 'trim-fade-in', onchange: (e: Event) => { fadeIn = (e.target as HTMLInputElement).checked; refreshButtons(); } }) as HTMLInputElement;
+  const fadeOutBox = h('input', { type: 'checkbox', class: 'trim-fade-out', onchange: (e: Event) => { fadeOut = (e.target as HTMLInputElement).checked; refreshButtons(); } }) as HTMLInputElement;
+  const fadeRow = h(
+    'div',
+    { class: 'row trim-fade-row', style: 'gap:16px;align-items:center' },
+    h('label', { class: 'check', style: 'align-items:center' }, fadeInBox, t('trimFadeIn')),
+    h('label', { class: 'check', style: 'align-items:center' }, fadeOutBox, t('trimFadeOut'))
+  );
   /** Zdroje, které má klip jako samostatné stopy (hra, mikrofon, chat). */
   function availableSources(): AudioSource[] {
     const tracks = (clip.audioTracks ?? []) as string[];
@@ -1290,15 +1334,64 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   }
   const overlaysRow = h(
     'div',
-    { class: 'trim-section trim-overlays' },
-    h('div', { class: 'row', style: 'gap:6px' }, h('span', { class: 'faint', style: 'margin-right:4px' }, t('trimOverlays')), addTextBtn, edit?.pickImage ? addImageBtn : null, edit?.pickImage || edit?.gifSearch ? addGifBtn : null, h('span', { class: 'faint trim-ov-count' })),
+    { class: 'trim-section trim-pane trim-overlays hidden' },
+    h('div', { class: 'row', style: 'gap:6px' }, addTextBtn, edit?.pickImage ? addImageBtn : null, edit?.pickImage || edit?.gifSearch ? addGifBtn : null, h('span', { class: 'faint trim-ov-count' })),
     gifPicker,
     overlayChips,
     overlayEditor,
     overlayHint
   );
   // Kamera zvlášť: v úpravách jen vysvětlení - posouvá se přímo v obraze a při uložení se zapeče.
-  const cameraRow = h('div', { class: 'trim-section trim-camera hidden' }, h('div', { class: 'row', style: 'gap:6px' }, icon('camera', 14), h('span', { class: 'faint' }, t('playerCameraTitle'))), h('p', { class: 'hint', style: 'margin:0' }, t('playerCameraEditHint')));
+  const cameraRow = h('div', { class: 'trim-camera hidden' }, h('div', { class: 'row', style: 'gap:6px' }, icon('camera', 14), h('span', { class: 'faint' }, t('playerCameraTitle'))), h('p', { class: 'hint', style: 'margin:0' }, t('playerCameraEditHint')));
+  // Výstup: formát, výřez, rychlost.
+  const outputPane = h(
+    'div',
+    { class: 'trim-section trim-pane trim-output' },
+    h('div', { class: 'row', style: 'gap:6px' }, h('span', { class: 'faint trim-label' }, t('exportFormat')), formatBtns.original, formatBtns.vertical, edit?.gif ? formatBtns.gif : null),
+    anchorRow,
+    gifHint,
+    speedRow,
+    cameraRow
+  );
+  // Zvuk: co v klipu zůstane, hlasitost, roztmívačka a zatmívačka.
+  const soundPane = h('div', { class: 'trim-section trim-pane trim-sound hidden' }, h('div', { class: 'row', style: 'gap:16px;align-items:center' }, audioLabel, muteLabel), volumeRow, fadeRow, h('p', { class: 'hint trim-sound-hint' }, t('trimSoundHint')));
+  // Karty úprav: jedna věc na očích místo tří rámečků pod sebou; tečka = na kartě je něco změněno.
+  const panes: Record<EditTab, HTMLElement> = { format: outputPane, sound: soundPane, overlays: overlaysRow };
+  const tabDots: Record<EditTab, HTMLElement> = { format: h('i', { class: 'trim-tab-dot hidden' }), sound: h('i', { class: 'trim-tab-dot hidden' }), overlays: h('i', { class: 'trim-tab-dot hidden' }) };
+  const tabBtns: Record<EditTab, HTMLButtonElement> = {
+    format: h('button', { class: 'trim-tab active', role: 'tab', 'data-tab': 'format', onclick: () => setEditTab('format') }, icon('film', 14), t('trimTabFormat'), tabDots.format) as HTMLButtonElement,
+    sound: h('button', { class: 'trim-tab', role: 'tab', 'data-tab': 'sound', onclick: () => setEditTab('sound') }, icon('volume', 14), t('trimAudio'), tabDots.sound) as HTMLButtonElement,
+    overlays: h('button', { class: 'trim-tab', role: 'tab', 'data-tab': 'overlays', onclick: () => setEditTab('overlays') }, icon('pencil', 14), t('trimOverlays'), tabDots.overlays) as HTMLButtonElement,
+  };
+  function setEditTab(tab: EditTab) {
+    editTab = tab;
+    for (const key of Object.keys(panes) as EditTab[]) {
+      panes[key].classList.toggle('hidden', key !== tab || (key === 'overlays' && gif));
+      tabBtns[key].classList.toggle('active', key === tab);
+      tabBtns[key].setAttribute('aria-selected', key === tab ? 'true' : 'false');
+    }
+    if (tab !== 'overlays') toggleGifPicker(false);
+  }
+  /** Tečka u karty, na které je něco jinak než ve výchozím stavu. */
+  function refreshTabDots() {
+    tabDots.format.classList.toggle('hidden', !vertical && !gif && speed === 1);
+    tabDots.sound.classList.toggle('hidden', !mute && audioChoice === 'mix' && Math.abs(editVolume - 1) < 0.005 && !fadeIn && !fadeOut);
+    tabDots.overlays.classList.toggle('hidden', !hasOverlays());
+  }
+  const stepBtn = (dir: -1 | 1) =>
+    h(
+      'button',
+      {
+        class: 'small quiet trim-step',
+        title: t('trimStepHint'),
+        'aria-label': t('trimStepHint'),
+        onclick: () => {
+          video.pause();
+          video.currentTime = clamp((video.currentTime || 0) + dir * 0.1, 0, duration || 0);
+        },
+      },
+      dir < 0 ? '−0,1 s' : '+0,1 s'
+    );
   trim.append(
     timeline,
     h(
@@ -1308,25 +1401,16 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       h('span', {}, t('trimEnd'), ' ', endVal),
       h('span', {}, t('trimLength'), ' ', lenVal),
       h('span', { class: 'grow' }),
-      h('button', { class: 'small quiet', onclick: () => setStart(video.currentTime) }, t('trimSetStart')),
-      h('button', { class: 'small quiet', onclick: () => setEnd(video.currentTime) }, t('trimSetEnd')),
+      h('span', { class: 'trim-steps' }, stepBtn(-1), stepBtn(1)),
+      h('button', { class: 'small quiet', title: t('trimHint'), onclick: () => setStart(video.currentTime) }, t('trimSetStart')),
+      h('button', { class: 'small quiet', title: t('trimHint'), onclick: () => setEnd(video.currentTime) }, t('trimSetEnd')),
       h('button', { class: 'small quiet', onclick: () => playSelection() }, icon('play', 13), t('trimPlaySelection')),
-      muteLabel,
-      audioLabel,
       edit?.thumbnail ? h('button', { class: 'small quiet thumb-frame', title: t('thumbFrameHint'), onclick: () => void useFrameAsThumb() }, icon('image', 14), t('thumbFrame')) : null
     ),
-    h('p', { class: 'hint' }, t('trimHint')),
-    // Výstup (formát, výřez, rychlost) a překryvy ve dvou rámečcích - ať je na první pohled jasné, co k čemu patří.
-    h(
-      'div',
-      { class: 'trim-section trim-output' },
-      h('div', { class: 'row', style: 'gap:6px' }, h('span', { class: 'faint', style: 'margin-right:4px' }, t('exportFormat')), formatBtns.original, formatBtns.vertical, edit?.gif ? formatBtns.gif : null),
-      anchorRow,
-      gifHint,
-      speedRow
-    ),
+    h('div', { class: 'trim-tabs', role: 'tablist' }, tabBtns.format, tabBtns.sound, tabBtns.overlays, h('span', { class: 'grow' }), h('span', { class: 'faint trim-keys' }, t('trimKeysHint'))),
+    outputPane,
+    soundPane,
     overlaysRow,
-    cameraRow,
     uploadedNote,
     h('div', { class: 'row trim-actions' }, saveNewBtn, replaceBtn, progress, progressText)
   );
@@ -2338,6 +2422,12 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       syncOverlayEditor(true);
       setSpeed(1);
       setVertical(null);
+      setEditVolume(1);
+      fadeIn = false;
+      fadeOut = false;
+      fadeInBox.checked = false;
+      fadeOutBox.checked = false;
+      setEditTab('format');
     } else {
       speed = 1;
       applyRate();
@@ -2354,7 +2444,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   }
   function nothingToDo(): boolean {
     // S kamerou zvlášť je i "nic nezměněno" práce: uložení ji zapeče do obrazu.
-    return start <= 0.05 && end >= duration - 0.05 && !mute && audioChoice === 'mix' && !vertical && !gif && speed === 1 && !hasOverlays() && !clip.camera && !clip.pip;
+    const soundSame = mute || (Math.abs(editVolume - 1) < 0.005);
+    return start <= 0.05 && end >= duration - 0.05 && !mute && audioChoice === 'mix' && soundSame && !fadeIn && !fadeOut && !vertical && !gif && speed === 1 && !hasOverlays() && !clip.camera && !clip.pip;
   }
   /** GIF: úsek musí být nejvýš GIF_MAX_SECONDS. */
   function gifTooLong(): boolean {
@@ -2369,10 +2460,17 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     replaceBtn.classList.toggle('hidden', gif);
     muteBox.disabled = gif;
     audioSelect.disabled = gif;
-    // GIF je bez rychlosti a textu (krátká smyčka) - volby se schovají.
+    editVolumeRange.disabled = gif || mute;
+    fadeInBox.disabled = gif;
+    fadeOutBox.disabled = gif;
+    // GIF je bez rychlosti, zvuku a překryvů (krátká smyčka) - volby se schovají.
     speedRow.classList.toggle('hidden', gif);
-    overlaysRow.classList.toggle('hidden', gif);
+    tabBtns.sound.disabled = gif;
+    tabBtns.overlays.disabled = gif;
+    if (gif && editTab !== 'format') setEditTab('format');
+    overlaysRow.classList.toggle('hidden', gif || editTab !== 'overlays');
     cameraRow.classList.toggle('hidden', gif || !clip.camera);
+    refreshTabDots();
     saveNewBtn.title = nothingToDo() ? t('trimNothingToDo') : gifTooLong() ? t('gifTooLong', { max: GIF_MAX_SECONDS }) : '';
     replaceBtn.title = nothingToDo() ? t('trimNothingToDo') : '';
     replaceBtn.textContent = confirmReplace ? t('trimReplaceConfirm') : t('trimReplace');
@@ -2486,7 +2584,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     try {
       // Překryvy: text jako PNG (stejný obrázek jako v náhledu), obrázky a GIFy jako soubor; ffmpeg je položí na obraz.
       const overlayList = await overlayRequests();
-      const result = await edit.run(original, { start, end, mute, mode, vertical: vertical ?? undefined, cropPos: vertical && vertical !== 'blur' ? cropPos : null, audio: audioChoice, speed, overlays: overlayList });
+      const result = await edit.run(original, { start, end, mute, mode, vertical: vertical ?? undefined, cropPos: vertical && vertical !== 'blur' ? cropPos : null, audio: audioChoice, speed, volume: editVolume, fadeIn, fadeOut, overlays: overlayList });
       clip = result;
       renderMarkers();
       titleEl.textContent = clip.title;

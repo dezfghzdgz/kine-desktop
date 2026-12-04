@@ -567,3 +567,70 @@ function spawnSyncSafe(cmd, args) {
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 60000 });
   return String(r.stderr ?? '') + String(r.stdout ?? '');
 }
+
+// ---- hlasitost a roztmívačka / zatmívačka v úpravách klipu ------------------------------
+import { fadeFilters, FADE_SECONDS } from '../dist/esm/editPlan.js';
+import { mkdtempSync as mkTmp } from 'node:fs';
+import { tmpdir as osTmp } from 'node:os';
+
+test('zatmívačky: půl vteřiny, u krátkého klipu čtvrtina délky, konec počítaný z délky výsledku', () => {
+  assert.deepEqual(fadeFilters(10, true, true), { video: ['fade=t=in:st=0:d=0.500', 'fade=t=out:st=9.500:d=0.500'], audio: ['afade=t=in:st=0:d=0.500', 'afade=t=out:st=9.500:d=0.500'] });
+  assert.deepEqual(fadeFilters(1, false, true), { video: ['fade=t=out:st=0.750:d=0.250'], audio: ['afade=t=out:st=0.750:d=0.250'] });
+  assert.deepEqual(fadeFilters(10, false, false), { video: [], audio: [] });
+  assert.equal(FADE_SECONDS, 0.5);
+});
+
+test('zkrácení s hlasitostí a zatmívačkami: obraz přes -vf, zvuk rychlost -> hlasitost -> zatmívačky', () => {
+  const plain = trimArgs('in.mp4', 'out.mp4', { start: 2, end: 12, mute: false, videoMbps: 20, speed: 2, volume: 1.5, fadeIn: true, fadeOut: true, webm: false });
+  // 10 s výběru dvakrát rychleji = 5 s výsledku: zatmívačka začíná ve 4,5 s.
+  assert.equal(plain.outputSeconds, 5);
+  const vf = plain.args[plain.args.indexOf('-vf') + 1];
+  assert.match(vf, /setpts=.*fps=60,fade=t=in:st=0:d=0\.500,fade=t=out:st=4\.500:d=0\.500$/);
+  assert.equal(plain.args[plain.args.indexOf('-af') + 1], 'atempo=2,volume=1.50,afade=t=in:st=0:d=0.500,afade=t=out:st=4.500:d=0.500');
+  // Beze změn žádný filtr navíc (hlasitost 1 = nic).
+  const same = trimArgs('in.mp4', 'out.mp4', { start: 0, end: 5, mute: false, videoMbps: 20, volume: 1, webm: false });
+  assert.ok(!same.args.includes('-af') && !same.args.includes('-vf'));
+  // Bez zvuku se zvukové filtry nepřidávají, zatmívačka obrazu ano.
+  const muted = trimArgs('in.mp4', 'out.mp4', { start: 0, end: 5, mute: true, videoMbps: 20, volume: 2, fadeOut: true, webm: false });
+  assert.ok(muted.args.includes('-an') && !muted.args.includes('-af'));
+  assert.match(muted.args[muted.args.indexOf('-vf') + 1], /^fade=t=out/);
+});
+
+test('zatmívačky s překryvem a smíchanou dvojicí zvuku: až za překryvy, zvuk ve filtru mixu', () => {
+  const plan = trimArgs('in.mp4', 'out.mp4', {
+    start: 0, end: 8, mute: false, videoMbps: 20, webm: false, fadeIn: true, volume: 0.5,
+    audio: 'game+mic', audioTracks: ['mix', 'game', 'mic', 'chat'],
+    overlays: [{ kind: 'image', file: 'a.png', cx: 0.5, cy: 0.5, w: 0.3, from: null, to: null }], sourceWidth: 1920, sourceHeight: 1080,
+  });
+  const fc = plan.args[plan.args.indexOf('-filter_complex') + 1];
+  assert.match(fc, /\[vo0\]fade=t=in:st=0:d=0\.500\[vout\]/, fc);
+  assert.match(fc, /,volume=0\.50,afade=t=in:st=0:d=0\.500\[amix\]/, fc);
+  assert.ok(!plan.args.includes('-af'));
+});
+
+test('hlasitost a zatmívačky doopravdy: ffmpeg výsledek uloží, začátek je tmavý a tichý', { skip: !existsSync(FFMPEG) && 'ffmpeg-static chybí', timeout: 120000 }, () => {
+  const dir = mkTmp(join(osTmp(), 'kine-fade-'));
+  const input = join(dir, 'in.mp4');
+  const output = join(dir, 'out.mp4');
+  let r = spawnSync(FFMPEG, ['-y', '-f', 'lavfi', '-i', 'color=c=white:s=320x180:r=30:d=4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', input], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr?.slice(-400));
+  const plan = trimArgs(input, output, { start: 0, end: 4, mute: false, videoMbps: 8, volume: 0.5, fadeIn: true, fadeOut: true, webm: false });
+  r = spawnSync(FFMPEG, plan.args, { encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr?.slice(-400));
+  // První snímek je (skoro) černý, snímek uprostřed bílý.
+  const luma = (at) => {
+    const p = spawnSync(FFMPEG, ['-hide_banner', '-ss', String(at), '-i', output, '-frames:v', '1', '-vf', 'signalstats,metadata=print:file=-', '-f', 'null', '-'], { encoding: 'utf8', timeout: 60000 });
+    const m = /YAVG=([\d.]+)/.exec(p.stdout + p.stderr);
+    return m ? Number(m[1]) : NaN;
+  };
+  assert.ok(luma(0) < 60, `začátek má být tmavý (${luma(0)})`);
+  assert.ok(luma(2) > 200, `uprostřed má být světlý (${luma(2)})`);
+  // Hlasitost uprostřed je nižší než u zdroje (0,5x = -6 dB).
+  const mean = (file) => {
+    const p = spawnSync(FFMPEG, ['-hide_banner', '-ss', '1.5', '-t', '1', '-i', file, '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8', timeout: 60000 });
+    const m = /mean_volume: (-?[\d.]+) dB/.exec(p.stderr);
+    return m ? Number(m[1]) : NaN;
+  };
+  const diff = mean(input) - mean(output);
+  assert.ok(diff > 4.5 && diff < 7.5, `o ~6 dB tišší, je ${diff}`);
+});

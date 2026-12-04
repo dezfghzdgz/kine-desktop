@@ -886,6 +886,42 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.18.0
+
+Přihlášení, které drží, editor klipu po záložkách, připomenutí při startu hry a ikona v barvě appky:
+
+- **Appka se sama neodhlašuje** (src/main/auth.ts). Dřív stačilo, aby při startu nebo po probuzení
+  počítače nebyla síť a platnost tokenu mezitím vypršela - appka pak ukázala "nepřihlášeno",
+  i když relace na disku byla v pořádku. Teď je hráč přihlášený hned z uložené relace a z poslední
+  odpovědi Kine (`account.json`, bez e-mailu a cen), ověření běží na pozadí a při výpadku sítě se
+  zkouší znovu (15 s, pak dvojnásobek až do 5 minut). Odhlásí se jen tehdy, když relaci odmítne
+  server (odhlášení všech zařízení, změna hesla) nebo když se hráč odhlásí sám. Start appky už na
+  přihlášení nečeká. Test: tests/authOffline.test.mjs.
+- **Aktualizace nepřeruší přihlašování**: dokud běží přihlášení přes prohlížeč, appka se sama
+  neaktualizuje (restart by rozpracované přihlášení zahodil).
+- **Druhé spuštění appky nic nerozbije**: druhá instance (zástupce, start s Windows) se ukončí dřív,
+  než sáhne na uložené přihlášení a nastavení; tichý start (`--hidden`) nevytahuje okno dopředu.
+- **Připomenutí při startu hry**: když appka pozná hru a zásobník je vypnutý, ukáže upozornění
+  (klik nebo zkratka = zapnout zásobník). Vypínač "Připomenout vypnutý zásobník při startu hry"
+  je v nastavení u rozpoznávání her (`remindBufferOff`, výchozí zapnuto). Funguje, když appka běží
+  na liště - tedy i po startu s Windows.
+- **Ikona podle barvy appky**: zástupce na ploše, v nabídce Start a připnutá ikona na hlavním
+  panelu berou ikonu v barvě z Nastavení -> Vzhled (`kine-<barva>.ico`, src/shared/ico.ts,
+  src/main/icon.ts). Ikona samotného souboru .exe se měnit nedá. Test: tests/ico.test.mjs.
+- **Editor klipu přehledněji** (src/renderer/player.ts, style.css): pod časovou osou je řádek
+  s hodnotami a tlačítky (krok -0,1 s / +0,1 s, Začátek zde, Konec zde, Přehrát výběr, Náhled
+  z tohoto snímku), pod ním záložky **Formát a rychlost | Zvuk | Překryvy** s tečkou u záložky,
+  kde je něco změněné, a dole vždy stejné místo pro uložení.
+- **Zvuk v editoru**: hlasitost 0-200 % (dvojklik = 100 %), plynulý náběh na začátku a doznění na
+  konci (0,5 s, obraz i zvuk; `fadeFilters` v src/main/editPlan.ts). Platí pro uložený klip,
+  náhled hraje původní zvuk. Testy v tests/editPlan.test.mjs včetně skutečného běhu ffmpeg.
+- **Hardwarový kodér se zkouší znovu** (src/renderer/capture.ts): když ho Windows při prvním
+  dotazu nenabídnou (typicky hned po startu nebo na baterii), appka to zkusí ještě dvakrát a při
+  dalším zapnutí záznamu znovu - dřív zůstala celou dobu u softwarového kódování, které bere
+  procesor. Do logu se jednou zapíše stav grafiky (`video_encode`, `gpu_compositing`).
+- **Méně zbytečné práce na pozadí** (src/main/uploader.ts): dotazy na zpracování nahraného klipu
+  bez sítě zpomalují a nezahlcují log; klip, který na Kine už není, se přestane hlídat.
+
 ## Novinky 0.17.3
 
 Kontrola bezpečnosti a spolehlivosti (prosinec 2026) - žádná nová funkce, jen pojistky:

@@ -604,7 +604,32 @@ body.player-pseudo-full .overlay, body.player-pseudo-full .player-box { transfor
 .trim-vals .check { font-size: var(--fs-sm); color: var(--text-dim); }
 .trim-vals .check input { margin: 0; }
 .trim .hint { margin: 0; }
-.trim-actions { gap: 10px; }
+/* Krok o desetinu vteřiny: dvě malá tlačítka u sebe. */
+.trim-steps { display: inline-flex; gap: 4px; }
+.trim-steps button { min-width: 0; padding-left: 8px; padding-right: 8px; font-variant-numeric: tabular-nums; }
+/* Karty úprav (formát a rychlost / zvuk / překryvy): jedna věc na očích místo rámečků pod sebou. */
+.trim-tabs { display: flex; align-items: center; gap: 2px; margin-top: 2px; border-bottom: 1px solid var(--border); }
+.trim-tab {
+  display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 6px 14px; border: 0; border-radius: 8px 8px 0 0;
+  background: none; box-shadow: none; color: var(--text-dim); font-size: var(--fs-sm); font-weight: 600; cursor: pointer;
+}
+.trim-tab:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+.trim-tab.active { color: var(--text); box-shadow: inset 0 -2px 0 var(--brand); }
+.trim-tab.active svg { color: var(--brand); }
+.trim-tab:disabled { opacity: 0.4; cursor: default; }
+.trim-tab-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--brand); }
+.trim-keys { font-size: 12px; padding-right: 2px; white-space: nowrap; }
+/* Obsah karty: bez rámečku, řádky zarovnané popiskem vlevo. */
+.trim-section.trim-pane { background: none; box-shadow: none; padding: 6px 2px 2px; gap: 12px; }
+.trim-pane .trim-label, .trim-pane.trim-output .trim-speed > .faint:first-child, .trim-volume-row > .faint:first-child, .trim-audio-row > .faint:first-child { min-width: 68px; margin-right: 0 !important; }
+.trim-volume-row input[type='range'] { flex: 1; max-width: 280px; margin: 0; }
+.trim input[type='range'] { accent-color: var(--brand); }
+.trim-volume-val { min-width: 52px; font-variant-numeric: tabular-nums; }
+.trim-sound .check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--text-dim); }
+.trim-sound .check input { margin: 0; }
+.trim-sound-hint { color: var(--text-faint); }
+.trim-camera { display: flex; flex-direction: column; gap: 4px; }
+.trim-actions { gap: 10px; padding-top: 12px; border-top: 1px solid var(--border); }
 .trim-progress { width: 160px; }
 /* Přepínače formátu / výřezu v úpravách. */
 button.seg.active { color: var(--brand); box-shadow: inset 0 0 0 1px rgba(var(--brand-rgb), 0.55); background-color: var(--brand-soft); }

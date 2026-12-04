@@ -4450,6 +4450,7 @@ function renderGames() {
         radio('detection', 'manual', t('detectionManual'), { help: t('detectionManualHint', { hotkey: hotkeyLabel(settings.toggleHotkey) }) })
       ),
       checkbox('detectFullscreen', t('detectFullscreen'), { help: t('detectFullscreenHint'), disabled: !win, icon: 'expand' }),
+      checkbox('remindBufferOff', t('remindBufferOffSetting'), { help: t('remindBufferOffHint', { hotkey: hotkeyLabel(settings.toggleHotkey) }), icon: 'bell' }),
       win && !status.chordsSupported ? h('p', { class: 'hint warn' }, icon('warning', 14), ' ', t('gamesHelperMissing')) : null
     ),
     autoClipsPanel(),

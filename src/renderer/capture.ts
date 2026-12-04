@@ -95,6 +95,8 @@ let testNativeLoopback = false;
 let micLatencyMs = 0;
 /** Je v počítači hardwarový kodér H.264? Zjišťuje se jednou (WebCodecs). */
 let hwEncoder: boolean | null = null;
+/** Už se na hardwarový kodér ptalo (první dotaz po startu se při "ne" opakuje - viz getStreams). */
+let hwProbed = false;
 /** Snímky za sekundu, se kterými se opravdu nahrává (bez hardwarového kodéru 60 -> 30, ať hra neseká). */
 let effectiveFps = 60;
 /** Měřáky rychle (10x za sekundu, někdo se dívá do nastavení), jinak jednou za sekundu. */
@@ -584,7 +586,18 @@ async function getStreams(settings: Settings): Promise<void> {
   const chatRequest = chatWanted && (wantAudio || viaOutput) ? requestChatHelper() : null;
   // Hardwarový kodér se zjistí dřív, než se začne snímat: bez něj kóduje procesor
   // a 60 fps by hru brzdilo - pak se nahrává 30 fps (a v nastavení je to vidět).
-  if (hwEncoder === null) hwEncoder = await detectHwEncoder(Math.round(((settings.maxHeight || 1080) * 16) / 9), settings.maxHeight || 1080, settings.fps);
+  // "Ano" se pamatuje; "ne" se při každém startu snímání ověří znovu - a úplně poprvé až třikrát
+  // (hned po startu appky grafický proces ještě nabíhá a hardwarový kodér nehlásí; dřív pak celé
+  // sezení kódoval procesor, i když grafika kódovat uměla).
+  if (hwEncoder !== true) {
+    const size: [number, number, number] = [Math.round(((settings.maxHeight || 1080) * 16) / 9), settings.maxHeight || 1080, settings.fps];
+    hwEncoder = await detectHwEncoder(...size);
+    for (let attempt = 0; hwEncoder === false && !hwProbed && attempt < 2; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 800 : 1600));
+      hwEncoder = await detectHwEncoder(...size);
+    }
+    hwProbed = true;
+  }
   effectiveFps = hwEncoder === false && settings.fps > 30 ? 30 : settings.fps;
   const video: MediaTrackConstraints = {
     frameRate: { ideal: effectiveFps, max: effectiveFps },

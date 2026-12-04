@@ -522,8 +522,33 @@ export type TrimPlanOptions = {
   pip?: PipBake | null;
   /** Jen první (smíchaná) zvuková stopa - kopie k nahrání na Kine z klipu se samostatnými stopami. */
   firstAudioOnly?: boolean;
+  /** Hlasitost výsledku: 1 = beze změny, 0-2 (dvakrát hlasitěji). */
+  volume?: number;
+  /** Roztmívačka na začátku / zatmívačka na konci (obraz i zvuk, FADE_SECONDS). */
+  fadeIn?: boolean;
+  fadeOut?: boolean;
   webm: boolean;
 };
+
+/** Délka roztmívačky a zatmívačky (s); u krátkého klipu nejvýš čtvrtina délky. */
+export const FADE_SECONDS = 0.5;
+
+/** Filtry roztmívačky / zatmívačky pro obraz a zvuk (časy ve výsledném klipu - po změně rychlosti). */
+export function fadeFilters(outputSeconds: number, fadeIn: boolean | undefined, fadeOut: boolean | undefined): { video: string[]; audio: string[] } {
+  const d = Math.max(0.05, Math.min(FADE_SECONDS, outputSeconds / 4));
+  const st = Math.max(0, outputSeconds - d);
+  const video: string[] = [];
+  const audio: string[] = [];
+  if (fadeIn) {
+    video.push(`fade=t=in:st=0:d=${d.toFixed(3)}`);
+    audio.push(`afade=t=in:st=0:d=${d.toFixed(3)}`);
+  }
+  if (fadeOut) {
+    video.push(`fade=t=out:st=${st.toFixed(3)}:d=${d.toFixed(3)}`);
+    audio.push(`afade=t=out:st=${st.toFixed(3)}:d=${d.toFixed(3)}`);
+  }
+  return { video, audio };
+}
 
 /**
  * Kamera zvlášť ke klipu (Clip.camera): soubor s obrazem kamery, kde v klipu
@@ -751,7 +776,10 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   // Zvuk podle volby (všechny stopy / jeden zdroj / dvojice smíchaná / nic); rychlost přes atempo (výška hlasu zůstane).
   const audio: { maps: string[]; tracks: AudioTrackKind[] | null; mix?: string } = o.firstAudioOnly && !o.mute ? { maps: ['-map', '0:a:0?'], tracks: (o.audioTracks ?? []).slice(0, 1) } : trimAudioPlan(o.audioTracks, o.mute ? 'none' : o.audio);
   const tempo = atempoChain(speed);
-  const audioMix = audio.mix ? (tempo ? audio.mix.replace(/\[amix\]$/, `,${tempo}[amix]`) : audio.mix) : null;
+  const fades = fadeFilters(outputSeconds, o.fadeIn, o.fadeOut);
+  // Zvuk: rychlost -> hlasitost -> roztmívačka / zatmívačka (v tomhle pořadí, časy už ve výsledku).
+  const audioFilters = [tempo, volumeFilter(o.volume), ...fades.audio].filter((f): f is string => !!f);
+  const audioMix = audio.mix ? (audioFilters.length ? audio.mix.replace(/\[amix\]$/, `,${audioFilters.join(',')}[amix]`) : audio.mix) : null;
   const layered = !!(o.overlay || overlays.length > 0 || camera || pip);
   if (layered) {
     const chains: string[] = [];
@@ -810,14 +838,15 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
       chains.push(...framed.chains);
       label = framed.label;
     }
-    // Poslední řetěz končí štítkem výsledku [vout].
+    // Poslední řetěz končí štítkem výsledku [vout]; roztmívačka / zatmívačka až úplně nakonec (i přes překryvy).
     const last = chains[chains.length - 1];
-    if (last && last.endsWith(label)) chains[chains.length - 1] = last.slice(0, -label.length) + '[vout]';
+    if (fades.video.length) chains.push(`${label}${fades.video.join(',')}[vout]`);
+    else if (last && last.endsWith(label)) chains[chains.length - 1] = last.slice(0, -label.length) + '[vout]';
     else chains.push(`${label}null[vout]`);
     if (audioMix) chains.push(audioMix);
     args.push('-filter_complex', chains.join(';'), '-map', '[vout]');
   } else {
-    const vf = [crop, ...speedFilters].filter((f): f is string => !!f);
+    const vf = [crop, ...speedFilters, ...fades.video].filter((f): f is string => !!f);
     if (vf.length) args.push('-vf', vf.join(','));
     // Dva zdroje zvuku smíchané do jedné stopy (třeba bez chatu) - zvuk má vlastní složitý filtr.
     if (audioMix) args.push('-filter_complex', audioMix);
@@ -831,8 +860,8 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   args.push(...audio.maps);
   if (audio.maps.length === 0) args.push('-an');
   else {
-    // Smíchaná dvojice má rychlost už ve svém filtru (-af na výstup složitého filtru nejde).
-    if (tempo && !audioMix) args.push('-af', tempo);
+    // Smíchaná dvojice má rychlost, hlasitost i zatmívačky už ve svém filtru (-af na výstup složitého filtru nejde).
+    if (audioFilters.length && !audioMix) args.push('-af', audioFilters.join(','));
     args.push('-c:a', o.webm ? 'libopus' : 'aac', '-b:a', o.webm ? '128k' : '192k');
   }
   // Překryvy (a maska kamery, rámečky, podržený obraz v obraze) jsou nekonečné vstupy - výsledek se usekne na délku videa.

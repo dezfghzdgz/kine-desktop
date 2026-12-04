@@ -1,5 +1,8 @@
 import { nativeImage, type NativeImage } from 'electron';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { hexToRgbTriplet } from '../shared/plan';
+import { buildIco } from '../shared/ico';
 
 /**
  * Ikona appky v barvě Kine, kterou si hráč vybral (5x klik na logo).
@@ -11,8 +14,9 @@ import { hexToRgbTriplet } from '../shared/plan';
  * Průhledné rohy zaobleného čtverce se nechávají být.
  *
  * Používá se pro okna (lišta Windows), ikonu u hodin a oznámení. Ikona
- * samotného .exe a zástupce na ploše se za běhu měnit nedá - ta zůstává
- * tyrkysová.
+ * samotného .exe se za běhu měnit nedá; zástupci (plocha, nabídka Start,
+ * připnutí na hlavním panelu) ale můžou ukazovat na vlastní soubor .ico -
+ * brandIcoFile ho v barvě hráče vyrobí.
  */
 const BG = { r: 10, g: 10, b: 11 };
 const TEAL_G = 201;
@@ -99,4 +103,30 @@ export function withRecordingDot(icon: NativeImage): NativeImage {
     }
   }
   return nativeImage.createFromBitmap(buf, { width, height });
+}
+
+/**
+ * Soubor .ico v barvě hráče pro zástupce appky (Windows) - ve složce `dir`, název podle
+ * barvy (jiná barva = jiný soubor, ať Windows neukazují starou ikonu z mezipaměti).
+ * Null = bez vlastní barvy nebo to nejde (pak zůstává ikona z .exe).
+ */
+export function brandIcoFile(basePath: string, color: string | null, dir: string): string | null {
+  const triplet = color ? hexToRgbTriplet(color) : null;
+  if (!triplet) return null;
+  try {
+    const hex = triplet
+      .split(',')
+      .map((n) => Number(n.trim()).toString(16).padStart(2, '0'))
+      .join('');
+    const file = join(dir, `kine-${hex}.ico`);
+    if (existsSync(file)) return file;
+    const icon = brandIcon(basePath, color);
+    if (icon.isEmpty()) return null;
+    const images = [256, 64, 48, 32, 24, 16].map((size) => ({ size, png: new Uint8Array(icon.resize({ width: size, height: size, quality: 'best' }).toPNG()) }));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, buildIco(images));
+    return file;
+  } catch {
+    return null;
+  }
 }

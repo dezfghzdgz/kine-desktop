@@ -282,6 +282,7 @@ export class Uploader {
     const finish = () => {
       this.waiting.delete(clipId);
     };
+    let failures = 0;
     const run = async () => {
       for (const pause of (this.deps.readySchedule ?? readySchedule)()) {
         if (stopped) return finish();
@@ -309,13 +310,27 @@ export class Uploader {
             return;
           }
           if (status === 'not-found') {
-            // Video na Kine není (smazané?) - nemá cenu se ptát dál.
-            this.deps.log(`video ${videoId} na Kine není - čekání na zpracování končí`);
-            return finish();
+            // Video na Kine není (smazané na webu): klip přestane tvrdit, že je nahraný - jde nahrát
+            // znovu. Dřív zůstal navždy "Kine ho zpracovává" a appka se na něj ptala při každém startu.
+            this.deps.log(`video ${videoId} na Kine není - klip už není vedený jako nahraný`);
+            this.deps.library.setUpload(clipId, null);
+            finish();
+            this.emit({ type: 'changed' });
+            return;
           }
+          failures = 0;
         } catch (e) {
-          // Výpadek při dotazu nevadí, zkusí se dál - video se zpracovává i bez nás.
-          this.deps.log(`dotaz na stav videa ${videoId}: ${(e as Error).message}`);
+          // Výpadek při dotazu nevadí, zkusí se dál - video se zpracovává i bez nás. Bez sítě se
+          // ale neptá každé 3 s (a nepíše to pokaždé do protokolu): po chybě se čeká déle.
+          failures++;
+          if (failures === 1 || failures % 20 === 0) this.deps.log(`dotaz na stav videa ${videoId}: ${(e as Error).message}${failures > 1 ? ` (${failures}x po sobě)` : ''}`);
+          const extra = (this.deps.readySchedule ? 0 : 1) * Math.min(60000, 10000 * failures);
+          if (extra > 0) {
+            await new Promise<void>((r) => {
+              timer = setTimeout(r, extra);
+            });
+            if (stopped) return finish();
+          }
         }
       }
       finish();

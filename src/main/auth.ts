@@ -33,6 +33,9 @@ import { log } from './log';
  * klíčenky), relace zůstane jen v paměti - nešifrovaně se nezapisuje.
  */
 
+/** Pod tímhle klíčem má knihovna Supabase relaci v úložišti appky (auth.bin). */
+const STORAGE_KEY = 'kine-desktop-auth';
+
 export type DesktopConfig = { supabaseUrl: string; supabaseAnonKey: string; siteUrl: string };
 
 export type Account = AccountInfo;
@@ -85,15 +88,143 @@ export class Auth {
     return this.account;
   }
 
-  /** Při startu: obnovit relaci z disku (když je). */
+  /** Běží přihlášení přes prohlížeč (appka čeká na odkaz z webu)? */
+  loginPending(): boolean {
+    return this.linkState !== null;
+  }
+
+  /** Ověření účtu u Kine po startu (běží na pozadí) - pro testy a pro to, co chce čerstvá data. */
+  private startup: Promise<void> = Promise.resolve();
+
+  verified(): Promise<void> {
+    return this.startup;
+  }
+
+  /**
+   * Při startu: kdo je přihlášený, se ví hned z relace na disku (a z poslední odpovědi
+   * Kine - jméno, předplatné); ověření u Kine běží na pozadí. Dřív start appky na
+   * přihlášení čekal - bez sítě (počítač se právě zapnul) i půl minuty, a po tu dobu
+   * appka nehlídala hry ani nenahrávala.
+   */
   async init(): Promise<void> {
+    const stored = this.storedUser();
+    if (stored) this.setAccount(this.offlineAccount(stored));
+    this.startup = (async () => {
+      try {
+        const client = await this.getClient();
+        const { data } = await client.auth.getSession();
+        if (data.session) await this.loadAccount();
+        // Relace na disku je, jen ji teď nejde obnovit (není síť): hráč zůstává přihlášený
+        // a obnova se zkusí znovu (keepOffline). Relaci, kterou server odmítl, knihovna
+        // z disku smazala - pak je hráč odhlášený doopravdy.
+        else if (!this.keepOffline('při startu není síť') && this.account) {
+          log('přihlášení: uložená relace už neplatí - v appce odhlášeno');
+          this.setAccount(null);
+        }
+      } catch (e) {
+        log(`obnova přihlášení: ${(e as Error).message}`);
+        this.keepOffline((e as Error).message);
+      }
+    })();
+  }
+
+  /**
+   * Kdo je přihlášený podle relace uložené na disku - i když přístupový token mezitím
+   * vypršel a obnovit ho teď nejde (není síť). Null = žádná relace uložená není.
+   */
+  private storedUser(): { id: string; email: string | null } | null {
     try {
-      const client = await this.getClient();
-      const { data } = await client.auth.getSession();
-      if (data.session) await this.loadAccount();
-    } catch (e) {
-      log(`obnova přihlášení: ${(e as Error).message}`);
+      const raw = this.storage().getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const session = JSON.parse(raw) as { refresh_token?: unknown; user?: { id?: unknown; email?: unknown } } | null;
+      if (!session || typeof session.refresh_token !== 'string' || !session.refresh_token || typeof session.user?.id !== 'string') return null;
+      return { id: session.user.id, email: typeof session.user.email === 'string' ? session.user.email : null };
+    } catch {
+      return null;
     }
+  }
+
+  /** Poslední účet, jak ho potvrdila Kine (bez e-mailu) - pro start appky bez sítě. */
+  private rememberAccount(account: Account): void {
+    try {
+      const { email: _email, prices: _prices, ...rest } = account;
+      writeFileSync(join(this.dir, 'account.json'), JSON.stringify(rest));
+    } catch {
+      // nevadí - bez sítě se vezme náhradní jméno
+    }
+  }
+
+  private lastAccount(userId: string): Omit<Account, 'email' | 'prices'> | null {
+    try {
+      const raw = JSON.parse(readFileSync(join(this.dir, 'account.json'), 'utf8')) as Partial<Account> | null;
+      if (!raw || raw.userId !== userId || typeof raw.username !== 'string') return null;
+      const plan = normalizePlan(raw.plan);
+      return {
+        userId,
+        username: raw.username,
+        usernameChosen: raw.usernameChosen === true,
+        plan,
+        planUntil: typeof raw.planUntil === 'string' ? raw.planUntil : null,
+        clipsPlus: raw.clipsPlus === true,
+        kinePlus: raw.kinePlus === true,
+        maxClipSeconds: typeof raw.maxClipSeconds === 'number' && raw.maxClipSeconds > 0 ? raw.maxClipSeconds : 60,
+        plusAvailable: raw.plusAvailable === true,
+        brandColor: typeof raw.brandColor === 'string' ? raw.brandColor : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Účet bez sítě: jméno a předplatné z poslední úspěšné odpovědi Kine (account.json), ať
+   * hráč s Klipy Plus není bez sítě chvíli "zdarma"; bez ní náhradní jméno a základní plán.
+   */
+  private offlineAccount(stored: { id: string; email: string | null }): Account {
+    const last = this.lastAccount(stored.id);
+    return {
+      userId: stored.id,
+      username: last?.username ?? generatedUsername(stored.id),
+      usernameChosen: last?.usernameChosen ?? false,
+      email: stored.email,
+      plan: last?.plan ?? 'free',
+      planUntil: last?.planUntil ?? null,
+      clipsPlus: last?.clipsPlus ?? false,
+      kinePlus: last?.kinePlus ?? false,
+      maxClipSeconds: last?.maxClipSeconds ?? 60,
+      plusAvailable: last?.plusAvailable ?? false,
+      prices: NO_PRICES,
+      brandColor: last?.brandColor ?? null,
+    };
+  }
+
+  /** Právě běží odhlášení z appky (událost SIGNED_OUT pak není "odhlášení odjinud"). */
+  private loggingOut = false;
+  private offlineRetry: ReturnType<typeof setTimeout> | null = null;
+  private offlineTries = 0;
+
+  /**
+   * Kine / Supabase teď neodpovídá, ale relace je na disku: hráč zůstává přihlášený
+   * (účet z minula, nebo aspoň z uložené relace) a obnova se zkouší znovu - za 15 s,
+   * pak pomaleji, nejdéle po 5 minutách. Dřív ho appka po probuzení počítače nebo po
+   * startu bez sítě ukázala jako odhlášeného (až do další hodinové kontroly) a hráč se
+   * přihlašoval znovu. Vrací false, když žádná uložená relace není.
+   */
+  private keepOffline(why: string): boolean {
+    const stored = this.storedUser();
+    if (!stored) return false;
+    if (!this.offlineRetry) log(`přihlášení: Kine teď neodpovídá (${why.slice(0, 120)}) - hráč zůstává přihlášený, ověří se, až bude síť`);
+    if (this.account?.userId !== stored.id) this.setAccount(this.offlineAccount(stored));
+    if (!this.offlineRetry) {
+      const delay = Math.min(5 * 60 * 1000, 15000 * 2 ** Math.min(this.offlineTries, 5));
+      this.offlineTries++;
+      this.offlineRetry = setTimeout(() => {
+        this.offlineRetry = null;
+        void this.loadAccount().catch(() => undefined);
+      }, delay);
+      this.offlineRetry.unref?.();
+    }
+    return true;
   }
 
   /**
@@ -165,10 +296,23 @@ export class Auth {
         autoRefreshToken: true,
         detectSessionInUrl: false,
         storage: this.storage(),
-        storageKey: 'kine-desktop-auth',
+        storageKey: STORAGE_KEY,
       },
     });
     this.clientFor = site;
+    // Knihovna si relaci obnovila sama (síť je zpátky) nebo ji server zrušil: účet podle toho.
+    // Mimo zámek knihovny (setTimeout) - volání Supabase přímo odsud by se zaseklo.
+    this.client.auth.onAuthStateChange((event) => {
+      if (event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') {
+        if (this.offlineRetry) setTimeout(() => void this.loadAccount().catch(() => undefined), 0);
+      } else if (event === 'SIGNED_OUT' && this.account && !this.loggingOut) {
+        setTimeout(() => {
+          if (this.loggingOut || !this.account || this.storedUser()) return;
+          log('přihlášení: relace skončila (odhlášení jinde, změna hesla nebo ji server zrušil) - v appce odhlášeno');
+          this.setAccount(null);
+        }, 0);
+      }
+    });
     return this.client;
   }
 
@@ -257,20 +401,19 @@ export class Auth {
   private async loadAccount(): Promise<void> {
     const client = await this.getClient();
     const { data, error } = await client.auth.getUser();
-    let user = data.user;
+    const user = data.user;
     if (!user && error && isNetworkError(error)) {
-      // Kine / Supabase teď neodpovídá (výpadek sítě): přihlášení zůstává (relace je na
-      // disku) - dřív se hráč po výpadku v appce tvářil jako odhlášený, dokud ji nerestartoval.
-      const { data: local } = await client.auth.getSession();
-      if (!local.session?.user) {
-        this.setAccount(null);
-        return;
-      }
-      if (this.account?.userId === local.session.user.id) return;
-      user = local.session.user;
-      log(`přihlášení: Kine neodpovídá (${error.message}) - účet z uložené relace, předplatné se ověří později`);
+      // Kine / Supabase teď neodpovídá (výpadek sítě, počítač se právě probudil): přihlášení
+      // zůstává, dokud je relace na disku - i když přístupový token vypršel a obnovit ho
+      // teď nejde. Dřív se hráč v té chvíli ukázal jako odhlášený.
+      if (!this.keepOffline(error.message ?? '')) this.setAccount(null);
+      return;
     }
+    if (this.offlineRetry) clearTimeout(this.offlineRetry);
+    this.offlineRetry = null;
+    this.offlineTries = 0;
     if (!user) {
+      if (this.account) log(`přihlášení: relace už neplatí (${error ? `${(error as { status?: number }).status ?? ''} ${error.message}`.trim() : 'žádná relace'}) - v appce odhlášeno`);
       this.setAccount(null);
       return;
     }
@@ -322,6 +465,7 @@ export class Auth {
             all: typeof prices.all === 'string' ? prices.all : null,
           };
           account.brandColor = typeof me.brandColor === 'string' ? me.brandColor : null;
+          this.rememberAccount(account);
         } else {
           log(`/api/desktop/me odpověděla ${res.status}`);
         }
@@ -432,7 +576,10 @@ export class Auth {
       if (!this.account) {
         const client = await this.getClient();
         const { data } = await client.auth.getSession();
-        if (!data.session) return;
+        if (!data.session) {
+          this.keepOffline('relaci teď nejde obnovit');
+          return;
+        }
       }
       await this.loadAccount();
     } catch (e) {
@@ -448,6 +595,7 @@ export class Auth {
   // ---- přihlášení ----------------------------------------------------------
 
   async logout(): Promise<void> {
+    this.loggingOut = true;
     try {
       const client = await this.getClient();
       // Jen tahle relace - "global" by odhlásil i prohlížeč a mobil hráče.
@@ -461,7 +609,16 @@ export class Auth {
       // Soubor už není.
     }
     if (this.memory) this.memory = {};
+    try {
+      unlinkSync(join(this.dir, 'account.json'));
+    } catch {
+      // Soubor už není.
+    }
+    if (this.offlineRetry) clearTimeout(this.offlineRetry);
+    this.offlineRetry = null;
+    this.offlineTries = 0;
     this.setAccount(null);
+    this.loggingOut = false;
   }
 
   /**

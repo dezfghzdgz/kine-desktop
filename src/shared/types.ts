@@ -294,6 +294,8 @@ export type Settings = {
   /** Jazyk videí na Kine (kód jako v appce: cs, en, ...). */
   videoLanguage: string;
   startWithSystem: boolean;
+  /** Připomenout v okénku, když se spustí hra a zásobník je vypnutý (pauza, ruční režim). */
+  remindBufferOff: boolean;
   /**
    * Ikona (zástupce) na ploše: po instalaci a po každé aktualizaci se vytvoří
    * znovu, když chybí; vypnutí ji smaže. Zástupce v nabídce Start je vždycky.

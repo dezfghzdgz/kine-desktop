@@ -162,6 +162,7 @@ export class CaptureManager {
   effectiveFps: number | null = null;
   /** Chce někdo plynulé měřáky (nastavení je otevřené na Záznamu)? */
   private metersFast = false;
+  private softwareEncoderLogged = false;
   /** Co se právě nahrává (pro diagnostiku). */
   lastStarted: { mimeType: string; audio: boolean; mic: boolean; micLatencyMs: number; systemLatencyMs: number } | null = null;
   private csvTimer: ReturnType<typeof setInterval> | null = null;
@@ -806,6 +807,17 @@ export class CaptureManager {
       if (this.metersFast) this.sendSafe({ type: 'meters', fast: true });
       this.lastStarted = { mimeType: event.mimeType, audio: !!event.audio, mic: !!event.mic, micLatencyMs: gen.micLatencyMs, systemLatencyMs: gen.systemLatencyMs };
       log(`snímání gen ${gen.id}: ${event.mimeType}, zvuk hry ${event.audio ? (gen.systemLatencyMs ? `ano (přímo z Windows, zpoždění ${gen.systemLatencyMs} ms)` : 'ano') : 'ne'}, mikrofon ${event.mic ? `ano (zpoždění ${gen.micLatencyMs} ms)` : 'ne'}${gen.hasChat ? ', hlasový chat zvlášť' : ''}, HW kodér ${event.hwEncoder === null || event.hwEncoder === undefined ? '?' : event.hwEncoder ? 'ano' : 'ne'}`);
+      // Bez hardwarového kodéru kóduje procesor (víc zátěže): do protokolu, co o kódování videa
+      // říká grafika - jednou za spuštění appky, ať je z diagnostiky vidět proč.
+      if (event.hwEncoder === false && !this.softwareEncoderLogged) {
+        this.softwareEncoderLogged = true;
+        try {
+          const gpu = app.getGPUFeatureStatus() as unknown as Record<string, string>;
+          log(`snímání: hardwarový kodér není - kóduje procesor (grafika: video_encode ${gpu.video_encode ?? '?'}, gpu_compositing ${gpu.gpu_compositing ?? '?'})`);
+        } catch {
+          log('snímání: hardwarový kodér není - kóduje procesor');
+        }
+      }
       this.writeGenerationInfo(gen);
       this.spawnSegmenter(gen);
       if (gen.hasMic) this.spawnSegmenter(gen, 'mic');

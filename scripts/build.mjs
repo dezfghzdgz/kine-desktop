@@ -108,6 +108,7 @@ await build({
     compress: 'src/shared/compress.ts',
     audioLoopback: 'src/main/audioLoopback.ts',
     winHelperScript: 'src/main/winHelperScript.ts',
+    ico: 'src/shared/ico.ts',
     redact: 'src/shared/redact.ts',
     webGuard: 'src/shared/webGuard.ts',
     safePath: 'src/main/safePath.ts',
@@ -123,6 +124,19 @@ await build({
   format: 'esm',
   packages: 'external',
   loader,
+});
+
+// Přihlášení (src/main/auth.ts) pro test bez Electronu: modul electron nahradí tests/stubs/electron.mjs.
+await build({
+  ...common,
+  minify: false,
+  sourcemap: false,
+  entryPoints: { authForTest: 'src/main/auth.ts' },
+  outdir: 'dist/esm',
+  platform: 'node',
+  format: 'esm',
+  packages: 'external',
+  alias: { electron: './tests/stubs/electron.mjs' },
 });
 
 console.log('build ok');

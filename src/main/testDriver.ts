@@ -433,6 +433,38 @@ export async function runTestDriver(kine: {
       await sleep(200);
       result.trimValues = await win.webContents.executeJavaScript(`[...document.querySelectorAll('.trim-vals b')].map((b) => b.textContent).join(' ')`);
       await shot(win, 'settings-clips-trim');
+      // Karty úprav (0.18.0): Zvuk - hlasitost a zatmívačky; změna rozsvítí tečku u karty a povolí uložení.
+      const editTabs = await win.webContents.executeJavaScript(`(async () => {
+        const q = (sel) => document.querySelector('.player-box.editing ' + sel);
+        const visible = (el) => !!el && el.getBoundingClientRect().height > 0;
+        const tabs = [...document.querySelectorAll('.player-box.editing .trim-tab')].map((b) => b.dataset.tab);
+        const before = { format: visible(q('.trim-output')), sound: visible(q('.trim-sound')), overlays: visible(q('.trim-overlays')) };
+        q('.trim-tab[data-tab="sound"]').click();
+        const range = q('.trim-volume');
+        range.value = '60';
+        range.dispatchEvent(new Event('input', { bubbles: true }));
+        const fade = q('.trim-fade-in');
+        fade.click();
+        await new Promise((r) => setTimeout(r, 50));
+        const sound = { visible: visible(q('.trim-sound')), formatHidden: !visible(q('.trim-output')), value: q('.trim-volume-val').textContent, dot: !q('.trim-tab[data-tab="sound"] .trim-tab-dot').classList.contains('hidden'), fade: fade.checked };
+        return { tabs, before, sound };
+      })()`);
+      await shot(win, 'settings-clips-sound');
+      const editTabsBack = await win.webContents.executeJavaScript(`(async () => {
+        const q = (sel) => document.querySelector('.player-box.editing ' + sel);
+        const range = q('.trim-volume');
+        range.value = '100';
+        range.dispatchEvent(new Event('input', { bubbles: true }));
+        q('.trim-fade-in').click();
+        q('.trim-tab[data-tab="format"]').click();
+        await new Promise((r) => setTimeout(r, 50));
+        return { dotGone: q('.trim-tab[data-tab="sound"] .trim-tab-dot').classList.contains('hidden'), format: q('.trim-output').getBoundingClientRect().height > 0, steps: document.querySelectorAll('.player-box.editing .trim-step').length };
+      })()`);
+      result.editTabs = { ...editTabs, back: editTabsBack };
+      result.editTabsOk =
+        editTabs.tabs.join(',') === 'format,sound,overlays' && editTabs.before.format && !editTabs.before.sound && !editTabs.before.overlays &&
+        editTabs.sound.visible && editTabs.sound.formatHidden && editTabs.sound.value === '60 %' && editTabs.sound.dot && editTabs.sound.fade &&
+        editTabsBack.dotGone && editTabsBack.format && editTabsBack.steps === 2;
       // Formát na výšku: přepínač ukáže stínování mimo výřez 9:16 a zakáže "Nahradit původní".
       await win.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('.trim button.seg')].find((x) => /9:16/.test(x.textContent)); if (b) b.click(); return !!b; })()`);
       await sleep(300);
@@ -500,6 +532,8 @@ export async function runTestDriver(kine: {
         );
         const rate: number = await win.webContents.executeJavaScript(`document.querySelector('.overlay video').playbackRate`);
         // Překryvy: "+ Text" přidá text (dole uprostřed), pak pole a styl.
+        // Překryvy jsou na vlastní kartě úprav - přepnout na ni jako hráč.
+        await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.player-box.editing .trim-tab[data-tab="overlays"]'); if (b) b.click(); return !!b; })()`);
         await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.trim-add-text'); if (b) b.click(); return !!b; })()`);
         await sleep(200);
         await win.webContents.executeJavaScript(
@@ -553,7 +587,9 @@ export async function runTestDriver(kine: {
           wheelInfo = { start: scrollInfo.top, down: down?.top, up: up?.top, max: down?.max, boxTop: up?.boxTop, dir };
           wheelOk = !!down && !!up && down.top > scrollInfo.top && up.top < down.top && up.boxTop === 0 && down.boxTop === 0;
         } else {
+          // Panel úprav se pod video vejde celý (od 0.18.0 jsou volby v kartách) - není co posouvat.
           wheelInfo = { canScroll: false, info: scrollInfo };
+          wheelOk = !!scrollInfo && scrollInfo.boxTop === 0;
         }
         result.trimWheel = wheelInfo;
         result.trimWheelOk = wheelOk;
@@ -2833,7 +2869,7 @@ export async function runTestDriver(kine: {
       await shot(wiz, 'wizard-mode');
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'trimPanel', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

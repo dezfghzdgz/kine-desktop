@@ -115,7 +115,7 @@ import { LiveController } from './live';
 import { LIVE_QUALITIES, cleanLiveError, liveElapsed, liveErrorTextKey, looksLikeLiveThumbnail } from '../shared/live';
 import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, choiceSources, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type AudioChoice, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition } from './editPlan';
 import { APP_USER_MODEL_IDS, PRODUCT_NAMES, detectVariant, modeForVariant, siblingExe } from './variant';
-import { brandIcon, trayIcon } from './icon';
+import { brandIcon, trayIcon, brandIcoFile } from './icon';
 import { HotkeyManager, type HotkeyId, type HotkeyReason } from './hotkeys';
 
 /**
@@ -188,6 +188,10 @@ type TrimIpcRequest = {
   cropPos?: number | null;
   audio?: string;
   speed?: number;
+  /** Hlasitost výsledku (1 = beze změny, 0-2) a roztmívačka / zatmívačka. */
+  volume?: number;
+  fadeIn?: boolean;
+  fadeOut?: boolean;
   /** Text přes video jako PNG (nakreslené oknem) a kde leží (starší okno). */
   text?: { png: Uint8Array | ArrayBuffer; position: TextPosition } | null;
   /**
@@ -313,10 +317,13 @@ app.on('web-contents-created', (_e, wc) => {
 // Pro zkoušky: vlastní složka s daty, ať se nesahá na skutečné nastavení (jen při vývoji).
 if (!app.isPackaged && process.env.KINE_USER_DATA) app.setPath('userData', process.env.KINE_USER_DATA);
 
-// Jedna instance: druhé spuštění jen předá argumenty (kine:// odkaz) té první.
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-}
+// Jedna instance: druhé spuštění jen předá argumenty (kine:// odkaz) té první a skončí.
+// PRIMARY hlídá, že se v něm appka vůbec nerozjede: dřív druhé spuštění (dvojklik na ikonu,
+// když appka běží u hodin; dva záznamy "po spuštění" ve Windows) stihlo před koncem kus
+// startu - zkusilo si vzít zkratky, přepsat skript pomocníka a sáhnout na uložené přihlášení
+// i dočasné soubory běžící appky.
+const PRIMARY = app.requestSingleInstanceLock();
+if (!PRIMARY) app.quit();
 
 if (!app.isDefaultProtocolClient('kine')) {
   app.setAsDefaultProtocolClient('kine');
@@ -781,6 +788,8 @@ class KineApp {
 
     this.settings.onChange((s, prev) => this.onSettingsChanged(s, prev));
     this.announceVersion();
+    // Zástupci v barvě hráče (instalátor je po aktualizaci vrací na ikonu z .exe).
+    this.applyShortcutIcons();
     // Kine na nové adrese (vlastní doména)? Appka přejde sama - po startu a pak jednou denně.
     setTimeout(() => void this.followSiteMove(), 15_000);
     setInterval(() => void this.followSiteMove(), 24 * 60 * 60 * 1000);
@@ -935,6 +944,46 @@ class KineApp {
       if (win && !win.isDestroyed()) win.setIcon(icon);
     }
     this.tray?.setImage(trayIcon(icon, this.trayDotShown));
+    this.applyShortcutIcons();
+  }
+
+  /** Soubor .ico v barvě hráče (userData/icons), nebo null = ikona z .exe (výchozí barva). */
+  private brandIco(): string | null {
+    return brandIcoFile(ICON_PNG, this.settings.get().brandColor || null, join(app.getPath('userData'), 'icons'));
+  }
+
+  /**
+   * Zástupci appky v barvě hráče (Windows): plocha, nabídka Start a připnutí na hlavním
+   * panelu - jen ti, kteří opravdu vedou na tuhle appku. Podle zástupce v nabídce Start bere
+   * Windows i ikonu na hlavním panelu u běžícího okna, proto dřív zůstávala tyrkysová, i když
+   * okno samo mělo ikonu v barvě hráče. Okna dostanou stejný soubor (setAppDetails).
+   */
+  private applyShortcutIcons(): void {
+    if (process.platform !== 'win32' || !app.isPackaged || TEST_MODE) return;
+    try {
+      const target = process.execPath;
+      const ico = this.brandIco();
+      const name = `${PRODUCT}.lnk`;
+      const files = [
+        join(app.getPath('desktop'), name),
+        join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', name),
+        join(app.getPath('appData'), 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar', name),
+      ];
+      const wanted = (ico ?? target).toLowerCase();
+      let changed = 0;
+      for (const file of files) {
+        if (!existsSync(file)) continue;
+        const link = shell.readShortcutLink(file);
+        if (link.target.toLowerCase() !== target.toLowerCase() || (link.icon ?? '').toLowerCase() === wanted) continue;
+        if (shell.writeShortcutLink(file, 'update', { target, icon: ico ?? target, iconIndex: 0 })) changed++;
+      }
+      if (changed > 0) log(`zástupci: ikona ${ico ? 'v barvě hráče' : 'výchozí'} (${changed})`);
+      for (const win of [this.settingsWindow, this.reviewWindow]) {
+        if (win && !win.isDestroyed()) win.setAppDetails({ appId: APP_USER_MODEL_IDS[VARIANT], appIconPath: ico ?? target, appIconIndex: 0 });
+      }
+    } catch (e) {
+      log(`zástupci: ikona v barvě nejde nastavit: ${(e as Error).message}`);
+    }
   }
 
   /** Po aktualizaci jednou řekne, že běží nová verze (poprvé po instalaci nic). */
@@ -1060,6 +1109,15 @@ class KineApp {
         await this.capture.start().catch(() => undefined);
         announce(game);
         this.warnIfClipHotkeyBroken();
+      } else if (s.remindBufferOff && this.capture.state !== 'on' && this.capture.state !== 'starting' && !this.live.active()) {
+        // Hra běží a zásobník je vypnutý (pauza, ruční režim): připomenout - klip by teď nešel
+        // uložit. Klik na okénko zásobník zapne; systémové oznámení ne (stačí okénko ve hře).
+        void this.toast.show(this.t('toastGameBufferOff', { game: game.name, hotkey: hotkeyLabel(s.toggleHotkey) }), 'warn', {
+          sound: false,
+          onClick: () => {
+            if (this.capture.state !== 'on' && this.capture.state !== 'starting') void this.onToggleHotkey();
+          },
+        });
       }
     } else if (game && prev && game.exe !== prev.exe) {
       // Přepnutí z jedné hry do druhé (obě běží): stejné "hraní", zásobník
@@ -2574,7 +2632,7 @@ class KineApp {
     if (process.platform !== 'win32' || !app.isPackaged || TEST_MODE) return;
     const target = process.execPath;
     const name = `${PRODUCT}.lnk`;
-    const options = { target, cwd: dirname(target), icon: target, iconIndex: 0, appUserModelId: APP_USER_MODEL_IDS[VARIANT], description: PRODUCT };
+    const options = { target, cwd: dirname(target), icon: this.brandIco() ?? target, iconIndex: 0, appUserModelId: APP_USER_MODEL_IDS[VARIANT], description: PRODUCT };
     const desktop = join(app.getPath('desktop'), name);
     const startMenu = join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', name);
     const pointsHere = (file: string): boolean => {
@@ -2897,6 +2955,7 @@ class KineApp {
     });
     win.setMenuBarVisibility(false);
     this.settingsWindow = win;
+    this.applyShortcutIcons();
     this.applyWindowGlass(win);
     void win.loadFile(join(RENDERER_DIR, 'settings.html'), { query: tab ? { tab } : {} });
     win.on('closed', () => {
@@ -2950,6 +3009,7 @@ class KineApp {
     });
     win.setMenuBarVisibility(false);
     this.reviewWindow = win;
+    this.applyShortcutIcons();
     void win.loadFile(join(RENDERER_DIR, 'review.html'), { query: { session: sessionId } });
     win.once('ready-to-show', () => win.setAlwaysOnTop(false));
     win.on('closed', () => {
@@ -3426,6 +3486,9 @@ class KineApp {
       audio: audio as 'mix' | 'game' | 'mic' | 'none',
       audioTracks: clip.audioTracks,
       speed,
+      volume: Number.isFinite(Number(opts.volume)) ? Math.max(0, Math.min(2, Number(opts.volume))) : 1,
+      fadeIn: opts.fadeIn === true,
+      fadeOut: opts.fadeOut === true,
       overlay: null as { file: string; position: TextPosition } | null,
       overlays: [] as OverlayItem[],
       // Kamera zvlášť a obraz v obraze se do upraveného klipu zapečou (tak, jak leží v přehrávači).
@@ -4614,6 +4677,9 @@ class KineApp {
   canAutoInstall(): boolean {
     if (this.quitting || TEST_MODE) return false;
     if (this.games.current() || this.live.active() || this.capture.recordingInfo() || this.finishingRecording) return false;
+    // Hráč se právě přihlašuje přes prohlížeč (okno appky není vpředu, vypadalo by to jako klid):
+    // restart by přihlášení zahodil - přesně tak zůstal po aktualizaci odhlášený.
+    if (this.auth.loginPending()) return false;
     const win = this.settingsWindow;
     if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) return false;
     return true;
@@ -4686,6 +4752,8 @@ const kine = new KineApp();
 app.on('second-instance', (_e, argv) => {
   const link = argv.find((a) => a.startsWith('kine://'));
   if (link) void kine.handleDeepLink(link);
+  // Druhé spuštění "po startu Windows" (--hidden): appka už běží, okno se kvůli tomu neotvírá.
+  else if (argv.includes('--hidden')) return;
   else kine.openSettings(kine.settings?.get().appMode === 'full' && kine.settings.get().onboarded ? 'kine' : undefined);
 });
 
@@ -4718,6 +4786,8 @@ if (!app.isPackaged && process.env.KINE_TEST_VOICE) {
 if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
 
 void app.whenReady().then(async () => {
+  // Druhé spuštění: nic nerozjíždět, jen skončit (první instance dostala "second-instance").
+  if (!PRIMARY) return app.quit();
   if (process.platform === 'darwin') app.dock?.hide();
   try {
     await kine.start();

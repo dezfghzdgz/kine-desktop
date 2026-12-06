@@ -886,6 +886,47 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.19.0
+
+Titulky z řeči, rozpoznání hlasů a AI sestřih - všechno běží v počítači hráče:
+
+- **Automatické titulky** (úpravy klipu -> záložka **Titulky**): řeč se rozpozná přímo v počítači,
+  nic se nikam neposílá. Poprvé se jednou stáhne model (asi 600 MB ke stažení, 1,1 GB na disku:
+  Whisper large-v3-turbo, hlídání řeči Silero a model otisků hlasu) z vydání projektu
+  sherpa-onnx na GitHubu; každý soubor se ověří otiskem SHA-256 (src/shared/speech.ts). Přepis
+  běží ve vlastním procesu s nízkou prioritou (src/main/speech.ts, src/main/speechWorker.ts,
+  nativní knihovna `sherpa-onnx-node`), po 90 s nečinnosti se proces ukončí a uvolní paměť.
+- **Kdo mluví**: mikrofon je vlastní zvuková stopa klipu, takže "já" je spolehlivé. Ostatní
+  hlasy (stopa chatu, jinak herní zvuk) se dělí podle otisku hlasu do skupin "Hlas 1, Hlas 2...";
+  počet lidí jde zadat ručně. V křiku přes sebe se to plete - proto jde mluvčí u každého řádku
+  přepnout. Každý mluvčí má barvu a jméno.
+- **Zapamatované hlasy**: když hráč hlas pojmenuje, appka si uloží jeho otisk (řada čísel,
+  ze které se hlas přehrát nedá) a příště ho pojmenuje sama. Jen v počítači
+  (`userData/voices.json`), smazat jdou v Nastavení -> Titulky a řeč.
+- **Titulky doslovně**: text se nikdy sám neopravuje ani necenzuruje - co rozpoznávání slyšelo,
+  to tam je. Vyhodí se jen to, co řeč není (popisy zvuků v závorkách a věty, které si model
+  vymýšlí na tichu). Opravuje člověk: text, začátek a konec řádku, mluvčí, smazat / přidat řádek.
+- **Vzhled a vypálení**: velikost, poloha, obrys / tmavý podklad, velká písmena, jména mluvčích;
+  náhled leží přes video. "Vypálit do uloženého klipu" = při uložení úprav je ffmpeg vykreslí
+  do obrazu (filtr `ass`, src/shared/subtitles.ts -> buildAss). Nevypálené titulky se při
+  zkrácení klipu posunou a zůstanou u výsledku.
+- **AI sestřih** (knihovna -> vybrat klipy -> **AI sestřih**, vedle **tři tečky** = nastavení):
+  z vybraných klipů (nebo jednoho dlouhého záznamu) navrhne střihy, hráč je může přehodit,
+  zkrátit nebo vyhodit, a appka z nich v počítači vyrobí jedno video (i s titulky, kamerou
+  a obrazem v obraze). Kdo střihy navrhuje:
+  - **bez AI** (výchozí): appka sama podle toho, kde se nejvíc mluví - nic neodchází z počítače;
+  - **vlastní AI**: adresa + model + klíč (Anthropic, nebo cokoli, co mluví jako OpenAI - i místní
+    model). AI dostane **jen text** (názvy klipů, hru, přepis s časy); co přesně, ukáže tlačítko
+    "Ukázat přesně, co se odešle". Klíč je uložený zašifrovaně systémem (safeStorage) a okno ho
+    zpátky nedostane. Odpověď AI se bere jako cizí data (src/shared/aiEdit.ts -> sanitizeAiPlan);
+  - **Kine AI**: připravuje se (potřebuje část na webu Kine) - v nabídce je zatím vypnutá.
+- **Nastavení -> Titulky a řeč**: jazyk řeči, výchozí vzhled titulků, zapamatované hlasy.
+- Testy: tests/subtitles.test.mjs, tests/subtitleStore.test.mjs, tests/aiEdit.test.mjs,
+  tests/speechEngine.test.mjs, v tests/editPlan.test.mjs skutečné vypálení titulků ffmpegem,
+  v průchodu appkou (tests/e2e.sh) záložka Titulky a AI sestřih. Se skutečným modelem (1 GB)
+  se zkouší jen na požádání - viz hlavička tests/speechEngine.test.mjs a
+  `KINE_TEST_SPEECH_MODELS` / `KINE_TEST_SPEECH_CLIP` u tests/e2e.sh.
+
 ## Novinky 0.18.0
 
 Přihlášení, které drží, editor klipu po záložkách, připomenutí při startu hry a ikona v barvě appky:

@@ -43,8 +43,37 @@ export function lowerPriority(child: ChildProcess): void {
 }
 
 /** `options.low` = nižší priorita (krájení zásobníku a jiná práce na pozadí). */
-export function spawnFfmpeg(args: string[], options: { low?: boolean } = {}): ChildProcessWithoutNullStreams {
-  const child = spawn(ffmpegPath(), ['-hide_banner', '-nostdin', ...args], { windowsHide: true });
+let filterNames: Promise<Set<string>> | null = null;
+/**
+ * Umí přibalený ffmpeg daný filtr? (Titulky potřebují `ass` - sestavení bez knihovny libass
+ * ho nemá a vypálení by skončilo nesrozumitelnou chybou.) Seznam se zjistí jednou.
+ */
+export function ffmpegHasFilter(name: string): Promise<boolean> {
+  if (!filterNames) {
+    filterNames = new Promise<Set<string>>((resolve) => {
+      const child = spawn(ffmpegPath(), ['-hide_banner', '-nostdin', '-filters'], { windowsHide: true });
+      let out = '';
+      const timer = setTimeout(() => child.kill(), 20000);
+      child.stdout.on('data', (d) => (out += d.toString()));
+      child.on('error', () => resolve(new Set()));
+      child.on('close', () => {
+        clearTimeout(timer);
+        const names = new Set<string>();
+        for (const line of out.split(/\r?\n/)) {
+          const m = /^\s*[A-Z.]{2,3}\s+(\S+)\s+\S+->\S+/.exec(line);
+          if (m) names.add(m[1]);
+        }
+        resolve(names);
+      });
+    });
+  }
+  return filterNames.then((names) => names.size === 0 || names.has(name));
+}
+
+export function spawnFfmpeg(args: string[], options: { low?: boolean; cwd?: string } = {}): ChildProcessWithoutNullStreams {
+  // cwd: titulky (filtr ass) se ffmpegu předávají jménem souboru bez cesty - cesta s dvojtečkou
+  // a mezerami by se v zápisu filtru musela složitě obcházet.
+  const child = spawn(ffmpegPath(), ['-hide_banner', '-nostdin', ...args], { windowsHide: true, ...(options.cwd ? { cwd: options.cwd } : {}) });
   if (options.low) lowerPriority(child);
   return child;
 }

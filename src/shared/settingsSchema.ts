@@ -1,3 +1,5 @@
+import { DEFAULT_SUB_STYLE, sanitizeSubStyle } from './subtitles';
+import { SPEECH_LANGUAGES } from './speech';
 import { type FrameStyle, CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
 import { isHotkey } from './hotkeys';
 import { LIVE_QUALITIES, liveBitrate } from './live';
@@ -94,6 +96,13 @@ export const DEFAULT_SETTINGS: Settings = {
   videoLanguage: 'en',
   startWithSystem: true,
   remindBufferOff: true,
+  speechLanguage: 'app',
+  subsStyle: { ...DEFAULT_SUB_STYLE },
+  aiProvider: 'local',
+  aiOwnUrl: '',
+  aiOwnModel: '',
+  aiTargetSeconds: 60,
+  aiSubtitles: true,
   desktopShortcut: true,
   toast: true,
   autoUpdate: true,
@@ -278,6 +287,13 @@ export function sanitizeSettings(input: unknown): Settings {
     videoLanguage: text(raw.videoLanguage, d.videoLanguage, 10) || d.videoLanguage,
     startWithSystem: bool(raw.startWithSystem, d.startWithSystem),
     remindBufferOff: bool(raw.remindBufferOff, d.remindBufferOff),
+    speechLanguage: oneOf(raw.speechLanguage, ['app', ...SPEECH_LANGUAGES] as const, d.speechLanguage as 'app'),
+    subsStyle: sanitizeSubStyle(raw.subsStyle ?? d.subsStyle),
+    aiProvider: oneOf(raw.aiProvider, ['local', 'kine', 'own'] as const, d.aiProvider),
+    aiOwnUrl: /^https?:\/\/[^\s]{4,300}$/i.test(String(raw.aiOwnUrl ?? '')) ? String(raw.aiOwnUrl) : '',
+    aiOwnModel: text(raw.aiOwnModel, d.aiOwnModel, 80),
+    aiTargetSeconds: oneOf(Number(raw.aiTargetSeconds), [30, 60, 120, 180, 300] as const, d.aiTargetSeconds as 60),
+    aiSubtitles: bool(raw.aiSubtitles, d.aiSubtitles),
     desktopShortcut: bool(raw.desktopShortcut, d.desktopShortcut),
     toast: bool(raw.toast, d.toast),
     autoUpdate: bool(raw.autoUpdate, d.autoUpdate),

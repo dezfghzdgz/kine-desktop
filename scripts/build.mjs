@@ -42,6 +42,18 @@ await build({
   packages: 'external',
 });
 
+// Titulky: rozpoznávání řeči ve vlastním procesu. Nativní knihovna (sherpa-onnx-node) se načítá
+// za běhu ze složky mimo archiv asar; rozbalování archivu modelu (unbzip2-stream, tar-stream)
+// se přibalí rovnou sem, ať nezávisí na node_modules v zabalené appce.
+await build({
+  ...common,
+  entryPoints: ['src/main/speechWorker.ts'],
+  outfile: 'dist/main/speechWorker.js',
+  platform: 'node',
+  format: 'cjs',
+  external: ['electron'],
+});
+
 await build({
   ...common,
   entryPoints: ['src/preload/preload.ts'],
@@ -118,6 +130,11 @@ await build({
     username: 'src/shared/username.ts',
     chatApps: 'src/shared/chatApps.ts',
     angles: 'src/shared/angles.ts',
+    subtitles: 'src/shared/subtitles.ts',
+    speech: 'src/shared/speech.ts',
+    speechEngine: 'src/main/speech.ts',
+    subtitleStore: 'src/main/subtitleStore.ts',
+    aiEdit: 'src/shared/aiEdit.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

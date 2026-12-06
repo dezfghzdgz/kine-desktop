@@ -5,6 +5,7 @@ import { chapterTime, MARKER_LEAD_SECONDS } from '../shared/upload';
 import { clear, errorText, fileUrl, formatBytes, h } from './ui';
 import { followImage, playerAmbient, type PlayerAmbient } from './ambient';
 import { icon } from './icons';
+import { createSubsPane, type SubsApi } from './subtitlesPane';
 
 /**
  * Přehrávač klipu jako vrstva přes celé okno (lightbox): mřížka klipů pod
@@ -46,10 +47,12 @@ export type TrimRequest = {
   text?: { png: Uint8Array; position: TextPosition } | null;
   /** Překryvy kdekoli v obraze (text jako PNG, obrázek / GIF jako soubor z dialogu). */
   overlays?: OverlayRequest[] | null;
+  /** Titulky k vypálení do obrazu (dokument ze záložky Titulky); null = nevypalovat. */
+  subtitles?: import('../shared/subtitles').SubtitleDoc | null;
 };
 export type OverlayRequest = { kind: 'text' | 'image' | 'gif'; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null };
 type TextPosition = 'top' | 'center' | 'bottom';
-type EditTab = 'format' | 'sound' | 'overlays';
+type EditTab = 'format' | 'sound' | 'overlays' | 'subs';
 
 /**
  * Překryv v úpravách: text (nakreslený do canvasu), obrázek nebo GIF (soubor
@@ -168,6 +171,8 @@ export type PlayerOptions = {
     reveal?: (file: string) => void;
     /** Poslat hotový soubor (GIF) na Discord; bez tohohle tlačítko není. */
     discord?: (file: string, title: string) => Promise<void>;
+    /** Titulky z řeči (rozpoznání v počítači); bez tohohle záložka Titulky není. */
+    subs?: SubsApi;
     /** Náhled klipu ze snímku v daném čase; bez tohohle tlačítko není. */
     thumbnail?: (clip: Clip, atSeconds: number) => Promise<unknown>;
     /** Obrázek / GIF do klipu (dialog v hlavním procesu); bez tohohle jsou v překryvech jen texty. */
@@ -479,6 +484,14 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   );
   const stageChrome = [stagePrev, stageNext, stageTop, fullscreenBtn, controls];
   const stage = h('div', { class: 'player-stage' }, video, pipBg, pipWrap, camWrap, shadeLeft, shadeRight, cropWin, overlayLayer, ...stageChrome);
+  // Titulky: záložka v úpravách + náhled přes video (jen při úpravách).
+  const subsPane = edit?.subs ? createSubsPane({ t, api: edit.subs, video, stage, onChange: () => refreshButtons() }) : null;
+  // Plocha se při přepnutí klipu skládá znovu z `stageChrome` - vrstva titulků musí být v něm
+  // (před ovládáním, ať leží pod ním).
+  if (subsPane) {
+    stageChrome.unshift(subsPane.layer as HTMLDivElement);
+    stage.insertBefore(subsPane.layer, stagePrev);
+  }
   /** Momenty nahrávky (uložené klipy během hraní) - skok kousek před ně. */
   const markersRow = h('div', { class: 'player-markers hidden' });
   /** Vrstvy klipu (kamera zvlášť, obraz v obraze): ukázat / vyhodit, prohodit s hlavním obrazem. */
@@ -1356,12 +1369,13 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   // Zvuk: co v klipu zůstane, hlasitost, roztmívačka a zatmívačka.
   const soundPane = h('div', { class: 'trim-section trim-pane trim-sound hidden' }, h('div', { class: 'row', style: 'gap:16px;align-items:center' }, audioLabel, muteLabel), volumeRow, fadeRow, h('p', { class: 'hint trim-sound-hint' }, t('trimSoundHint')));
   // Karty úprav: jedna věc na očích místo tří rámečků pod sebou; tečka = na kartě je něco změněno.
-  const panes: Record<EditTab, HTMLElement> = { format: outputPane, sound: soundPane, overlays: overlaysRow };
-  const tabDots: Record<EditTab, HTMLElement> = { format: h('i', { class: 'trim-tab-dot hidden' }), sound: h('i', { class: 'trim-tab-dot hidden' }), overlays: h('i', { class: 'trim-tab-dot hidden' }) };
+  const panes: Record<EditTab, HTMLElement> = { format: outputPane, sound: soundPane, overlays: overlaysRow, subs: subsPane?.el ?? h('div', { class: 'hidden' }) };
+  const tabDots: Record<EditTab, HTMLElement> = { format: h('i', { class: 'trim-tab-dot hidden' }), sound: h('i', { class: 'trim-tab-dot hidden' }), overlays: h('i', { class: 'trim-tab-dot hidden' }), subs: h('i', { class: 'trim-tab-dot hidden' }) };
   const tabBtns: Record<EditTab, HTMLButtonElement> = {
     format: h('button', { class: 'trim-tab active', role: 'tab', 'data-tab': 'format', onclick: () => setEditTab('format') }, icon('film', 14), t('trimTabFormat'), tabDots.format) as HTMLButtonElement,
     sound: h('button', { class: 'trim-tab', role: 'tab', 'data-tab': 'sound', onclick: () => setEditTab('sound') }, icon('volume', 14), t('trimAudio'), tabDots.sound) as HTMLButtonElement,
     overlays: h('button', { class: 'trim-tab', role: 'tab', 'data-tab': 'overlays', onclick: () => setEditTab('overlays') }, icon('pencil', 14), t('trimOverlays'), tabDots.overlays) as HTMLButtonElement,
+    subs: h('button', { class: `trim-tab${subsPane ? '' : ' hidden'}`, role: 'tab', 'data-tab': 'subs', onclick: () => setEditTab('subs') }, icon('chat', 14), t('subsTab'), tabDots.subs) as HTMLButtonElement,
   };
   function setEditTab(tab: EditTab) {
     editTab = tab;
@@ -1377,6 +1391,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     tabDots.format.classList.toggle('hidden', !vertical && !gif && speed === 1);
     tabDots.sound.classList.toggle('hidden', !mute && audioChoice === 'mix' && Math.abs(editVolume - 1) < 0.005 && !fadeIn && !fadeOut);
     tabDots.overlays.classList.toggle('hidden', !hasOverlays());
+    tabDots.subs.classList.toggle('hidden', !subsPane?.hasLines());
   }
   const stepBtn = (dir: -1 | 1) =>
     h(
@@ -1407,10 +1422,11 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       h('button', { class: 'small quiet', onclick: () => playSelection() }, icon('play', 13), t('trimPlaySelection')),
       edit?.thumbnail ? h('button', { class: 'small quiet thumb-frame', title: t('thumbFrameHint'), onclick: () => void useFrameAsThumb() }, icon('image', 14), t('thumbFrame')) : null
     ),
-    h('div', { class: 'trim-tabs', role: 'tablist' }, tabBtns.format, tabBtns.sound, tabBtns.overlays, h('span', { class: 'grow' }), h('span', { class: 'faint trim-keys' }, t('trimKeysHint'))),
+    h('div', { class: 'trim-tabs', role: 'tablist' }, tabBtns.format, tabBtns.sound, tabBtns.overlays, tabBtns.subs, h('span', { class: 'grow' }), h('span', { class: 'faint trim-keys' }, t('trimKeysHint'))),
     outputPane,
     soundPane,
     overlaysRow,
+    panes.subs,
     uploadedNote,
     h('div', { class: 'row trim-actions' }, saveNewBtn, replaceBtn, progress, progressText)
   );
@@ -2428,7 +2444,9 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       fadeInBox.checked = false;
       fadeOutBox.checked = false;
       setEditTab('format');
+      subsPane?.setClip(clip);
     } else {
+      subsPane?.setClip(null);
       speed = 1;
       applyRate();
       // "Bez zvuku" z úprav platí pro ukládaný klip - mimo úpravy ho nic neukazuje, tak náhled
@@ -2445,6 +2463,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   function nothingToDo(): boolean {
     // S kamerou zvlášť je i "nic nezměněno" práce: uložení ji zapeče do obrazu.
     const soundSame = mute || (Math.abs(editVolume - 1) < 0.005);
+    if (subsPane?.burnDoc()) return false;
     return start <= 0.05 && end >= duration - 0.05 && !mute && audioChoice === 'mix' && soundSame && !fadeIn && !fadeOut && !vertical && !gif && speed === 1 && !hasOverlays() && !clip.camera && !clip.pip;
   }
   /** GIF: úsek musí být nejvýš GIF_MAX_SECONDS. */
@@ -2467,6 +2486,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     speedRow.classList.toggle('hidden', gif);
     tabBtns.sound.disabled = gif;
     tabBtns.overlays.disabled = gif;
+    tabBtns.subs.disabled = gif;
     if (gif && editTab !== 'format') setEditTab('format');
     overlaysRow.classList.toggle('hidden', gif || editTab !== 'overlays');
     cameraRow.classList.toggle('hidden', gif || !clip.camera);
@@ -2584,7 +2604,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     try {
       // Překryvy: text jako PNG (stejný obrázek jako v náhledu), obrázky a GIFy jako soubor; ffmpeg je položí na obraz.
       const overlayList = await overlayRequests();
-      const result = await edit.run(original, { start, end, mute, mode, vertical: vertical ?? undefined, cropPos: vertical && vertical !== 'blur' ? cropPos : null, audio: audioChoice, speed, volume: editVolume, fadeIn, fadeOut, overlays: overlayList });
+      await subsPane?.flush();
+      const result = await edit.run(original, { subtitles: gif ? null : subsPane?.burnDoc() ?? null, start, end, mute, mode, vertical: vertical ?? undefined, cropPos: vertical && vertical !== 'blur' ? cropPos : null, audio: audioChoice, speed, volume: editVolume, fadeIn, fadeOut, overlays: overlayList });
       clip = result;
       renderMarkers();
       titleEl.textContent = clip.title;
@@ -2666,6 +2687,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
 
   // ---- otevření / zavření --------------------------------------------------------------
   function close() {
+    subsPane?.destroy();
     if (closed) return;
     closed = true;
     document.removeEventListener('keydown', onKey, true);

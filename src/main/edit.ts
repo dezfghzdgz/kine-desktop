@@ -52,6 +52,8 @@ export type TrimOptions = {
   fadeOut?: boolean;
   /** Práce na pozadí (kopie k nahrání): nižší priorita procesu, ať hra nebo přehrávání neseká. */
   low?: boolean;
+  /** Titulky k vypálení: soubor ASS `file` ve složce `dir` (ffmpeg poběží v ní). */
+  subtitles?: { dir: string; file: string } | null;
 };
 
 export type TrimResult = { file: string; durationSeconds: number; sizeBytes: number; width: number | null; height: number | null; audioTracks?: AudioTrackKind[] | null };
@@ -60,9 +62,9 @@ export type TrimResult = { file: string; durationSeconds: number; sizeBytes: num
  * Spustí ffmpeg s `-progress pipe:1` a hlásí procenta podle out_time
  * vůči očekávané délce výstupu. Při chybě hodí poslední řádek stderr.
  */
-function runWithProgress(args: string[], totalSeconds: number, what: string, onProgress?: (percent: number) => void, low = false): Promise<void> {
+function runWithProgress(args: string[], totalSeconds: number, what: string, onProgress?: (percent: number) => void, low = false, cwd?: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const child = spawnFfmpeg(args, { low });
+    const child = spawnFfmpeg(args, { low, cwd });
     let stderr = '';
     let stdout = '';
     child.stderr.on('data', (d) => {
@@ -137,11 +139,12 @@ export async function trimClip(input: string, output: string, options: TrimOptio
     volume: options.volume,
     fadeIn: options.fadeIn,
     fadeOut: options.fadeOut,
+    subtitles: options.subtitles?.file ?? null,
     sourceWidth: info?.width ?? null,
     sourceHeight: info?.height ?? null,
     webm: /\.webm$/i.test(output),
   });
-  await runWithProgress(plan.args, plan.outputSeconds, 'zkrácení klipu', onProgress, options.low === true);
+  await runWithProgress(plan.args, plan.outputSeconds, 'zkrácení klipu', onProgress, options.low === true, options.subtitles?.dir);
   const result = await describe(output, plan.outputSeconds);
   onProgress?.(100);
   return { ...result, audioTracks: plan.tracks };

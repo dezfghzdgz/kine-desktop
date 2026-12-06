@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AudioLevels, CaptureCommand, CaptureEvent, CaptureSourceOption, Clip, DisplayInfo, PreviewFrameInfo, PreviewKind, GameSource, LiveAfterStream, LiveQuality, LiveStatus, ProcessInfo, ResourceUsage, Settings, Status, UploadRequest, Visibility } from '../shared/types';
 import type { AngleInput, AngleProject } from '../shared/angles';
+import type { SubtitleDoc } from '../shared/subtitles';
+import type { SpeechStatus } from '../shared/speech';
+import type { AiPlan } from '../shared/aiEdit';
 
 /** Úhel pro okno Víc úhlů (jako angleEditor.AngleInfo). */
 type AngleInfo = AngleInput & { startedAt: number | null };
@@ -77,8 +80,31 @@ const kine = {
       speed?: number;
       overlays?: { kind: 'text' | 'image' | 'gif'; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null }[] | null;
       text?: { png: Uint8Array; position: 'top' | 'center' | 'bottom' } | null;
+      subtitles?: SubtitleDoc | null;
     }
   ): Promise<Clip> => ipcRenderer.invoke('clips:trim', id, opts),
+  // Titulky z řeči: rozpoznávání běží v počítači, nic se nikam neposílá.
+  speechStatus: (): Promise<SpeechStatus> => ipcRenderer.invoke('speech:status'),
+  speechDownload: (): Promise<SpeechStatus> => ipcRenderer.invoke('speech:download'),
+  speechCancelDownload: (): Promise<void> => ipcRenderer.invoke('speech:cancelDownload'),
+  onSpeechProgress: (cb: (p: { percent: number }) => void) => on<{ percent: number }>('speech:progress', cb),
+  subsGet: (id: string): Promise<SubtitleDoc | null> => ipcRenderer.invoke('subs:get', id),
+  subsSave: (id: string, doc: SubtitleDoc): Promise<SubtitleDoc | null> => ipcRenderer.invoke('subs:save', id, doc),
+  subsRemove: (id: string): Promise<void> => ipcRenderer.invoke('subs:remove', id),
+  subsGenerate: (id: string, opts: { people: number | null }): Promise<SubtitleDoc> => ipcRenderer.invoke('subs:generate', id, opts),
+  subsCancel: (): Promise<void> => ipcRenderer.invoke('subs:cancel'),
+  onSubsProgress: (cb: (p: { id: string; percent: number }) => void) => on<{ id: string; percent: number }>('subs:progress', cb),
+  // AI sestřih: plán střihů z přepisu a jeho vyrenderování (průběh renderu jako onTrimProgress s id "ai").
+  aiPlan: (ids: string[], opts: { skipSpeech?: boolean }): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> => ipcRenderer.invoke('ai:plan', ids, opts),
+  aiPreview: (ids: string[]): Promise<string> => ipcRenderer.invoke('ai:preview', ids),
+  aiRender: (plan: AiPlan, opts: { subtitles: boolean }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
+  /** Klíč k vlastní AI se jen ukládá (zašifrovaně) - zpátky do okna se nevrací. */
+  aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean }> => ipcRenderer.invoke('ai:keyStatus'),
+  aiSetKey: (key: string | null): Promise<{ hasKey: boolean; canStore: boolean }> => ipcRenderer.invoke('ai:setKey', key),
+  onAiProgress: (cb: (p: { stage: 'speech' | 'ai'; index: number; total: number }) => void) => on<{ stage: 'speech' | 'ai'; index: number; total: number }>('ai:progress', cb),
+  /** Zapamatované hlasy (jen jména a barvy; otisky zůstávají v hlavním procesu). */
+  voicesList: (): Promise<{ id: string; name: string; color: string; count: number }[]> => ipcRenderer.invoke('voices:list'),
+  voicesDelete: (id: string | null): Promise<{ id: string; name: string; color: string; count: number }[]> => ipcRenderer.invoke('voices:delete', id),
   /** Text do schránky (odkaz na klip). */
   /** Obrázek / GIF do klipu (překryv v úpravách) - dialog; null = zrušeno. */
   pickOverlayImage: (): Promise<{ file: string; kind: 'image' | 'gif'; name: string; url: string } | null> => ipcRenderer.invoke('clips:pickOverlayImage'),

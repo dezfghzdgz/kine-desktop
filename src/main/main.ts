@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { cpus, homedir, release, totalmem } from 'node:os';
+import { constants as osConstants, cpus, homedir, release, setPriority, totalmem } from 'node:os';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Readable, Transform } from 'node:stream';
@@ -25,7 +25,9 @@ import {
   screen,
   session,
   shell,
+  safeStorage,
   systemPreferences,
+  utilityProcess,
 } from 'electron';
 import {
   CATEGORY_KEYS,
@@ -110,7 +112,12 @@ import { ANGLES_MAX, angleExportArgs, defaultRange, normalizeCuts, type AngleInp
 import { ClipCompressor } from './compress';
 import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/compress';
 import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './edit';
-import { probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
+import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
+import { SpeechEngine } from './speech';
+import { SubtitleStore } from './subtitleStore';
+import { AI_MAX_CLIPS, AI_TARGETS, aiAnswerText, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan } from '../shared/aiEdit';
+import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
+import { buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
 import { LIVE_QUALITIES, cleanLiveError, liveElapsed, liveErrorTextKey, looksLikeLiveThumbnail } from '../shared/live';
 import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, choiceSources, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type AudioChoice, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition } from './editPlan';
@@ -154,6 +161,19 @@ function voiceWasmDir(): string {
     return unpacked(join(app.getAppPath(), 'node_modules', 'sherpa-onnx'));
   }
 }
+/** Balíček sherpa-onnx-node (nativní knihovna pro titulky) - musí ležet mimo archiv asar. */
+function speechNativeDir(): string {
+  try {
+    return unpacked(dirname(require.resolve('sherpa-onnx-node/package.json')));
+  } catch {
+    return unpacked(join(app.getAppPath(), 'node_modules', 'sherpa-onnx-node'));
+  }
+}
+
+/** Písmo titulků vypálených do klipu (když v systému není, vykreslení vezme nejbližší). */
+function subtitleFont(): string {
+  return process.platform === 'win32' ? 'Segoe UI' : process.platform === 'darwin' ? 'Helvetica Neue' : 'DejaVu Sans';
+}
 /** Která ze dvou appek běží (Kine do PC / Kine Clipper) - viz variant.ts. */
 const VARIANT = detectVariant();
 const PRODUCT = PRODUCT_NAMES[VARIANT];
@@ -192,6 +212,8 @@ type TrimIpcRequest = {
   volume?: number;
   fadeIn?: boolean;
   fadeOut?: boolean;
+  /** Titulky k vypálení (dokument z editoru titulků); null / nic = bez titulků. */
+  subtitles?: unknown;
   /** Text přes video jako PNG (nakreslené oknem) a kde leží (starší okno). */
   text?: { png: Uint8Array | ArrayBuffer; position: TextPosition } | null;
   /**
@@ -339,6 +361,8 @@ class KineApp {
   capture!: CaptureManager;
   /** Hlasové povely ("Kine, clip that") - rozpoznávání v počítači z mikrofonu hráče. */
   voice!: VoiceCommands;
+  speech!: SpeechEngine;
+  subs!: SubtitleStore;
   /** Živé vysílání z appky na Kine (tlačítko Vysílat). */
   live!: LiveController;
   private kineApi!: KineApi;
@@ -667,6 +691,59 @@ class KineApp {
       workerPath: join(__dirname, 'voiceWorker.js'),
       modelDir: voiceModelDir(),
       wasmDir: voiceWasmDir(),
+    });
+
+    this.subs = new SubtitleStore(join(app.getPath('userData'), 'subtitles'), join(app.getPath('userData'), 'voices.json'), log);
+    // Titulky klipů, které už v knihovně nejsou ani v koši, uklidit (malé soubory, ale ať se nehromadí).
+    try {
+      const pruned = this.subs.prune(new Set(this.library.listAll().map((c) => c.id)));
+      if (pruned > 0) log(`titulky: uklizeno ${pruned} souborů po smazaných klipech`);
+    } catch {
+      // úklid není nutný
+    }
+    this.speech = new SpeechEngine({
+      // Zkouška se skutečným modelem (jen ve vývoji): složka s už staženými modely.
+      modelsDir: (TEST_MODE && process.env.KINE_TEST_SPEECH_MODELS) || join(app.getPath('userData'), 'speech-models'),
+      tempDir: join(app.getPath('temp'), 'kine-speech'),
+      nativeDir: speechNativeDir(),
+      fork: () => {
+        const child = utilityProcess.fork(join(__dirname, 'speechWorker.js'), [], { serviceName: 'Kine speech', stdio: 'pipe' });
+        child.stderr?.on('data', (d: Buffer) => {
+          // Knihovna u každého úseku vypisuje poznámky (meze délky...) - do logu jen to, co vypadá jako chyba.
+          for (const line of String(d).split(/\r?\n/)) {
+            const text = line.trim();
+            if (text && /error|fail|cannot|unable|exception|abort/i.test(text) && !/token limit|truncated/i.test(text)) log(`řeč (stderr): ${text.slice(0, 300)}`);
+          }
+        });
+        child.once('spawn', () => {
+          try {
+            // Přepis nesmí brát výkon hře ani přehrávání.
+            if (child.pid) setPriority(child.pid, osConstants.priority.PRIORITY_BELOW_NORMAL);
+          } catch {
+            // priorita je jen ohleduplnost - bez ní to běží taky
+          }
+        });
+        return {
+          postMessage: (m: unknown) => child.postMessage(m),
+          on: (ev: 'message' | 'exit', cb: ((m: SpeechOutMessage) => void) | ((code: number | null) => void)) => {
+            child.on(ev as 'message', cb as (m: unknown) => void);
+          },
+          kill: () => {
+            child.kill();
+          },
+          get pid() {
+            return child.pid;
+          },
+        };
+      },
+      fetch: (url, signal) => net.fetch(url, { signal, redirect: 'follow' }) as unknown as Promise<{ ok: boolean; status: number; body: ReadableStream<Uint8Array> | null }>,
+      extractAudio: (input, index, start, seconds, output) =>
+        runFfmpeg(['-loglevel', 'error', '-ss', String(start), '-t', String(seconds), '-i', input, '-map', `0:a:${index}`, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-f', 'wav', output], 180000, { low: true })
+          .then(() => undefined)
+          // Stopa v klipu není (klip bez zvuku, starší klip s jednou stopou) - přepíše se, co je.
+          .catch((e: Error) => log(`řeč: zvuková stopa ${index} nejde vytáhnout (${String(e.message).split('\n').pop()?.slice(0, 160)})`)),
+      threads: () => Math.max(1, Math.min(6, cpus().length - 2)),
+      log,
     });
 
     this.live = new LiveController({
@@ -3462,6 +3539,242 @@ class KineApp {
    * ať při chybě nezůstane rozbitý soubor). Průběh chodí oknům jako
    * "clips:trimProgress".
    */
+  // ---- AI sestřih -------------------------------------------------------------------------------
+
+  private aiKeyFile(): string {
+    return join(app.getPath('userData'), 'ai-key.bin');
+  }
+
+  /** Klíč k vlastní AI: uložený zašifrovaný systémem (safeStorage), okno ho zpátky nikdy nedostane. */
+  private aiKey(): string | null {
+    try {
+      if (!safeStorage.isEncryptionAvailable()) return null;
+      return safeStorage.decryptString(readFileSync(this.aiKeyFile())) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  aiKeyStatus(): { hasKey: boolean; canStore: boolean } {
+    let canStore = false;
+    try {
+      canStore = safeStorage.isEncryptionAvailable() && !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text');
+    } catch {
+      canStore = false;
+    }
+    return { hasKey: existsSync(this.aiKeyFile()) && this.aiKey() !== null, canStore };
+  }
+
+  setAiKey(key: string | null): { hasKey: boolean; canStore: boolean } {
+    const clean = (key ?? '').trim();
+    if (!clean) rmSync(this.aiKeyFile(), { force: true });
+    else if (clean.length <= 400 && this.aiKeyStatus().canStore) writeFileSync(this.aiKeyFile(), safeStorage.encryptString(clean));
+    return this.aiKeyStatus();
+  }
+
+  /** Klipy pro AI sestřih (nejvýš AI_MAX_CLIPS, popořadě) a jejich přepis; chybějící titulky se nejdřív rozpoznají. */
+  private async aiClipInfos(ids: string[], transcribe: boolean): Promise<AiClipInfo[]> {
+    const clips = ids
+      .map((id) => this.library.get(id))
+      .filter((c): c is Clip => !!c && c.durationSeconds > 0)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .slice(0, AI_MAX_CLIPS);
+    if (clips.length === 0) throw new Error('too-few');
+    const infos: AiClipInfo[] = [];
+    for (let i = 0; i < clips.length; i++) {
+      const c = clips[i];
+      let doc = this.subs.get(c.id);
+      if (!doc && transcribe) {
+        this.broadcast('ai:progress', { stage: 'speech', index: i + 1, total: clips.length });
+        doc = await this.generateSubtitles(c.id, {}).catch((e: Error) => {
+          // Bez modelů nebo po zrušení nemá smysl pokračovat; jiná chyba = tenhle klip bez přepisu.
+          if (/models-missing|cancelled/.test(e.message)) throw e;
+          log(`AI sestřih: přepis ${basename(c.file)} se nepovedl (${e.message})`);
+          return null;
+        });
+      }
+      const names = new Map((doc?.speakers ?? []).map((sp) => [sp.id, sp.name || sp.id]));
+      infos.push({
+        id: c.id,
+        title: c.title,
+        game: c.game ?? null,
+        durationSeconds: c.durationSeconds,
+        lines: (doc?.lines ?? []).filter((l) => l.text.trim() !== '').map((l) => ({ t0: l.t0, t1: l.t1, who: names.get(l.speaker) ?? l.speaker, text: l.text })),
+      });
+    }
+    return infos;
+  }
+
+  private aiLanguageName(): string {
+    const names: Record<string, string> = { cs: 'Czech', sk: 'Slovak', en: 'English', de: 'German', pl: 'Polish', es: 'Spanish', fr: 'French', uk: 'Ukrainian' };
+    return names[this.settings.get().lang] ?? 'English';
+  }
+
+  private aiDefaultTitle(infos: AiClipInfo[]): string {
+    const games = [...new Set(infos.map((c) => c.game).filter((g): g is string => !!g))];
+    return defaultClipTitle(new Date(), games.length === 1 ? games[0] : null, this.t('aiEditWord'));
+  }
+
+  /** Přesně to, co by se poslalo vlastní AI (jen text) - okno to ukáže na požádání. */
+  async aiPreview(ids: string[]): Promise<string> {
+    const infos = await this.aiClipInfos(ids, false);
+    const s = this.settings.get();
+    const prompt = aiPrompt(infos, s.aiTargetSeconds, this.aiLanguageName());
+    return `${prompt.system}\n\n${prompt.user}`;
+  }
+
+  /**
+   * Plán střihů. 'own' = vlastní AI hráče (dostane jen text - aiPrompt), jinak plán bez AI
+   * podle řeči. Kine AI zatím není (server ji neumí) - bere se jako bez AI.
+   */
+  async aiPlan(ids: string[], opts: unknown): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> {
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { skipSpeech?: unknown };
+    const s = this.settings.get();
+    const infos = await this.aiClipInfos(ids, o.skipSpeech !== true);
+    const target = (AI_TARGETS as readonly number[]).includes(s.aiTargetSeconds) ? s.aiTargetSeconds : 60;
+    const title = this.aiDefaultTitle(infos);
+    const clips = infos.map((c) => ({ id: c.id, title: c.title, durationSeconds: c.durationSeconds }));
+    if (s.aiProvider !== 'own') return { plan: localPlan(infos, target, title), clips };
+    if (!s.aiOwnUrl || !s.aiOwnModel || !aiUrlAllowed(s.aiOwnUrl)) throw new Error('ai-not-set');
+    this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
+    const req = aiRequest(s.aiOwnUrl, s.aiOwnModel, this.aiKey() ?? '', aiPrompt(infos, target, this.aiLanguageName()));
+    let res: Response;
+    try {
+      res = await net.fetch(s.aiOwnUrl, { method: 'POST', headers: req.headers, body: req.body, signal: AbortSignal.timeout(180000) });
+    } catch (e) {
+      throw new Error(`ai-unreachable: ${(e as Error).message.slice(0, 120)}`);
+    }
+    if (!res.ok) {
+      log(`AI sestřih: vlastní AI odpověděla HTTP ${res.status}`);
+      throw new Error(`ai-http-${res.status}`);
+    }
+    const text = aiAnswerText(s.aiOwnUrl, await res.json().catch(() => null));
+    const plan = sanitizeAiPlan(parseAiAnswer(text), infos, 'own');
+    if (!plan) throw new Error('ai-bad-answer');
+    if (!plan.title) plan.title = title;
+    log(`AI sestřih: plán od vlastní AI - ${plan.cuts.length} střihů`);
+    return { plan, clips };
+  }
+
+  /** Plán (od AI nebo upravený hráčem) vystříhá a spojí do nového klipu. Všechno v počítači. */
+  async aiRender(planRaw: unknown, opts: unknown): Promise<Clip> {
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { subtitles?: unknown };
+    const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
+    const plan = sanitizeAiPlan(planRaw, known, 'local');
+    if (!plan) throw new Error('ai-empty-plan');
+    const s = this.settings.get();
+    const dir = this.settings.clipsDir();
+    mkdirSync(dir, { recursive: true });
+    const sources = plan.cuts.map((cut) => this.library.get(cut.clip)).filter((c): c is Clip => !!c);
+    if (sources.length !== plan.cuts.length) throw new Error('clip not found');
+    const games = [...new Set(sources.map((c) => c.game).filter((g): g is string => !!g))];
+    const game = games.length === 1 ? games[0] : null;
+    const now = new Date();
+    const word = this.t('aiEditWord');
+    const stem = `${clipFileBase(now, game)} ${safeFilePart(word)}`;
+    let out = join(dir, `${stem}.mp4`);
+    for (let n = 2; existsSync(out); n++) out = join(dir, `${stem} ${n}.mp4`);
+    const tmp = join(app.getPath('temp'), `kine-ai-${randomUUID()}`);
+    mkdirSync(tmp, { recursive: true });
+    const progress = (percent: number) => this.broadcast('clips:trimProgress', { id: 'ai', percent: Math.max(0, Math.min(100, Math.round(percent))) });
+    try {
+      const parts: { file: string; durationSeconds: number }[] = [];
+      let result: Awaited<ReturnType<typeof trimClip>> | null = null;
+      for (let i = 0; i < plan.cuts.length; i++) {
+        const cut = plan.cuts[i];
+        const clip = sources[i];
+        const single = plan.cuts.length === 1;
+        const target = single ? out : join(tmp, `cut-${i}.mp4`);
+        let subtitles: { dir: string; file: string } | null = null;
+        const doc = o.subtitles !== false ? this.subs.get(clip.id) : null;
+        const shifted = doc ? shiftSubtitleDoc(doc, cut.start, cut.end, 1) : null;
+        if (shifted && shifted.lines.some((l) => l.text.trim() !== '') && (await ffmpegHasFilter('ass'))) {
+          writeFileSync(join(tmp, `cut-${i}.ass`), buildAss(shifted, { width: clip.width || 1920, height: clip.height || 1080, font: subtitleFont() }));
+          subtitles = { dir: tmp, file: `cut-${i}.ass` };
+        }
+        result = await trimClip(
+          clip.file,
+          target,
+          {
+            start: cut.start,
+            end: cut.end,
+            mute: false,
+            videoMbps: s.videoMbps,
+            audio: 'mix',
+            audioTracks: clip.audioTracks,
+            speed: 1,
+            overlay: null,
+            overlays: [],
+            camera: this.cameraBakeFor(clip),
+            pip: this.pipBakeFor(clip),
+            firstAudioOnly: true,
+            subtitles,
+          },
+          (p) => progress(((i + p / 100) / plan.cuts.length) * (single ? 100 : 85))
+        );
+        parts.push({ file: target, durationSeconds: result.durationSeconds });
+      }
+      if (parts.length > 1) result = await mergeClips(parts, out, (p) => progress(85 + p * 0.15));
+      if (!result) throw new Error('ai-empty-plan');
+      const thumbsDir = join(app.getPath('userData'), 'thumbs');
+      mkdirSync(thumbsDir, { recursive: true });
+      const thumb = join(thumbsDir, `${basename(out, '.mp4')}.jpg`);
+      const thumbOk = await makeThumbnail(out, thumb);
+      const clip: Clip = {
+        id: randomUUID(),
+        file: out,
+        thumb: thumbOk ? thumb : null,
+        title: (plan.title || defaultClipTitle(now, game, word)).slice(0, 150),
+        game,
+        createdAt: now.toISOString(),
+        durationSeconds: result.durationSeconds,
+        sizeBytes: result.sizeBytes,
+        width: result.width,
+        height: result.height,
+        sessionId: sources[sources.length - 1].sessionId,
+        upload: null,
+      };
+      this.library.add(clip);
+      progress(100);
+      log(`AI sestřih (${plan.source}): ${out} - ${plan.cuts.length} střihů, ${result.durationSeconds.toFixed(1)} s`);
+      return clip;
+    } catch (e) {
+      rmSync(out, { force: true });
+      throw e;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  /**
+   * Titulky klipu z řeči: mikrofon = hráč, ostatní hlasy z chatu / herního zvuku rozdělené
+   * podle otisku hlasu. Text se neupravuje. Výsledek se uloží ke klipu (subtitleStore).
+   */
+  async generateSubtitles(id: string, opts: unknown): Promise<SubtitleDoc> {
+    const clip = this.library.get(id);
+    if (!clip) throw new Error('clip not found');
+    const s = this.settings.get();
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { people?: unknown };
+    const people = Number.isFinite(Number(o.people)) && Number(o.people) > 0 ? Math.min(10, Math.floor(Number(o.people))) : null;
+    const language = speechLanguageOf(s.speechLanguage, s.lang);
+    let duration = clip.durationSeconds;
+    if (!(duration > 0)) duration = (await probe(clip.file).catch(() => null))?.durationSeconds ?? 0;
+    if (!(duration > 0)) throw new Error('unknown length');
+    const tracks = await this.speech.transcribe({ input: clip.file, durationSeconds: duration, tracks: speechTracksFor(clip.audioTracks), language }, (percent) =>
+      this.broadcast('subs:progress', { id, percent: Math.round(percent) })
+    );
+    const prev = this.subs.get(id);
+    const built = buildSubtitleDoc(tracks, {
+      language,
+      people,
+      profiles: this.subs.voices(),
+      style: prev?.style ?? sanitizeSubStyle(s.subsStyle),
+      names: { me: this.auth.current()?.username || this.t('subsMe'), voice: (n) => this.t('subsVoiceN', { n }), others: this.t('subsOthers') },
+    });
+    log(`titulky: ${basename(clip.file)} - ${built.doc.lines.length} řádků, mluvčí ${built.doc.speakers.length} (${language})`);
+    return this.subs.put(id, built.doc, built.voiceprints) ?? built.doc;
+  }
+
   async trimClip(id: string, opts: TrimIpcRequest): Promise<Clip> {
     const clip = this.library.get(id);
     if (!clip) throw new Error('clip not found');
@@ -3494,6 +3807,7 @@ class KineApp {
       // Kamera zvlášť a obraz v obraze se do upraveného klipu zapečou (tak, jak leží v přehrávači).
       camera: this.cameraBakeFor(clip),
       pip: this.pipBakeFor(clip),
+      subtitles: null as { dir: string; file: string } | null,
     };
     if (!Number.isFinite(options.end)) throw new Error('unknown length');
     // Výřez na výšku je jiný formát - vždycky jako nový klip vedle původního.
@@ -3535,7 +3849,21 @@ class KineApp {
       }
     }
     options.overlays = normalizeOverlays(prepared);
+    // Titulky k vypálení: dokument z okna -> soubor ASS v dočasné složce (ffmpeg poběží v ní).
+    let subsDir: string | null = null;
+    const subsDoc = opts.subtitles ? sanitizeSubtitleDoc(opts.subtitles) : null;
+    const burned = subsDoc ? shiftSubtitleDoc(subsDoc, options.start, options.end, speed) : null;
+    if (burned && burned.lines.some((l) => l.text.trim() !== '')) {
+      if (!(await ffmpegHasFilter('ass'))) throw new Error('this ffmpeg build cannot draw subtitles (libass is missing)');
+      subsDir = join(app.getPath('temp'), `kine-subs-${randomUUID()}`);
+      mkdirSync(subsDir, { recursive: true });
+      const width = vertical ? 1080 : clip.width || 1920;
+      const height = vertical ? 1920 : clip.height || 1080;
+      writeFileSync(join(subsDir, 'titulky.ass'), buildAss(burned, { width, height, font: subtitleFont() }));
+      options.subtitles = { dir: subsDir, file: 'titulky.ass' };
+    }
     const cleanupTemp = () => {
+      if (subsDir) rmSync(subsDir, { recursive: true, force: true });
       for (const f of tempFiles) {
         try {
           unlinkSync(f);
@@ -3596,6 +3924,9 @@ class KineApp {
           upload: null,
         });
         this.releaseUploadFile(id);
+        // Titulky: vypálené jsou teď v obraze (dokument by je ukazoval podruhé), nevypálené se posunou.
+        if (options.subtitles) this.subs.remove(id);
+        else this.subs.transfer(id, id, options.start, options.end, speed);
         log(`klip zkrácen (přepsán): ${clip.file} (${result.durationSeconds.toFixed(1)} s)`);
         return updated!;
       }
@@ -3627,6 +3958,7 @@ class KineApp {
         uploadOptions: undefined,
       };
       this.library.add(newClip);
+      if (!options.subtitles) this.subs.transfer(id, newClip.id, options.start, options.end, speed);
       log(`klip zkrácen (nový): ${out} (${result.durationSeconds.toFixed(1)} s)`);
       return newClip;
     } finally {
@@ -4429,6 +4761,37 @@ class KineApp {
     ipc.handle('clips:clipNow', () => this.onClipHotkey());
     ipc.handle('clips:trim', (_e, id: string, opts: TrimIpcRequest) => this.trimClip(id, opts));
     ipc.handle('clips:pickOverlayImage', () => this.pickOverlayImage());
+    // Titulky: rozpoznávání řeči běží v počítači (src/main/speech.ts), nic se nikam neposílá.
+    ipc.handle('speech:status', () => this.speech.status());
+    ipc.handle('speech:download', async () => {
+      try {
+        await this.speech.ensureModels((percent) => this.broadcast('speech:progress', { percent }));
+      } catch {
+        // důvod je ve stavu (status().error) a v logu
+      }
+      this.broadcast('speech:progress', { percent: 100 });
+      return this.speech.status();
+    });
+    ipc.handle('speech:cancelDownload', () => this.speech.cancelDownload());
+    ipc.handle('subs:get', (_e, id: unknown) => (typeof id === 'string' ? this.subs.get(id) : null));
+    ipc.handle('subs:save', (_e, id: unknown, doc: unknown) => (typeof id === 'string' && this.library.get(id) ? this.subs.save(id, doc) : null));
+    ipc.handle('subs:remove', (_e, id: unknown) => {
+      if (typeof id === 'string') this.subs.remove(id);
+    });
+    ipc.handle('subs:generate', (_e, id: unknown, opts: unknown) => this.generateSubtitles(String(id ?? ''), opts));
+    ipc.handle('subs:cancel', () => this.speech.cancel());
+    // AI sestřih: plán střihů z přepisu (bez AI / vlastní AI), render v počítači.
+    ipc.handle('ai:plan', (_e, ids: unknown, opts: unknown) => this.aiPlan(Array.isArray(ids) ? ids.map(String) : [], opts));
+    ipc.handle('ai:preview', (_e, ids: unknown) => this.aiPreview(Array.isArray(ids) ? ids.map(String) : []));
+    ipc.handle('ai:render', (_e, plan: unknown, opts: unknown) => this.aiRender(plan, opts));
+    ipc.handle('ai:keyStatus', () => this.aiKeyStatus());
+    ipc.handle('ai:setKey', (_e, key: unknown) => this.setAiKey(typeof key === 'string' ? key : null));
+    ipc.handle('voices:list', () => this.subs.voiceList());
+    ipc.handle('voices:delete', (_e, id: unknown) => {
+      if (typeof id === 'string') this.subs.deleteVoice(id);
+      else this.subs.deleteAllVoices();
+      return this.subs.voiceList();
+    });
     ipc.handle('gifs:search', (_e, query: unknown, offset: unknown) => this.searchGifs(query, offset));
     ipc.handle('gifs:pick', (_e, gif: unknown) => this.pickGif(gif));
     ipc.handle('clips:setCamera', (_e, id: unknown, layout: unknown) => (typeof id === 'string' ? this.setClipCameraLayout(id, (layout ?? {}) as { x: number; y: number; w: number }) : null));
@@ -4769,6 +5132,7 @@ app.on('window-all-closed', () => {
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
   kine.voice?.stop();
+  kine.speech?.stop();
   kine.helper?.stop();
   kine.loopback?.stop();
   kine.chatLoopback?.stop();

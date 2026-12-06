@@ -29,6 +29,9 @@ asarUnpack:
   - node_modules/ffmpeg-static/**
   # Hlasové povely: WebAssembly a model čte proces rozpoznávání přímo z disku (mimo archiv asar).
   - node_modules/sherpa-onnx/**
+  # Titulky: nativní knihovna pro rozpoznávání řeči (sherpa-onnx-node + sherpa-onnx-win-x64 / linux-x64 ...)
+  # se z archivu asar načíst nedá.
+  - node_modules/sherpa-onnx-*/**
   - build/voice/**
 # Pojistky Electronu (fuses) - běžné zabezpečení zabalené appky: nejde ji spustit jako holý
 # Node (ELECTRON_RUN_AS_NODE), nejde do ní připojit ladicí program (--inspect), nečte

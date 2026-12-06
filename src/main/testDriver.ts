@@ -418,6 +418,15 @@ export async function runTestDriver(kine: {
 
       // Úpravy: tlačítko Upravit rozbalí osu, I/O nastaví začátek a konec
       // podle přehrávání, "Uložit jako nový klip" vyrobí další klip.
+      // Titulky pro zkoušku záložky Titulky (níž): podstrčené dřív, než se úpravy otevřou - záložka si je načte.
+      const subsDoc = {
+        version: 1, language: 'en', burn: true,
+        style: { size: 6, position: 'bottom', outline: true, box: false, uppercase: false, names: false },
+        speakers: [{ id: 'me', name: 'Me', color: '#ffffff' }, { id: 's1', name: 'Voice 1', color: '#ffd84a' }],
+        lines: [{ id: 'a', t0: 0.2, t1: 1.6, text: 'E2E SUBS ONE', speaker: 'me' }, { id: 'b', t0: 0.8, t1: 1.9, text: 'second line', speaker: 's1' }],
+      };
+      const subsStore = (kine as any).subs;
+      for (const c of kine.library.list()) subsStore.put(c.id, subsDoc);
       const countBefore = kine.library.list().length;
       await win.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('.player-head .player-edit')].find((x) => !x.disabled); if (b) b.click(); return !!b; })()`);
       await sleep(400);
@@ -462,9 +471,39 @@ export async function runTestDriver(kine: {
       })()`);
       result.editTabs = { ...editTabs, back: editTabsBack };
       result.editTabsOk =
-        editTabs.tabs.join(',') === 'format,sound,overlays' && editTabs.before.format && !editTabs.before.sound && !editTabs.before.overlays &&
+        editTabs.tabs.join(',') === 'format,sound,overlays,subs' && editTabs.before.format && !editTabs.before.sound && !editTabs.before.overlays &&
         editTabs.sound.visible && editTabs.sound.formatHidden && editTabs.sound.value === '60 %' && editTabs.sound.dot && editTabs.sound.fade &&
         editTabsBack.dotGone && editTabsBack.format && editTabsBack.steps === 2;
+      // Titulky (0.19.0): záložka ukáže uložené řádky a mluvčí, náhled leží přes video ve správný čas,
+      // úprava textu se sama uloží. Bez modelu řeči (v testu není) - dokument je podstrčený (výš).
+      const subsUi = await win.webContents.executeJavaScript(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const q = (sel) => document.querySelector('.player-box.editing ' + sel);
+        q('.trim-tab[data-tab="subs"]').click();
+        await wait(300);
+        const rows = document.querySelectorAll('.player-box.editing .subs-row').length;
+        const chips = document.querySelectorAll('.player-box.editing .subs-chip').length;
+        const v = document.querySelector('.overlay video');
+        v.pause();
+        v.currentTime = 1.0;
+        await wait(500);
+        const layer = [...document.querySelectorAll('.player-stage .subs-line')].map((e) => e.textContent + '|' + getComputedStyle(e).color);
+        const box = document.querySelector('.player-stage .subs-layer').getBoundingClientRect();
+        const video = v.getBoundingClientRect();
+        const text = q('.subs-row .subs-text');
+        text.value = 'edited by test';
+        text.dispatchEvent(new Event('input', { bubbles: true }));
+        await wait(1000);
+        const layer2 = [...document.querySelectorAll('.player-stage .subs-line')].map((e) => e.textContent);
+        return { rows, chips, layer, layer2, inside: box.width > 100 && box.bottom <= video.bottom + 2 && box.top >= video.top - 2, dot: !q('.trim-tab[data-tab="subs"] .trim-tab-dot').classList.contains('hidden'), canSave: !document.querySelector('.player-box.editing .trim-actions button').disabled, status: (await window.kine.speechStatus()).state };
+      })()`);
+      await shot(win, 'settings-clips-subs');
+      const subsSaved = kine.library.list().some((c) => subsStore.get(c.id)?.lines[0]?.text === 'edited by test');
+      result.subs = { ...subsUi, saved: subsSaved };
+      result.subsOk =
+        subsUi.rows === 2 && subsUi.chips === 2 && subsUi.layer.length === 2 && /^E2E SUBS ONE\|rgb\(255, 255, 255\)$/.test(subsUi.layer[0]) && /^second line\|rgb\(255, 216, 74\)$/.test(subsUi.layer[1]) &&
+        subsUi.layer2[0] === 'edited by test' && subsUi.inside && subsUi.dot && subsUi.canSave && subsSaved && subsUi.status === (process.env.KINE_TEST_SPEECH_MODELS ? 'ready' : 'missing');
+      await win.webContents.executeJavaScript(`(() => { document.querySelector('.player-box.editing .trim-tab[data-tab="format"]').click(); return true; })()`);
       // Formát na výšku: přepínač ukáže stínování mimo výřez 9:16 a zakáže "Nahradit původní".
       await win.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('.trim button.seg')].find((x) => /9:16/.test(x.textContent)); if (b) b.click(); return !!b; })()`);
       await sleep(300);
@@ -482,6 +521,9 @@ export async function runTestDriver(kine: {
       }
       const trimmedClip = kine.library.list().find((c) => /\(edited\)/.test(c.title));
       result.trimNewClip = trimmed && !!trimmedClip && trimmedClip.durationSeconds > 1 && trimmedClip.durationSeconds < 3.5;
+      // Nový klip vznikl s titulky vypálenými do obrazu (ffmpeg filtr ass) - dokument se k němu proto nepřenáší.
+      result.subsBurned = !!trimmedClip && !subsStore.has(trimmedClip.id);
+      for (const c of kine.library.list()) subsStore.remove(c.id);
       result.trimDuration = trimmedClip?.durationSeconds;
       await sleep(600);
       await shot(win, 'settings-clips-trimmed');
@@ -1386,6 +1428,68 @@ export async function runTestDriver(kine: {
         result.merge = barOk && !!merged && Math.abs(merged.durationSeconds - expected) < 1.0 && merged.width === 1280 && merged.height === 800 && !!merged.thumb;
         await sleep(400);
         result.mergeNote = await win.webContents.executeJavaScript(`!!document.querySelector('.selection-bar .state.done') && document.querySelectorAll('.clip.selected').length === 0`);
+      }
+
+      // AI sestřih (0.19.0): tlačítko v liště výběru -> bez modelu řeči nabídne pokračovat bez něj ->
+      // plán střihů (bez AI) -> video. Všechno v počítači, nic se nikam neposílá.
+      if (clip1 && clip2) {
+        const knownIds = new Set(kine.library.list().map((c) => c.id));
+        for (const id of [clip1.id, clip2.id]) {
+          await win.webContents.executeJavaScript(`(() => { const p = document.querySelector('.clip[data-id="${id}"] .pick'); if (p) p.click(); return !!p; })()`);
+          await sleep(250);
+        }
+        const aiButtons = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.selection-bar .sel-ai'); const more = document.querySelector('.selection-bar .sel-ai-more'); if (more) more.click(); return !!b && !!more; })()`);
+        await sleep(400);
+        const aiOptions = await win.webContents.executeJavaScript(`(() => { const d = document.querySelector('.ai-dialog'); return !!d && !!d.querySelector('.ai-provider') && !!d.querySelector('.ai-target') && d.querySelector('.ai-provider').value === 'local' && !d.querySelector('.ai-key'); })()`);
+        await shot(win, 'settings-ai-options');
+        await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.ai-dialog .ai-go'); if (b) b.click(); return !!b; })()`);
+        await sleep(800);
+        const aiNeed = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.ai-dialog .ai-skip'); const ok = !!b && !!document.querySelector('.ai-dialog .ai-download'); if (b) b.click(); return ok; })()`);
+        await sleep(800);
+        const aiPlan = await win.webContents.executeJavaScript(`(() => { const d = document.querySelector('.ai-dialog'); return { cuts: d ? d.querySelectorAll('.ai-cut').length : 0, title: d?.querySelector('.ai-title')?.value ?? '', total: d?.querySelector('.ai-total')?.textContent ?? '' }; })()`);
+        await shot(win, 'settings-ai-plan');
+        await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
+        let made: any = null;
+        for (let i = 0; i < 120 && !made; i++) {
+          await sleep(500);
+          made = kine.library.list().find((c) => !knownIds.has(c.id) && /AI edit/i.test(c.title));
+        }
+        await sleep(500);
+        const aiDone = await win.webContents.executeJavaScript(`(() => { const ok = !!document.querySelector('.ai-dialog .ai-done'); const b = [...document.querySelectorAll('.ai-dialog .ai-actions button')][0]; if (b) b.click(); return ok; })()`);
+        await sleep(300);
+        result.ai = { aiButtons, aiOptions, aiNeed, aiPlan, aiDone, made: made ? `${made.durationSeconds} s ${made.width}x${made.height}` : null };
+        result.aiEditOk = aiButtons && aiOptions && (aiNeed || !!process.env.KINE_TEST_SPEECH_MODELS) && aiPlan.cuts === 2 && /AI edit/i.test(aiPlan.title) && aiDone && !!made && made.durationSeconds > 2 && !!made.thumb && !(await win.webContents.executeJavaScript(`!!document.querySelector('.ai-dialog')`));
+        // Po hotovém videu výběr zmizí sám (jako u obyčejného sestřihu).
+        const aiSelectionCleared = await win.webContents.executeJavaScript(`document.querySelectorAll('.clip.selected').length === 0 && !document.querySelector('.selection-bar .sel-ai')`);
+        result.aiEditOk = result.aiEditOk && aiSelectionCleared;
+      }
+
+      // Skutečné rozpoznání řeči v appce (jen na požádání - model má 1 GB a v CI není):
+      //   KINE_TEST_SPEECH_MODELS=<složka s nainstalovanými modely> KINE_TEST_SPEECH_CLIP=<klip s řečí>
+      // Ověří to hlavní: nativní knihovna se v podprocesu Electronu načte a přepis doběhne.
+      if (process.env.KINE_TEST_SPEECH_MODELS && process.env.KINE_TEST_SPEECH_CLIP) {
+        const { copyFileSync } = await import('node:fs');
+        const { join: joinPath } = await import('node:path');
+        const { randomUUID: uuid } = await import('node:crypto');
+        const file = joinPath((kine as any).settings.clipsDir(), 'Kine speech test.mp4');
+        copyFileSync(process.env.KINE_TEST_SPEECH_CLIP, file);
+        const id = uuid();
+        (kine as any).settings.update({ speechLanguage: 'cs' });
+        (kine as any).library.add({ id, file, thumb: null, title: 'Speech test', game: null, createdAt: new Date().toISOString(), durationSeconds: 30, sizeBytes: 1, width: 1920, height: 1080, audioTracks: ['mix', 'game', 'mic'], upload: null } as any);
+        const started = Date.now();
+        try {
+          const doc = await (kine as any).generateSubtitles(id, {});
+          result.speechReal = { seconds: Math.round((Date.now() - started) / 100) / 10, lines: doc.lines.length, speakers: doc.speakers.map((sp: any) => sp.id), first: doc.lines.slice(0, 3).map((l: any) => `${l.speaker}: ${l.text}`) };
+          result.speechRealOk = doc.lines.length >= 4 && doc.speakers.some((sp: any) => sp.id === 'me') && !!(kine as any).subs.get(id);
+        } catch (e) {
+          result.speechReal = { error: String((e as Error).message) };
+          result.speechRealOk = false;
+        }
+        (kine as any).speech.stop();
+        (kine as any).settings.update({ speechLanguage: 'app' });
+        // Zkušební klip pryč nadobro (knihovna zkoušek přežívá mezi běhy - v koši by mátl zkoušku koše).
+        (kine as any).library.remove(id);
+        (kine as any).library.purge(id);
       }
 
       // GIF: úsek klipu do souboru vedle něj (bez knihovny); v úpravách třetí formát "GIF".
@@ -2869,7 +2973,7 @@ export async function runTestDriver(kine: {
       await shot(wiz, 'wizard-mode');
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsBurned', 'aiEditOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

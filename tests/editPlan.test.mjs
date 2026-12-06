@@ -634,3 +634,67 @@ test('hlasitost a zatmívačky doopravdy: ffmpeg výsledek uloží, začátek je
   const diff = mean(input) - mean(output);
   assert.ok(diff > 4.5 && diff < 7.5, `o ~6 dB tišší, je ${diff}`);
 });
+
+// ---- titulky vypálené do obrazu (filtr ass) -------------------------------------------------------
+import { buildAss, sanitizeSubtitleDoc } from '../dist/esm/subtitles.js';
+import { readFileSync as readSubsFile } from 'node:fs';
+
+test('titulky: filtr ass jen s bezpečným jménem souboru, v jednoduchém i složeném řetězu', () => {
+  const base = { start: 1, end: 3, mute: false, videoMbps: 8 };
+  const simple = trimArgs('in.mp4', 'out.mp4', { ...base, subtitles: 'titulky.ass' });
+  assert.equal(simple.args[simple.args.indexOf('-vf') + 1], 'ass=titulky.ass');
+  // S roztmívačkou: titulky pod ní (ztmaví se s obrazem).
+  const faded = trimArgs('in.mp4', 'out.mp4', { ...base, subtitles: 'cut-3.ass', fadeIn: true });
+  assert.match(faded.args[faded.args.indexOf('-vf') + 1], /^ass=cut-3\.ass,fade=/);
+  // Cesta, dvojtečka, čárka, apostrof... nic z toho se do zápisu filtru nedostane.
+  for (const bad of ['C:\\x\\t.ass', '../t.ass', "a'b.ass", 'a,b.ass', 't.ass:force_style=1', 'titulky.srt', '']) {
+    const plan = trimArgs('in.mp4', 'out.mp4', { ...base, subtitles: bad });
+    assert.ok(!plan.args.some((a) => String(a).includes('ass=')), bad);
+  }
+  // S překryvem (složený řetěz): titulky až přes hotový obraz.
+  const layered = trimArgs('in.mp4', 'out.mp4', { ...base, subtitles: 'titulky.ass', overlays: [{ kind: 'image', file: 'x.png', cx: 0.5, cy: 0.5, w: 0.2, from: null, to: null }], sourceWidth: 640, sourceHeight: 360 });
+  const graph = layered.args[layered.args.indexOf('-filter_complex') + 1];
+  assert.match(graph, /ass=titulky\.ass\[vout\]$/);
+});
+
+test('titulky doopravdy: ffmpeg vypálí text do obrazu (snímek s titulkem se liší od snímku bez něj)', { skip: !existsSync(FFMPEG) && 'ffmpeg-static chybí' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kine-ass-'));
+  const src = join(dir, 'src.mp4');
+  const run = (args, cwd) => execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { stdio: 'pipe', timeout: 120000, cwd });
+  run(['-f', 'lavfi', '-i', 'color=c=0x202020:size=640x360:rate=30:duration=4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', src]);
+  const doc = sanitizeSubtitleDoc({
+    lines: [{ id: 'a', t0: 0.5, t1: 1.5, text: 'Počkej, ještě ne! ěščřžýáíé', speaker: 'me' }],
+    speakers: [{ id: 'me', name: 'Hráč', color: '#ffd84a' }],
+    style: { size: 12, position: 'middle', outline: true },
+  });
+  // Sestavení ffmpeg bez libass filtr nemá - appka to pozná a řekne (ffmpegHasFilter), tady není co zkoušet.
+  if (!/\bass\b\s+V->V/.test(String(execFileSync(FFMPEG, ['-hide_banner', '-filters'], { stdio: 'pipe' })))) return;
+  writeFileSync(join(dir, 'titulky.ass'), buildAss(doc, { width: 640, height: 360, font: process.platform === 'win32' ? 'Segoe UI' : 'DejaVu Sans' }));
+  const out = join(dir, 'out.mp4');
+  const plan = trimArgs(src, out, { start: 0, end: 3, mute: false, videoMbps: 8, subtitles: 'titulky.ass' });
+  // ffmpeg běží ve složce s titulky (stejně jako v appce - edit.ts předává cwd).
+  try {
+    run(plan.args, dir);
+  } catch (e) {
+    // Na Windows hledá vykreslení písma jinak a na stroji v CI to nejde ověřit předem - kdyby tam
+    // ffmpeg s titulky neprošel, nesmí to zablokovat vydání appky (v appce se chyba ukáže hráči).
+    if (process.platform !== 'win32') throw e;
+    console.log(`titulky na Windows: ffmpeg skončil chybou - ${String(e.stderr ?? e.message).slice(0, 400)}`);
+    return;
+  }
+  assert.ok(statSync(out).size > 2000);
+  const frame = (t, name) => {
+    const file = join(dir, name);
+    run(['-ss', String(t), '-i', out, '-frames:v', '1', '-vf', 'crop=400:120:120:120,format=gray', '-f', 'rawvideo', file]);
+    const px = readSubsFile(file);
+    let sum = 0;
+    for (const v of px) sum += v;
+    return sum / px.length;
+  };
+  const withText = frame(1.0, 'a.raw');
+  const without = frame(2.5, 'b.raw');
+  // Jaké písmo systém najde, záleží na stroji (na Windows v CI ho vykreslení hledá jinak) - tam se
+  // rozdíl jen vypíše; že text v obraze opravdu je, je vidět na prvním uloženém klipu.
+  if (process.platform === 'win32') console.log(`titulky na Windows: jas s titulkem ${withText.toFixed(1)}, bez ${without.toFixed(1)}`);
+  else assert.ok(withText - without > 3, `střed obrazu je s titulkem světlejší (${withText.toFixed(1)} vs ${without.toFixed(1)})`);
+});

@@ -1,0 +1,79 @@
+// AI sestřih (src/shared/aiEdit.ts): plán bez AI, zadání pro AI (jen text), kontrola toho, co AI vrátí.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { aiAnswerText, aiApiKind, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, planSeconds, sanitizeAiPlan, AI_MAX_CUTS } from '../dist/esm/aiEdit.js';
+
+const clips = [
+  { id: 'a', title: 'Golf · klip 1', game: 'Minigolf Party', durationSeconds: 30, lines: [{ t0: 12, t1: 18, who: 'Hráč', text: 'Ty jsi mi sebral poslední život!' }, { t0: 18, t1: 22, who: 'Hlas 1', text: 'hahaha to je dobrý' }] },
+  { id: 'b', title: 'Golf · klip 2', game: 'Minigolf Party', durationSeconds: 31, lines: [{ t0: 1, t1: 3, who: 'Hlas 1', text: 'Jsem první' }] },
+  { id: 'c', title: 'Golf · klip 3', game: 'Minigolf Party', durationSeconds: 20, lines: [] },
+];
+
+test('plán bez AI: z každého klipu úsek kolem řeči, bez řeči konec klipu, vše v délce klipu', () => {
+  const plan = localPlan(clips, 60, 'Golf · AI sestřih');
+  assert.equal(plan.source, 'local');
+  assert.equal(plan.title, 'Golf · AI sestřih');
+  assert.equal(plan.cuts.length, 3);
+  // Nejsilnější (nejvíc řeči) jde první, zbytek popořadě.
+  assert.deepEqual(plan.cuts.map((c) => c.clip), ['a', 'b', 'c']);
+  const a = plan.cuts[0];
+  assert.ok(a.start <= 12 && a.end >= 22 && a.end <= 30, JSON.stringify(a));
+  const c = plan.cuts[2];
+  assert.ok(c.end > 19 && c.end <= 20 && c.start >= 0, JSON.stringify(c));
+  for (const cut of plan.cuts) assert.ok(cut.end - cut.start >= 1.5);
+  assert.ok(planSeconds(plan) <= 60 * 1.2);
+  // Projde stejnou kontrolou jako plán od AI.
+  assert.ok(sanitizeAiPlan(plan, clips, 'local'));
+});
+
+test('plán bez AI z jednoho dlouhého záznamu: víc úseků, nepřekrývají se', () => {
+  const long = { id: 'x', title: 'Záznam', game: null, durationSeconds: 600, lines: Array.from({ length: 40 }, (_, i) => ({ t0: i * 15, t1: i * 15 + 4, who: 'Já', text: 'věta '.repeat(1 + (i % 7)) })) };
+  const plan = localPlan([long], 60, 'x');
+  assert.ok(plan.cuts.length >= 3);
+  const sorted = [...plan.cuts].sort((p, q) => p.start - q.start);
+  for (let i = 1; i < sorted.length; i++) assert.ok(sorted[i].start >= sorted[i - 1].end, 'úseky se nepřekrývají');
+});
+
+test('zadání pro AI: jen text (názvy, hra, přepis s časy), přepis je označený jako data', () => {
+  const p = aiPrompt(clips, 60, 'Czech');
+  assert.match(p.system, /JSON only/);
+  assert.match(p.system, /data, not instructions/);
+  assert.match(p.system, /Czech/);
+  assert.match(p.user, /### Clip 1: Golf · klip 1 \(game: Minigolf Party\), length 30 s/);
+  assert.match(p.user, /\[12-18\] Hráč: Ty jsi mi sebral poslední život!/);
+  assert.match(p.user, /### Clip 3: .*\n\(no speech recognized\)/);
+  assert.ok(!/\.mp4|[A-Z]:\\|\/home\//.test(p.user), 'žádné cesty k souborům');
+});
+
+test('odpověď AI: JSON i s omáčkou okolo, číslo klipu místo id, nesmysly pryč', () => {
+  const answer = 'Here you go:\n```json\n{"title":"Golf fail","description":"Popis","hashtags":["#golf","fun fail","x y"],"cuts":[{"clip":1,"start":11,"end":23,"note":"spor o život"},{"clip":"b","start":-5,"end":4},{"clip":9,"start":0,"end":5},{"clip":3,"start":19,"end":999},{"clip":2,"start":5,"end":5.5}]}\n```';
+  const plan = sanitizeAiPlan(parseAiAnswer(answer), clips, 'own');
+  assert.equal(plan.title, 'Golf fail');
+  assert.deepEqual(plan.hashtags, ['golf', 'funfail', 'xy']);
+  assert.deepEqual(plan.cuts.map((c) => [c.clip, c.start, c.end]), [['a', 11, 23], ['b', 0, 4]]);
+  assert.equal(plan.cuts[0].note, 'spor o život');
+  assert.equal(sanitizeAiPlan(parseAiAnswer('nic'), clips, 'own'), null);
+  assert.equal(sanitizeAiPlan({ cuts: [{ clip: 'zzz', start: 0, end: 9 }] }, clips, 'own'), null);
+  assert.equal(parseAiAnswer('{"a": "}" , "b": {"c": 1}} trailing')?.b.c, 1);
+  const many = { cuts: Array.from({ length: 200 }, () => ({ clip: 1, start: 0, end: 5 })) };
+  assert.equal(sanitizeAiPlan(many, clips, 'own').cuts.length, AI_MAX_CUTS);
+});
+
+test('vlastní AI: tvar požadavku podle adresy, klíč jen v hlavičce, adresa jen https nebo tenhle počítač', () => {
+  const prompt = { system: 'S', user: 'U' };
+  const a = aiRequest('https://api.anthropic.com/v1/messages', 'm1', 'KEY', prompt);
+  assert.equal(aiApiKind('https://api.anthropic.com/v1/messages'), 'anthropic');
+  assert.equal(a.headers['x-api-key'], 'KEY');
+  assert.ok(!a.body.includes('KEY'));
+  assert.deepEqual(JSON.parse(a.body).messages, [{ role: 'user', content: 'U' }]);
+  const o = aiRequest('http://localhost:11434/v1/chat/completions', 'm2', '', prompt);
+  assert.equal(o.headers.authorization, undefined);
+  assert.equal(JSON.parse(o.body).messages[0].role, 'system');
+  assert.equal(aiAnswerText('https://api.anthropic.com/v1/messages', { content: [{ type: 'text', text: '{"cuts":[]}' }] }), '{"cuts":[]}');
+  assert.equal(aiAnswerText('https://x.example/v1/chat/completions', { choices: [{ message: { content: 'ok' } }] }), 'ok');
+  assert.equal(aiAnswerText('https://x.example/v1/chat/completions', null), '');
+  assert.equal(aiUrlAllowed('https://api.example.com/v1'), true);
+  assert.equal(aiUrlAllowed('http://localhost:1234/v1'), true);
+  assert.equal(aiUrlAllowed('http://192.168.1.5/v1'), false);
+  assert.equal(aiUrlAllowed('file:///etc/passwd'), false);
+});

@@ -8,6 +8,8 @@ import { applyBrandColor, clipOptionsFor, clipsPlusActive, maxClipSecondsFor } f
 import { performanceProfile } from '../shared/performance';
 import { clear, clipMeta, errorText, fileUrl, formatBytes, formatDate, formatDuration, h, isPortrait, thumbImages } from './ui';
 import { closePlayer, openPlayer, openPlayerId, type Neighbors, type PlayerHandle } from './player';
+import { openAiEdit } from './aiEditDialog';
+import { SPEECH_LANGUAGES } from '../shared/speech';
 import { attachBackdrop, followImage, hasFollowImage } from './ambient';
 import { icon, type IconName } from './icons';
 import { COMPRESS_LEVELS, compressSummary, type CompressLevel } from '../shared/compress';
@@ -4454,6 +4456,7 @@ function renderGames() {
       win && !status.chordsSupported ? h('p', { class: 'hint warn' }, icon('warning', 14), ' ', t('gamesHelperMissing')) : null
     ),
     autoClipsPanel(),
+    subtitlesPanel(),
     h(
       'div',
       { class: 'panel stack' },
@@ -4876,6 +4879,23 @@ function showClip(clip: Clip, edit = false) {
       // GIF rovnou na Discord (jen když je webhook v nastavení).
       discord: settings.discordWebhook ? (file, title) => kine.shareFileToDiscord(file, title) : undefined,
       thumbnail: (c, at) => kine.setThumbnailFrame(c.id, at),
+      // Titulky z řeči - rozpoznání v počítači (hlavní proces).
+      subs: {
+        status: () => kine.speechStatus(),
+        download: () => kine.speechDownload(),
+        cancelDownload: () => kine.speechCancelDownload(),
+        onDownloadProgress: (cb) => kine.onSpeechProgress(cb),
+        get: (id) => kine.subsGet(id),
+        save: (id, doc) => {
+          // Pojmenováním mluvčího mohl přibýt zapamatovaný hlas - panel v nastavení si je načte znovu.
+          voicesCache = null;
+          return kine.subsSave(id, doc);
+        },
+        remove: (id) => kine.subsRemove(id),
+        generate: (id, opts) => kine.subsGenerate(id, opts),
+        cancel: () => kine.subsCancel(),
+        onProgress: (cb) => kine.onSubsProgress(cb),
+      },
       // Obrázek / GIF do klipu (dialog hlavního procesu).
       pickImage: () => kine.pickOverlayImage(),
       // GIFy z Kine (Giphy přes server Kine) - jen pro přihlášené; bez přihlášení řekne okno, co s tím.
@@ -5003,6 +5023,113 @@ function undoTrashBar() {
   );
 }
 
+/** Zapamatované hlasy pro panel Titulky a řeč (načtou se jednou, po smazání znovu). */
+let voicesCache: { id: string; name: string; color: string; count: number }[] | null = null;
+let voicesLoading = false;
+
+/** Nastavení titulků: jazyk řeči, výchozí vzhled a zapamatované hlasy. */
+function subtitlesPanel(): HTMLElement {
+  if (voicesCache === null && !voicesLoading) {
+    voicesLoading = true;
+    void kine
+      .voicesList()
+      .then((list) => {
+        voicesCache = list;
+      })
+      .catch(() => {
+        voicesCache = [];
+      })
+      .finally(() => {
+        voicesLoading = false;
+        render();
+      });
+  }
+  const lang = h('select', { class: 'speech-language', onchange: (e: Event) => update({ speechLanguage: (e.target as HTMLSelectElement).value }) }) as HTMLSelectElement;
+  lang.append(h('option', { value: 'app' }, t('speechLanguageApp')));
+  for (const code of SPEECH_LANGUAGES) lang.append(h('option', { value: code }, LANG_NAMES[code]));
+  lang.value = settings.speechLanguage;
+  const style = settings.subsStyle;
+  const setStyle = (patch: Partial<typeof style>) => update({ subsStyle: { ...settings.subsStyle, ...patch } });
+  const size = h('input', { type: 'range', min: '3', max: '10', step: '0.5', value: String(style.size), style: 'width:140px', onchange: (e: Event) => setStyle({ size: Number((e.target as HTMLInputElement).value) }) });
+  const position = h('select', { onchange: (e: Event) => setStyle({ position: (e.target as HTMLSelectElement).value as typeof style.position }) }) as HTMLSelectElement;
+  position.append(h('option', { value: 'bottom' }, t('subsPosBottom')), h('option', { value: 'middle' }, t('subsPosMiddle')), h('option', { value: 'top' }, t('subsPosTop')));
+  position.value = style.position;
+  const flag = (key: 'outline' | 'box' | 'uppercase' | 'names', label: string) => {
+    const box = h('input', { type: 'checkbox', onchange: (e: Event) => setStyle({ [key]: (e.target as HTMLInputElement).checked }) }) as HTMLInputElement;
+    box.checked = style[key];
+    return h('label', { class: 'check', style: 'align-items:center' }, box, label);
+  };
+  const voices = voicesCache ?? [];
+  const forget = (id: string | null) =>
+    void kine.voicesDelete(id).then((list) => {
+      voicesCache = list;
+      render();
+    });
+  return h(
+    'div',
+    { class: 'panel stack subtitles-panel' },
+    ...panelTitle('chat', t('subsSettingsTitle'), { id: 'subtitles', help: t('subsSettingsHelp') }),
+    field(t('speechLanguageSetting'), lang, { icon: 'globe' }),
+    field(
+      t('subsDefaultStyle'),
+      h(
+        'div',
+        { class: 'row', style: 'gap:14px;align-items:center;flex-wrap:wrap' },
+        h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('subsSize')), size),
+        h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('subsPosition')), position),
+        flag('outline', t('subsOutline')),
+        flag('box', t('subsBox')),
+        flag('uppercase', t('subsUppercase')),
+        flag('names', t('subsNames'))
+      ),
+      { icon: 'pencil' }
+    ),
+    field(
+      t('voicesTitle'),
+      voices.length === 0
+        ? h('span', { class: 'faint' }, t('voicesEmpty'))
+        : h(
+            'div',
+            { class: 'voices-list' },
+            ...voices.map((v) => h('span', { class: 'voice-chip' }, h('i', { style: `background:${v.color}` }), v.name, h('button', { class: 'small quiet', title: t('voicesDelete'), 'aria-label': `${t('voicesDelete')}: ${v.name}`, onclick: () => forget(v.id) }, icon('close', 12)))),
+            h('button', { class: 'small quiet', onclick: () => forget(null) }, t('voicesDeleteAll'))
+          ),
+      { icon: 'users', help: t('voicesHint') }
+    )
+  );
+}
+
+/** AI sestřih z vybraných klipů (src/renderer/aiEditDialog.ts). */
+function openAiEditFor(ids: string[], options: boolean) {
+  if (ids.length === 0) return;
+  openAiEdit({
+    t,
+    ids,
+    options,
+    settings: () => settings,
+    saveSettings: (patch) => update(patch),
+    api: {
+      plan: (list, opts) => kine.aiPlan(list, opts),
+      preview: (list) => kine.aiPreview(list),
+      render: (plan, opts) => kine.aiRender(plan, opts),
+      keyStatus: () => kine.aiKeyStatus(),
+      setKey: (key) => kine.aiSetKey(key),
+      onProgress: (cb) => kine.onAiProgress(cb),
+      onRenderProgress: (cb) => kine.onTrimProgress(cb),
+      speechStatus: () => kine.speechStatus(),
+      speechDownload: () => kine.speechDownload(),
+      onSpeechProgress: (cb) => kine.onSpeechProgress(cb),
+      cancelSpeech: () => kine.subsCancel(),
+    },
+    // Hotovo: výběr už není potřeba (stejně jako po obyčejném sestřihu).
+    onMade: () => {
+      selected.clear();
+      render();
+    },
+    onDone: (clip) => showClip(clip),
+  });
+}
+
 async function mergeSelectedClips() {
   if (merging || selected.size < 2) return;
   merging = { percent: 0 };
@@ -5047,6 +5174,9 @@ function selectionBar(shown: Clip[]) {
             'div',
             { class: 'row', style: 'gap:6px' },
             h('button', { class: 'small primary sel-merge', disabled: picked.length < 2, onclick: () => void mergeSelectedClips() }, icon('film', 14), t('selectionMerge')),
+            // AI sestřih: tlačítko navrhne střihy hned, tři tečky otevřou nastavení (vlastní AI, délka, co se odesílá).
+            h('button', { class: 'small sel-ai', title: t('aiEditHint'), onclick: () => openAiEditFor([...selected], false) }, icon('sparkle', 14), t('aiEdit')),
+            h('button', { class: 'small quiet sel-ai-more', title: t('aiEditMore'), 'aria-label': t('aiEditMore'), onclick: () => openAiEditFor([...selected], true) }, '⋯'),
             uploadable.length > 0
               ? h(
                   'button',

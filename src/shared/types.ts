@@ -296,6 +296,18 @@ export type Settings = {
   startWithSystem: boolean;
   /** Připomenout v okénku, když se spustí hra a zásobník je vypnutý (pauza, ruční režim). */
   remindBufferOff: boolean;
+  /** Jazyk rozpoznávání řeči pro titulky: 'app' = jazyk appky, jinak kód (cs, sk, en...). */
+  speechLanguage: string;
+  /** Výchozí vzhled titulků (nové titulky ho převezmou; u klipu jde změnit). */
+  subsStyle: import('./subtitles').SubStyle;
+  /** AI sestřih: kdo vybírá momenty - 'local' = bez AI (podle řeči a hlasitosti), 'kine', 'own' = vlastní AI. */
+  aiProvider: 'local' | 'kine' | 'own';
+  /** Vlastní AI: adresa rozhraní (Anthropic nebo kompatibilní s OpenAI) a model. Klíč je zvlášť, zašifrovaný. */
+  aiOwnUrl: string;
+  aiOwnModel: string;
+  /** AI sestřih: cílová délka (vteřiny) a jestli do něj vypálit titulky. */
+  aiTargetSeconds: number;
+  aiSubtitles: boolean;
   /**
    * Ikona (zástupce) na ploše: po instalaci a po každé aktualizaci se vytvoří
    * znovu, když chybí; vypnutí ji smaže. Zástupce v nabídce Start je vždycky.

@@ -494,6 +494,11 @@ export function overlayFilter(item: OverlayItem, inputIndex: number, inLabel: st
 }
 
 export type TrimPlanOptions = {
+  /**
+   * Titulky k vypálení: jméno souboru ASS bez cesty (ffmpeg se pustí ve složce, kde leží).
+   * Časy v souboru jsou v čase výsledku (po zkrácení a změně rychlosti).
+   */
+  subtitles?: string | null;
   /** Sekundy od začátku původního klipu. */
   start: number;
   end: number;
@@ -781,6 +786,8 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   const audioFilters = [tempo, volumeFilter(o.volume), ...fades.audio].filter((f): f is string => !!f);
   const audioMix = audio.mix ? (audioFilters.length ? audio.mix.replace(/\[amix\]$/, `,${audioFilters.join(',')}[amix]`) : audio.mix) : null;
   const layered = !!(o.overlay || overlays.length > 0 || camera || pip);
+  // Jen bezpečné jméno souboru - do zápisu filtru se nesmí dostat nic, co má ve filtrech význam.
+  const subsFilter = typeof o.subtitles === 'string' && /^[a-z0-9_-]{1,80}\.ass$/i.test(o.subtitles) ? `ass=${o.subtitles}` : null;
   if (layered) {
     const chains: string[] = [];
     let label = '[0:v:0]';
@@ -838,6 +845,11 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
       chains.push(...framed.chains);
       label = framed.label;
     }
+    // Titulky přes hotový obraz (i přes kameru a překryvy), pod roztmívačkou.
+    if (subsFilter) {
+      chains.push(`${label}${subsFilter}[vsub]`);
+      label = '[vsub]';
+    }
     // Poslední řetěz končí štítkem výsledku [vout]; roztmívačka / zatmívačka až úplně nakonec (i přes překryvy).
     const last = chains[chains.length - 1];
     if (fades.video.length) chains.push(`${label}${fades.video.join(',')}[vout]`);
@@ -846,7 +858,7 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
     if (audioMix) chains.push(audioMix);
     args.push('-filter_complex', chains.join(';'), '-map', '[vout]');
   } else {
-    const vf = [crop, ...speedFilters, ...fades.video].filter((f): f is string => !!f);
+    const vf = [crop, ...speedFilters, subsFilter, ...fades.video].filter((f): f is string => !!f);
     if (vf.length) args.push('-vf', vf.join(','));
     // Dva zdroje zvuku smíchané do jedné stopy (třeba bez chatu) - zvuk má vlastní složitý filtr.
     if (audioMix) args.push('-filter_complex', audioMix);

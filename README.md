@@ -886,6 +886,45 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.20.0
+
+Čtyři věci kolem toho, aby první klip i AI sestřih dopadly tak, jak hráč čeká:
+
+- **Přidat video z počítače** (Klipy -> **Přidat video**): záznam od kamaráda, starší nahrávka,
+  cokoli - zkopíruje se do složky s klipy (originál zůstane, kde byl) a chová se jako každý jiný
+  klip: úpravy, titulky, AI sestřih, nahrání. Co appka umí přehrát (H.264 / VP9 / AV1 v MP4
+  nebo WebM), jde tak, jak je; jiný obal (MOV, MKV, AVI) se jen přebalí do MP4; zvuk, který
+  přehrávač neumí (AC-3, PCM), se převede do AAC; a obraz, který neumí (HEVC z telefonu,
+  ProRes), nebo video otočené značkou se převede celé do H.264 - po převodu je obraz opravdu
+  na výšku a rozměry sedí (`importPlan` v src/main/editPlan.ts, `importVideos`
+  v src/main/main.ts). Přidaná videa jsou rovnou vybraná. Co video není, to se viditelně
+  ohlásí; se zapnutým stropem místa se nepřidá video, které by se do něj nevešlo (jinak by
+  kvůli němu úklid smazal starší klipy).
+- **Průvodce: krok "Co se nahrává"** (nový čtvrtý krok z pěti): co je vidět (monitor / aplikace,
+  kamera), co je slyšet (zvuk počítače, mikrofon), kdy se nahrává a kvalita dvěma tlačítky.
+  A hlavně **zkušební klip**: appka na pár vteřin zapne zásobník, natočí osmivteřinový klip
+  a hned ho přehraje - hráč vidí a slyší přesně to, co se bude ukládat, dřív než mu první klip
+  ze hry dopadne jinak. Zkušební klip se nikam nenahrává a s odchodem z kroku se zahodí
+  (`testClip` / `discardTestClip`). Průvodce jde kdykoli přeskočit a kdykoli spustit znovu:
+  Appka -> O appce -> **Spustit průvodce znovu** (kdo appku už má, uvidí nový krok tam).
+- **Vodoznak v AI sestřihu ve verzi zdarma**: malá pilulka Kine vlevo nahoře (na výšku níž, mimo
+  tlačítka TikToku / Shorts) - stejný obrázek jako u exportu na sítě. O tom, kdo ho dostane,
+  rozhoduje hlavní proces (`hasClipsPlus`), ne okno; okno to před vytvořením videa řekne.
+  S Klipy Plus tam není. Kam přesně patří, počítá `aiWatermarkBox` (src/shared/aiEdit.ts).
+- **Vtipné hlášky v titulcích** (přepínač, výchozí zapnuto): kde je slyšet hlas, ale slova z toho
+  nejsou - smích, řev, všichni přes sebe - dají titulky místo ničeho krátkou hlášku kurzívou
+  (`*řev opic*`, `*kolektivní zmatek*`...; popis zvuku od modelu, třeba `*smích*`, se nechá).
+  Hledají se dvěma způsoby: úsek řeči, ze kterého nevyšel text nebo jen smyčka ("la la la la la
+  la"), a nově **hlasitý hlas, který není řeč** - druhý, citlivější průchod hlídáním hlasu
+  a z něj jen místa aspoň tak hlasitá jako běžná řeč v té stopě (`voiceNoiseRanges`
+  v src/shared/speech.ts; tichý přeslech a šum vypadnou). Srozumitelná řeč se **nemění** -
+  "Neeee!", "hahaha" i "go go go" zůstávají přesně tak, jak zazněly. Hláška je obyčejný řádek:
+  jde přepsat i smazat. Vypnout jde v Nastavení -> Titulky a řeč i přímo v záložce Titulky.
+- Testy: unit `voiceNoiseRanges`, hlášky (`looksGarbled`, `buildSubtitleDoc` s `funny`),
+  `aiWatermarkBox`, `importPlan`; e2e `importOk` (MP4, MKV -> MP4, soubor, který video není), `watermarkOk`
+  (známý obrázek je ve výsledku přesně na svém místě), `wizardOk` (zkušební klip se natočí,
+  přehraje a zahodí).
+
 ## Novinky 0.19.1
 
 Opravy titulků po prvním vyzkoušení na Windows:

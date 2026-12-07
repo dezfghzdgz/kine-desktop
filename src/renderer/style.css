@@ -336,6 +336,14 @@ kbd {
 .steps { display: flex; gap: 8px; margin-bottom: 18px; }
 .steps span { flex: 1; height: 4px; border-radius: 2px; background: var(--border); }
 .steps span.done { background: var(--brand); }
+.wizard-top { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
+.wizard-top .steps { flex: 1; margin-bottom: 0; }
+.wizard-q { min-height: 40px; }
+.wizard-q.active { background-color: var(--press-tint); background-image: none; box-shadow: var(--press-glow); font-weight: 600; }
+.wizard-test-video { width: 100%; max-height: 300px; border-radius: var(--radius-md, 10px); background: #000; display: block; }
+.wizard-test-working { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.wizard-test-ask { font-weight: 600; }
+.clips-import-note { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--panel); }
 
 /* ---------- Klipy (karty jako karty videí na webu) ---------- */
 .clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
@@ -662,6 +670,7 @@ body.player-pseudo-full .overlay, body.player-pseudo-full .player-box { transfor
 .subs-layer[data-anchor='top'] { flex-direction: column; }
 .subs-line { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; text-shadow: 0 0.04em 0.08em rgba(0, 0, 0, 0.6); }
 .subs-line.outline { text-shadow: -0.06em -0.06em 0 #000, 0.06em -0.06em 0 #000, -0.06em 0.06em 0 #000, 0.06em 0.06em 0 #000, 0 0.08em 0.1em rgba(0, 0, 0, 0.6); }
+.subs-line.fx { font-style: italic; }
 .subs-line.box { background: rgba(0, 0, 0, 0.6); padding: 0.1em 0.4em; border-radius: 0.15em; text-shadow: none; }
 .player-box:not(.editing) .subs-layer { display: none; }
 

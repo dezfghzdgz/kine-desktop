@@ -21,7 +21,7 @@ import { handlePreviewFrame, openSourcePicker, previewImage, syncPreviewWant } f
 import { VOICE_COMMANDS, VOICE_PHRASE_TEXT, type VoiceCommandId } from '../shared/voice';
 import { VOICE_CUSTOM_MAX, VOICE_ENROLL_SECONDS, VOICE_ENROLL_TAKES, newCustomId, normalizePhraseText } from '../shared/voiceCustom';
 import { VoiceTap } from './voiceTap';
-import { openSocialExport } from './socialExport';
+import { drawWatermark, openSocialExport } from './socialExport';
 import { openAngleEditor } from './angles';
 import { validateUsername } from '../shared/username';
 
@@ -68,6 +68,8 @@ let currentGame: { name: string; exe: string; source: GameSource } | null = null
 let gameNames: string[] = [];
 let tab: Tab = 'clips';
 let wizardStep: number | null = null;
+/** Krok průvodce, který je právě vykreslený (kvůli zachování posunu při překreslení). */
+let wizardShown: number | null = null;
 let authWaiting = false;
 let authError: string | null = null;
 type HotkeyField = 'clipHotkey' | 'toggleHotkey' | 'recordHotkey' | 'liveBrbHotkey' | 'liveSceneHotkey';
@@ -175,6 +177,8 @@ async function init() {
     trashClips = c.filter((x) => !!x.deletedAt).sort((a, b) => (b.deletedAt ?? '').localeCompare(a.deletedAt ?? ''));
     // Přehrávač je mimo mřížku - jen mu říct, co se s klipem stalo (název, smazání).
     player?.sync(filters.trash ? trashClips : clips);
+    // Právě přidaná videa se vyberou, jakmile jsou v seznamu (viz importVideos).
+    applyImportSelection();
     // Výběr jen z klipů, které ještě jsou.
     const ids = new Set(clips.map((x) => x.id));
     for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
@@ -647,11 +651,17 @@ function render() {
     return;
   }
   if (wizardStep !== null) {
-    app.append(h('div', { class: 'main' }, renderWizard()));
+    const wizardMain = h('div', { class: 'main' }, renderWizard());
+    app.append(wizardMain);
+    // Dlouhý krok (Co se nahrává): překreslení - stav chodí z hlavního procesu kdykoli - nesmí
+    // odskočit nahoru. Nový krok začíná nahoře.
+    if (wizardShown === wizardStep) wizardMain.scrollTop = scrollTop;
+    wizardShown = wizardStep;
     syncKineView();
     syncPreviewWant(kine);
     return;
   }
+  wizardShown = null;
   // Záložka Kine: web přes celé okno + úzká lišta dole, žádný postranní panel
   // (web má svůj vlastní - dva vedle sebe byly matoucí).
   const newMain =
@@ -4904,6 +4914,13 @@ function showClip(clip: Clip, edit = false) {
           },
           options: () => [{ value: 'auto', label: t('speechLanguageAuto') }, ...SPEECH_LANGUAGES.map((code) => ({ value: code as string, label: LANG_NAMES[code] }))],
         },
+        funny: {
+          get: () => settings.subsFunny,
+          set: (value) => {
+            settings = { ...settings, subsFunny: value };
+            void kine.updateSettings({ subsFunny: value });
+          },
+        },
       },
       // Obrázek / GIF do klipu (dialog hlavního procesu).
       pickImage: () => kine.pickOverlayImage(),
@@ -5077,6 +5094,7 @@ function subtitlesPanel(): HTMLElement {
     { class: 'panel stack subtitles-panel' },
     ...panelTitle('chat', t('subsSettingsTitle'), { id: 'subtitles', help: t('subsSettingsHelp') }),
     field(t('speechLanguageSetting'), lang, { icon: 'globe' }),
+    checkbox('subsFunny', t('subsFunny'), { help: t('subsFunnyHint'), icon: 'sparkle' }),
     field(
       t('subsDefaultStyle'),
       h(
@@ -5106,6 +5124,78 @@ function subtitlesPanel(): HTMLElement {
   );
 }
 
+/** Přidání videí z počítače do knihovny: stav pro tlačítko a poznámku o nepovedených. */
+let importing: { index: number; total: number } | null = null;
+let importFailed: string[] = [];
+let importNoSpace: string[] = [];
+/**
+ * Přidaná videa, která se mají vybrat. Výsledek přidání a nový seznam klipů chodí do okna dvěma
+ * cestami a pořadí není dané - video se proto vybere, až když v seznamu opravdu je.
+ */
+const importPending = new Set<string>();
+
+function applyImportSelection() {
+  for (const id of [...importPending]) {
+    if (!clips.some((c) => c.id === id)) continue;
+    selected.add(id);
+    importPending.delete(id);
+  }
+}
+
+function importButton(): HTMLElement {
+  return h(
+    'button',
+    { class: 'small quiet clips-import', style: 'align-self:flex-end', title: t('clipsImportHint'), disabled: !!importing, onclick: () => void importVideos() },
+    icon('plus', 14),
+    importing ? t('clipsImporting', { index: importing.index, total: importing.total }) : t('clipsImport')
+  );
+}
+
+/** Co se při přidávání nepovedlo (nejde přečíst / nevešlo se do stropu místa) - viditelně, ne jen v bublině. */
+function importNote(): HTMLElement | null {
+  if (importFailed.length === 0 && importNoSpace.length === 0) return null;
+  return h(
+    'div',
+    { class: 'row clips-import-note', style: 'gap:8px;align-items:flex-start' },
+    h(
+      'div',
+      { class: 'stack grow', style: 'gap:2px' },
+      importFailed.length ? h('p', { class: 'hint warn', style: 'margin:0' }, icon('warning', 14), ' ', t('clipsImportFailed', { names: importFailed.join(', ') })) : null,
+      importNoSpace.length ? h('p', { class: 'hint warn', style: 'margin:0' }, icon('drive', 14), ' ', t('clipsImportNoSpace', { names: importNoSpace.join(', '), gb: settings.storageLimitGb })) : null
+    ),
+    h('button', { class: 'small quiet', title: t('close'), 'aria-label': t('close'), onclick: () => { importFailed = []; importNoSpace = []; render(); } }, icon('close', 13))
+  );
+}
+
+async function importVideos() {
+  if (importing) return;
+  importFailed = [];
+  importNoSpace = [];
+  importPending.clear();
+  const off = kine.onImportProgress((p) => {
+    importing = { index: p.index, total: p.total };
+    const btn = app.querySelector('.clips-import');
+    if (btn) (btn as HTMLButtonElement).disabled = true;
+    if (btn?.lastChild) btn.lastChild.textContent = t('clipsImporting', { index: p.index, total: p.total });
+  });
+  try {
+    const done = await kine.importVideos();
+    importFailed = done.failed;
+    importNoSpace = done.noSpace;
+    // Přidaná videa jsou rovnou vybraná - stačí kliknout na AI sestřih nebo je otevřít k úpravám.
+    for (const clip of done.added) importPending.add(clip.id);
+    applyImportSelection();
+    // Co do pár vteřin v seznamu není, už se samo nevybere (hráč mezitím mohl vybírat jinak).
+    setTimeout(() => importPending.clear(), 5000);
+  } catch (e) {
+    void kine.log(`import: ${(e as Error).message}`);
+  } finally {
+    off();
+    importing = null;
+    render();
+  }
+}
+
 /** AI sestřih z vybraných klipů (src/renderer/aiEditDialog.ts). */
 function openAiEditFor(ids: string[], options: boolean) {
   if (ids.length === 0) return;
@@ -5127,6 +5217,19 @@ function openAiEditFor(ids: string[], options: boolean) {
       speechDownload: () => kine.speechDownload(),
       onSpeechProgress: (cb) => kine.onSpeechProgress(cb),
       cancelSpeech: () => kine.subsCancel(),
+      // Verze zdarma: stejná pilulka Kine jako u exportu na sítě (jméno účtu, jinak adresa webu).
+      watermark: () =>
+        new Promise<Uint8Array | null>((resolve) => {
+          try {
+            const canvas = drawWatermark(status.account?.usernameChosen ? status.account.username : null, settings.siteUrl);
+            canvas.toBlob((blob) => {
+              if (!blob) return resolve(null);
+              void blob.arrayBuffer().then((b) => resolve(new Uint8Array(b)), () => resolve(null));
+            }, 'image/png');
+          } catch {
+            resolve(null);
+          }
+        }),
     },
     // Hotovo: výběr už není potřeba (stejně jako po obyčejném sestřihu).
     onMade: () => {
@@ -5469,7 +5572,9 @@ function renderClipsView() {
   );
 
   if (clips.length === 0 && trashClips.length === 0) {
-    container.append(h('div', { class: 'empty' }, t('clipsEmpty', { hotkey: hotkeyLabel(settings.clipHotkey) })));
+    container.append(h('div', { class: 'empty' }, t('clipsEmpty', { hotkey: hotkeyLabel(settings.clipHotkey) }), h('div', { style: 'margin-top:14px' }, importButton())));
+    const note = importNote();
+    if (note) container.append(note);
     return container;
   }
   // Koš: tlačítko s počtem; v koši se karty přepnou na "obnovit / smazat nadobro".
@@ -5566,6 +5671,7 @@ function renderClipsView() {
           h('option', { value: 'largest', selected: settings.clipsSort === 'largest' }, t('sortLargest'))
         )
       ),
+      importButton(),
       favoritesBtn,
       trashBtn,
       filtersActive
@@ -5573,6 +5679,9 @@ function renderClipsView() {
         : null
     )
   );
+
+  const importProblems = importNote();
+  if (importProblems) container.append(importProblems);
 
   if (filters.trash) {
     const trashBytes = trashClips.reduce((sum, c) => sum + (c.sizeBytes || 0), 0);
@@ -6007,7 +6116,9 @@ function renderAbout(embedded = false) {
           t('aboutCheckUpdate')
         ),
         h('button', { class: 'small quiet', onclick: () => void kine.openLogs() }, icon('folder', 14), t('aboutLogs')),
-        h('button', { class: 'small quiet', onclick: () => void kine.openKine() }, icon('external', 14), t('trayOpenKine'))
+        h('button', { class: 'small quiet', onclick: () => void kine.openKine() }, icon('external', 14), t('trayOpenKine')),
+        // Průvodce (jazyk, účet, zkratka, co se nahrává + zkušební klip) jde projít kdykoli znovu.
+        h('button', { class: 'small quiet wizard-again', onclick: () => { wizardStep = 0; render(); } }, icon('sliders', 14), t('wizardAgain'))
       ),
       progressBox,
       showResult && updateResult ? updateStatus(updateResult) : null
@@ -6046,13 +6157,88 @@ function renderAbout(embedded = false) {
 
 // ---- průvodce ------------------------------------------------------------------------------
 
-const WIZARD_STEPS = 4;
+const WIZARD_STEPS = 5;
+
+/** Zkušební klip v průvodci: stav a jednou vytvořený přehrávač (překreslení ho nesmí pustit od začátku). */
+let wizardTest: { state: 'idle' | 'working' | 'ready' | 'failed'; clip?: Clip; error?: string; video?: HTMLVideoElement } = { state: 'idle' };
+
+async function wizardRunTest() {
+  if (wizardTest.state === 'working') return;
+  wizardTest = { state: 'working' };
+  render();
+  try {
+    const clip = await kine.testClip();
+    if (!clip) throw new Error('test-no-capture');
+    const video = h('video', { class: 'wizard-test-video', controls: true, autoplay: true, preload: 'auto', src: fileUrl(clip.file), disablepictureinpicture: true, disableremoteplayback: true }) as HTMLVideoElement;
+    wizardTest = { state: 'ready', clip, video };
+  } catch (e) {
+    const raw = (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+    wizardTest = { state: 'failed', error: raw === 'test-live' ? t('wizardTestLive') : raw === 'test-no-capture' ? t('wizardTestNoCapture') : raw };
+  }
+  if (wizardStep === 3) {
+    render();
+    // Hotový klip (nebo chyba) má být celý vidět - panel se zvětšil pod okraj okna.
+    app.querySelector('.wizard-test')?.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+/** Zkušební klip nemá v knihovně co dělat - s odchodem z kroku zmizí. */
+function wizardDropTest() {
+  const id = wizardTest.clip?.id;
+  wizardTest.video?.pause();
+  wizardTest = { state: 'idle' };
+  if (id) void kine.discardTestClip(id).catch(() => undefined);
+}
+
+function wizardTestPanel(): HTMLElement {
+  const w = wizardTest;
+  const panel = h('div', { class: 'panel stack wizard-test' }, ...panelTitle('play', t('wizardTestTitle'), { id: 'wizardTest' }), h('p', { class: 'hint', style: 'margin:0' }, t('wizardTestHint')));
+  if (w.state === 'working') {
+    panel.append(h('p', { class: 'wizard-test-working', style: 'margin:0' }, h('span', { class: 'rec-dot' }), ' ', t('wizardTestWorking')));
+  } else if (w.state === 'ready' && w.clip && w.video) {
+    const on = (flag: boolean) => (flag ? t('wizardOn') : t('wizardOff'));
+    panel.append(
+      w.video,
+      h(
+        'p',
+        { class: 'hint wizard-test-facts', style: 'margin:0' },
+        `${w.clip.width}×${w.clip.height} · ${settings.fps} fps · ${t('systemAudio')}: ${on(settings.systemAudio && kine.platform === 'win32')} · ${t('microphone')}: ${on(settings.microphone)}`
+      ),
+      h('p', { class: 'wizard-test-ask', style: 'margin:0' }, t('wizardTestReady'))
+    );
+  } else if (w.state === 'failed') {
+    panel.append(h('p', { class: 'hint warn wizard-test-error', style: 'margin:0' }, icon('warning', 14), ' ', t('wizardTestFailed', { message: w.error ?? '' })));
+  }
+  panel.append(
+    h(
+      'div',
+      { class: 'row' },
+      h(
+        'button',
+        { class: `wizard-test-start ${w.state === 'idle' ? 'primary' : ''}`, disabled: w.state === 'working', onclick: () => void wizardRunTest() },
+        icon(w.state === 'idle' || w.state === 'working' ? 'record' : 'refresh', 15),
+        t(w.state === 'idle' || w.state === 'working' ? 'wizardTestStart' : 'wizardTestRetry')
+      )
+    )
+  );
+  return panel;
+}
 
 function renderWizard() {
   const step = wizardStep ?? 0;
   const steps = h('div', { class: 'steps' }, ...Array.from({ length: WIZARD_STEPS }, (_, i) => h('span', { class: i <= step ? 'done' : '' })));
-  const box = h('div', { class: 'wizard stack' }, steps);
+  // Přeskočit jde kdykoli - všechno z průvodce je i v Nastavení.
+  const skip = () => {
+    wizardDropTest();
+    wizardStep = null;
+    tab = 'clips';
+    if (settings.onboarded) render();
+    else update({ onboarded: true });
+  };
+  const top = h('div', { class: 'wizard-top' }, steps, step < WIZARD_STEPS - 1 ? h('button', { class: 'small quiet wizard-skip', title: t('wizardSkipHint'), onclick: skip }, t('wizardSkip')) : null);
+  const box = h('div', { class: 'wizard stack' }, top);
   const go = (n: number) => () => {
+    if (wizardStep === 3) wizardDropTest();
     wizardStep = n;
     render();
   };
@@ -6070,7 +6256,7 @@ function renderWizard() {
           h('button', { class: `lang ${settings.lang === code ? 'active' : ''}`, onclick: () => update({ lang: code }) }, LANG_NAMES[code])
         )
       ),
-      h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { class: 'primary', onclick: go(1) }, t('next')))
+      h('div', { class: 'row' }, h('span', { class: 'grow' }), h('button', { class: 'primary wizard-next', onclick: go(1) }, t('next')))
     );
   } else if (step === 1) {
     box.append(
@@ -6080,7 +6266,7 @@ function renderWizard() {
         'div',
         { class: 'spread' },
         h('button', { class: 'quiet', onclick: go(0) }, t('back')),
-        h('button', { class: status.account ? 'primary' : '', onclick: go(2) }, status.account ? t('next') : t('wizardSkipLogin'))
+        h('button', { class: `wizard-next ${status.account ? 'primary' : ''}`, onclick: go(2) }, status.account ? t('next') : t('wizardSkipLogin'))
       )
     );
     if (status.account) {
@@ -6114,7 +6300,50 @@ function renderWizard() {
         'div',
         { class: 'spread' },
         h('button', { class: 'quiet', onclick: go(1) }, t('back')),
-        h('button', { class: 'primary', onclick: () => { wizardStep = 3; update({ onboarded: true }); } }, t('next'))
+        h('button', { class: 'primary wizard-next', onclick: go(3) }, t('next'))
+      )
+    );
+  } else if (step === 3) {
+    // Co má být v klipech vidět a slyšet, kdy se nahrává a v jaké kvalitě - a hned zkouška, ať
+    // hráč ví, co dostane, dřív než mu první klip ze hry dopadne jinak, než čekal.
+    const win = kine.platform === 'win32';
+    box.append(
+      h('h1', {}, t('wizardStepRecording')),
+      h('p', { class: 'dim' }, t('wizardRecordingIntro')),
+      h('div', { class: 'panel stack wizard-see' }, ...panelTitle('monitor', t('wizardSeeTitle'), { id: 'wizardSee' }), sourceSummary(), checkbox('clipCamera', t('clipCamera'), { help: t('clipCameraHint'), icon: 'camera' })),
+      h(
+        'div',
+        { class: 'panel stack wizard-hear' },
+        ...panelTitle('volume', t('wizardHearTitle'), { id: 'wizardHear' }),
+        checkbox('systemAudio', t('systemAudio'), { note: win ? undefined : t('windowsOnly'), disabled: !win, icon: 'volume' }),
+        checkbox('microphone', t('microphone'), { help: t('microphoneHint'), icon: 'mic' })
+      ),
+      h(
+        'div',
+        { class: 'panel stack wizard-when' },
+        ...panelTitle('record', t('wizardWhenTitle'), { id: 'wizardWhen' }),
+        radio('detection', 'games', t('detectionGames'), { help: t('detectionGamesHint') }),
+        radio('detection', 'always', t('detectionAlways'), { help: t('detectionAlwaysHint') }),
+        radio('detection', 'manual', t('detectionManual'), { help: t('detectionManualHint', { hotkey: hotkeyLabel(settings.toggleHotkey) }) })
+      ),
+      h(
+        'div',
+        { class: 'panel stack wizard-quality' },
+        ...panelTitle('quality', t('wizardQuality'), { id: 'wizardQuality' }),
+        h(
+          'div',
+          { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+          h('button', { class: `wizard-q ${recommendedActive() ? 'active' : ''}`, onclick: () => update({ maxHeight: 1080, fps: 60, videoMbps: 20 }) }, icon('bolt', 15), t('wizardQualityHigh')),
+          h('button', { class: `wizard-q ${lowLoadActive() ? 'active' : ''}`, onclick: () => update({ maxHeight: 720, fps: 30, videoMbps: 5 }) }, icon('leaf', 15), t('wizardQualityLow'))
+        ),
+        h('p', { class: 'hint', style: 'margin:0' }, t('wizardQualityNow', { height: settings.maxHeight, fps: settings.fps, mbps: settings.videoMbps }))
+      ),
+      wizardTestPanel(),
+      h(
+        'div',
+        { class: 'spread' },
+        h('button', { class: 'quiet', onclick: go(2) }, t('back')),
+        h('button', { class: 'primary wizard-next', onclick: () => { wizardDropTest(); wizardStep = 4; if (settings.onboarded) render(); else update({ onboarded: true }); } }, t('next'))
       )
     );
   } else {

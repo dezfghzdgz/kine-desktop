@@ -12,12 +12,14 @@ import { icon } from './icons';
 
 type T = (key: Key, vars?: Record<string, string | number>) => string;
 type PlanResult = { plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] };
-type KeyStatus = { hasKey: boolean; canStore: boolean };
+type KeyStatus = { hasKey: boolean; canStore: boolean; watermark?: boolean };
 
 export type AiEditApi = {
   plan: (ids: string[], opts: { skipSpeech?: boolean }) => Promise<PlanResult>;
   preview: (ids: string[]) => Promise<string>;
-  render: (plan: AiPlan, opts: { subtitles: boolean }) => Promise<Clip>;
+  render: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null }) => Promise<Clip>;
+  /** Obrázek vodoznaku Kine (verze zdarma); null = hlavní proces vezme ikonu appky. */
+  watermark?: () => Promise<Uint8Array | null>;
   keyStatus: () => Promise<KeyStatus>;
   setKey: (key: string | null) => Promise<KeyStatus>;
   onProgress: (cb: (p: { stage: 'speech' | 'ai'; index: number; total: number }) => void) => () => void;
@@ -153,7 +155,8 @@ export function openAiEdit(deps: {
     error = '';
     render();
     try {
-      made = await api.render(result.plan, { subtitles: deps.settings().aiSubtitles });
+      const watermark = keyStatus.watermark ? await api.watermark?.().catch(() => null) : null;
+      made = await api.render(result.plan, { subtitles: deps.settings().aiSubtitles, watermark: watermark ?? null });
       deps.onMade?.(made);
       if (closed) return;
       state = 'done';
@@ -280,6 +283,8 @@ export function openAiEdit(deps: {
       h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiTitle')), title),
       h('div', { class: 'row', style: 'gap:10px;align-items:center' }, total, h('span', { class: 'faint' }, r.plan.source === 'own' ? t('aiSourceOwn') : t('aiSourceLocal'))),
       list,
+      // Verze zdarma: říct předem, že ve videu bude malý vodoznak.
+      ...(keyStatus.watermark ? [h('div', { class: 'hint ai-watermark' }, t('aiWatermarkNote', { plan: t('planClips') }))] : []),
       ...(error ? [h('div', { class: 'hint ai-error', style: 'color:var(--danger)' }, error)] : []),
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
         h('button', { class: 'small quiet', onclick: () => { state = 'options'; render(); } }, icon('sliders', 12), t('aiSettings')),
@@ -334,7 +339,7 @@ export function openAiEdit(deps: {
   render();
   void api.keyStatus().then((k) => {
     keyStatus = k;
-    if (state === 'options') render();
+    if (state === 'options' || state === 'plan') render();
   });
   if (!deps.options) void makePlan();
 }

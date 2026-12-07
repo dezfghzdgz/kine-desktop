@@ -120,6 +120,11 @@ export type ProbeResult = {
   /** Má soubor zvukovou stopu? (sestřih klipů bez zvuku doplní ticho) */
   hasAudio: boolean;
   fps: number | null;
+  /** Kodek obrazu a první zvukové stopy ("h264", "hevc", "aac"...) - pro přidání cizího videa. */
+  videoCodec: string | null;
+  audioCodec: string | null;
+  /** Obraz je otočený značkou v souboru (video z telefonu) - rozměry v hlavičce pak nesedí s tím, co je vidět. */
+  rotated: boolean;
 };
 
 /** Rozbor hlavičky, kterou ffmpeg vypíše při `-i soubor` (ffmpeg-static nemá ffprobe). */
@@ -135,7 +140,35 @@ export function parseProbe(stderr: string): ProbeResult {
     height: size ? Number(size[2]) : null,
     hasAudio: /Stream #\d+:\d+.*?Audio:/.test(stderr),
     fps: fps ? Number(fps[1]) : null,
+    videoCodec: /Stream #\d+:\d+.*?Video:\s*([a-z0-9_]+)/i.exec(stderr)?.[1]?.toLowerCase() ?? null,
+    audioCodec: /Stream #\d+:\d+.*?Audio:\s*([a-z0-9_]+)/i.exec(stderr)?.[1]?.toLowerCase() ?? null,
+    rotated: (() => {
+      const rot = /rotation of (-?\d+(?:\.\d+)?) degrees/i.exec(stderr) ?? /\brotate\s*:\s*(-?\d+)/i.exec(stderr);
+      return !!rot && Math.round(Math.abs(Number(rot[1]))) % 360 !== 0;
+    })(),
   };
+}
+
+/**
+ * Jak dostat cizí video do knihovny, aby šlo v appce přehrát i upravit:
+ * 'copy' = soubor tak, jak je; 'remux' = jen přebalit do MP4 (rychlé, beze ztráty);
+ * 'audio' = obraz nechat, zvuk převést do AAC; 'transcode' = převést celé do H.264 + AAC.
+ * Přehrávač (Chromium) umí H.264, VP8, VP9 a AV1 se zvukem AAC, MP3, Opus, Vorbis a FLAC -
+ * HEVC z telefonu, ProRes z kamery nebo zvuk AC-3 by v něm nehrály. Otočené video se převádí
+ * vždycky (po převodu je obraz doopravdy na výšku a rozměry sedí).
+ */
+export function importPlan(ext: string, info: Pick<ProbeResult, 'videoCodec' | 'audioCodec' | 'rotated'>): 'copy' | 'remux' | 'audio' | 'transcode' {
+  const e = ext.toLowerCase();
+  const video = info.videoCodec ?? '';
+  const audio = info.audioCodec;
+  if (info.rotated || !['h264', 'vp8', 'vp9', 'av1'].includes(video)) return 'transcode';
+  const audioPlays = audio === null || ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(audio);
+  if (e === '.webm') return audioPlays && video !== 'h264' ? 'copy' : 'transcode';
+  // Do MP4 patří H.264 (a AV1 / VP9); VP8 v něm být nemůže.
+  if (video === 'vp8') return 'transcode';
+  const audioInMp4 = audio === null || ['aac', 'mp3', 'opus', 'flac'].includes(audio);
+  if (!audioInMp4) return 'audio';
+  return e === '.mp4' ? 'copy' : 'remux';
 }
 
 /** Řádek "out_time_us=1234567" (starší ffmpeg "out_time_ms" - obojí mikrosekundy) -> procenta hotovo. */

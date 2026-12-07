@@ -63,7 +63,7 @@ test('zkrácení klipu: nevypálené titulky se posunou k výsledku i s otisky',
   assert.deepEqual(s.get(ID2).lines.map((l) => [l.id, l.t0, l.t1]), [['a', 0, 1], ['b', 2, 3]]);
   // U nového klipu jde hlas pojmenovat taky (otisk šel s titulky).
   const d = s.get(ID2);
-  d.speakers[1].name = 'Vojta';
+  d.speakers[1].name = 'Kuba';
   assert.ok(s.save(ID2, d).speakers[1].voice);
   // Výběr mimo všechny řádky: u téhož klipu titulky zmizí.
   s.transfer(ID, ID, 20, 30, 1);

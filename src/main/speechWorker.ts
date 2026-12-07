@@ -16,7 +16,7 @@
 import { join } from 'node:path';
 import { createReadStream, createWriteStream, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { SPEECH_GROUP_GAP, SPEECH_SAMPLE_RATE, SPEECH_VOICE_MIN_SECONDS, distributeText, groupRanges, type SpeechExtractMessage, type SpeechInMessage, type SpeechOutMessage, type SpeechRunMessage, type SpeechSegment, type SpeechTrackResult } from '../shared/speech';
+import { SPEECH_GROUP_GAP, SPEECH_SAMPLE_RATE, SPEECH_VOICE_MIN_SECONDS, distributeText, groupRanges, voiceNoiseRanges, type SpeechExtractMessage, type SpeechInMessage, type SpeechOutMessage, type SpeechRunMessage, type SpeechSegment, type SpeechTrackResult } from '../shared/speech';
 
 type RunMessage = SpeechRunMessage & {
   /** Složka balíčku sherpa-onnx-node mimo archiv asar (nativní knihovna se z archivu načíst nedá). */
@@ -110,11 +110,11 @@ function getExtractor(so: Sherpa, m: RunMessage): Extractor | null {
 }
 
 /** Úseky řeči ve stopě: začátek a konec ve vzorcích. */
-function speechRanges(so: Sherpa, vadModel: string, samples: Float32Array): { start: number; end: number }[] {
+function speechRanges(so: Sherpa, vadModel: string, samples: Float32Array, threshold = 0.5): { start: number; end: number }[] {
   const window = 512;
   const vad = new so.Vad(
     {
-      sileroVad: { model: vadModel, threshold: 0.5, minSilenceDuration: 0.45, minSpeechDuration: 0.25, windowSize: window, maxSpeechDuration: 10 },
+      sileroVad: { model: vadModel, threshold, minSilenceDuration: 0.45, minSpeechDuration: 0.25, windowSize: window, maxSpeechDuration: 10 },
       sampleRate: SPEECH_SAMPLE_RATE,
       numThreads: 1,
       provider: 'cpu',
@@ -197,11 +197,28 @@ async function run(m: RunMessage): Promise<{ tracks: SpeechTrackResult[]; langua
   const so = load(m.nativeDir);
   const rec = getRecognizer(so, m);
   const sr = SPEECH_SAMPLE_RATE;
-  const plan: { kind: SpeechTrackResult['kind']; samples: Float32Array; ranges: { start: number; end: number }[]; voices: boolean }[] = [];
+  const plan: { kind: SpeechTrackResult['kind']; samples: Float32Array; ranges: { start: number; end: number }[]; noise: { start: number; end: number }[]; voices: boolean }[] = [];
   for (const track of m.tracks) {
     const wav = readWav(track.wav);
     if (wav.sampleRate !== sr) throw new Error(`wav must be ${sr} Hz (got ${wav.sampleRate})`);
-    plan.push({ kind: track.kind, samples: wav.samples, ranges: speechRanges(so, m.models.vad, wav.samples), voices: track.voices });
+    const samples = wav.samples;
+    const ranges = speechRanges(so, m.models.vad, samples);
+    // Hlas, který není řeč (smích, řev): citlivější průchod hlídáním hlasu, jen hlasitá místa mimo řeč.
+    // Přepisovat se nedají - poslouží titulkům jako místa pro hlášku místo ničeho.
+    let noise: { start: number; end: number }[] = [];
+    try {
+      const rms = (start: number, end: number) => {
+        const a = Math.max(0, start);
+        const b = Math.min(samples.length, end);
+        let sum = 0;
+        for (let i = a; i < b; i++) sum += samples[i] * samples[i];
+        return b > a ? Math.sqrt(sum / (b - a)) : 0;
+      };
+      noise = voiceNoiseRanges(speechRanges(so, m.models.vad, samples, 0.3), ranges, sr, rms);
+    } catch {
+      // bez hlášek se titulky obejdou
+    }
+    plan.push({ kind: track.kind, samples, ranges, noise, voices: track.voices });
   }
   const total = plan.reduce((sum, p) => sum + p.ranges.length, 0);
   let done = 0;
@@ -244,12 +261,17 @@ async function run(m: RunMessage): Promise<{ tracks: SpeechTrackResult[]; langua
       const seconds = (r.end - r.start) / sr;
       const seg: SpeechSegment = { t0: Math.round((m.offset + r.start / sr) * 100) / 100, t1: Math.round((m.offset + r.end / sr) * 100) / 100, text: part };
       if (ext && part && seconds >= SPEECH_VOICE_MIN_SECONDS) seg.emb = voiceprint(ext, p.samples.subarray(r.start, r.end));
-      if (part) out[g.track].segments.push(seg);
+      // I úsek, ze kterého text nevyšel: že se tam mluvilo, se hodí vědět (hlášky místo ničeho).
+      out[g.track].segments.push(seg);
     });
     done += g.ranges.length;
     post({ type: 'progress', id: m.id, done, total });
     await breathe();
   }
+  plan.forEach((p, track) => {
+    for (const r of p.noise) out[track].segments.push({ t0: Math.round((m.offset + r.start / sr) * 100) / 100, t1: Math.round((m.offset + r.end / sr) * 100) / 100, text: '', noise: true });
+    out[track].segments.sort((a, b) => a.t0 - b.t0);
+  });
   return { tracks: out, language };
 }
 

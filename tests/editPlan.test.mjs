@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergePlan, gifArgs, parseProbe, progressPercent, verticalCropFilter, GIF_MAX_SECONDS, trimArgs, normalizeSpeed, atempoChain, shiftMarkers, textOverlayPosition, SPEEDS, normalizeOverlays, overlayFilter, overlayInputArgs, overlayPixelWidth, OVERLAY_MAX } from '../dist/esm/editPlan.js';
+import { mergePlan, gifArgs, parseProbe, progressPercent, verticalCropFilter, GIF_MAX_SECONDS, trimArgs, normalizeSpeed, atempoChain, shiftMarkers, textOverlayPosition, SPEEDS, normalizeOverlays, overlayFilter, overlayInputArgs, overlayPixelWidth, OVERLAY_MAX, importPlan } from '../dist/esm/editPlan.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -698,3 +698,43 @@ test('titulky doopravdy: ffmpeg vypálí text do obrazu (snímek s titulkem se l
   if (process.platform === 'win32') console.log(`titulky na Windows: jas s titulkem ${withText.toFixed(1)}, bez ${without.toFixed(1)}`);
   else assert.ok(withText - without > 3, `střed obrazu je s titulkem světlejší (${withText.toFixed(1)} vs ${without.toFixed(1)})`);
 });
+
+test('přidání cizího videa: co jde tak, jak je, co se přebalí a co se musí převést', () => {
+  const phone = [
+    "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'IMG_0001.MOV':",
+    '  Duration: 00:00:12.50, start: 0.000000, bitrate: 9000 kb/s',
+    '  Stream #0:0[0x1](und): Video: hevc (Main) (hvc1 / 0x31637668), yuv420p(tv, bt709), 1920x1080, 8900 kb/s, 30 fps, 30 tbr, 600 tbn (default)',
+    '    Side data:',
+    '      displaymatrix: rotation of -90.00 degrees',
+    '  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 128 kb/s (default)',
+  ].join('\n');
+  const info = parseProbe(phone);
+  assert.equal(info.videoCodec, 'hevc');
+  assert.equal(info.audioCodec, 'aac');
+  assert.equal(info.rotated, true);
+  assert.equal(parseProbe(HEADER).rotated, false);
+  assert.equal(parseProbe('nic').videoCodec, null);
+  const plan = (ext, videoCodec, audioCodec, rotated = false) => importPlan(ext, { videoCodec, audioCodec, rotated });
+  // Běžné klipy a záznamy: beze změny.
+  assert.equal(plan('.mp4', 'h264', 'aac'), 'copy');
+  assert.equal(plan('.MP4', 'h264', null), 'copy');
+  assert.equal(plan('.webm', 'vp9', 'opus'), 'copy');
+  assert.equal(plan('.webm', 'vp8', 'vorbis'), 'copy');
+  // Jiný obal, stejný obsah: jen přebalit.
+  assert.equal(plan('.mov', 'h264', 'aac'), 'remux');
+  assert.equal(plan('.mkv', 'h264', 'opus'), 'remux');
+  assert.equal(plan('.m4v', 'h264', 'aac'), 'remux');
+  // Zvuk, který přehrávač neumí (nebo do MP4 nepatří): převést jen zvuk.
+  assert.equal(plan('.mkv', 'h264', 'ac3'), 'audio');
+  assert.equal(plan('.mov', 'h264', 'pcm_s16le'), 'audio');
+  assert.equal(plan('.mp4', 'h264', 'vorbis'), 'audio');
+  // Obraz, který přehrávač neumí, a video otočené značkou: převést celé.
+  assert.equal(plan('.mp4', 'hevc', 'aac'), 'transcode');
+  assert.equal(plan('.mov', 'prores', 'pcm_s16le'), 'transcode');
+  assert.equal(plan('.avi', 'mpeg4', 'mp3'), 'transcode');
+  assert.equal(plan('.mkv', 'vp8', 'vorbis'), 'transcode');
+  assert.equal(plan('.mp4', 'h264', 'aac', true), 'transcode');
+  assert.equal(plan('.mp4', null, null), 'transcode');
+  assert.equal(importPlan('.mov', info), 'transcode');
+});
+

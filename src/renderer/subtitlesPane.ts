@@ -8,7 +8,7 @@
 import type { Clip } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import type { SpeechStatus } from '../shared/speech';
-import { DEFAULT_SUB_STYLE, SUB_COLORS, SUB_MAX_LINES, activeLines, displayText, sanitizeSubtitleDoc, subAnchor, subFontPx, type SubLine, type SubtitleDoc } from '../shared/subtitles';
+import { DEFAULT_SUB_STYLE, SUB_COLORS, SUB_MAX_LINES, activeLines, displayText, sanitizeSubtitleDoc, subAnchor, subFontPx, type SubLine, type SubtitleDoc, SUB_FX } from '../shared/subtitles';
 import { clear, errorText, h } from './ui';
 import { icon } from './icons';
 
@@ -25,6 +25,8 @@ export type SubsApi = {
   onProgress: (cb: (p: { id: string; percent: number }) => void) => () => void;
   /** Jazyk řeči: 'auto' = poznat z nahrávky, nebo kód jazyka. Bez tohohle výběr v záložce není. */
   language?: { get: () => string; set: (value: string) => void; options: () => { value: string; label: string }[] };
+  /** Vtipné hlášky tam, kde není rozumět (nastavení). Bez tohohle zaškrtávátko v záložce není. */
+  funny?: { get: () => boolean; set: (value: boolean) => void };
 };
 
 export type SubsPane = {
@@ -147,7 +149,7 @@ export function createSubsPane(deps: {
     const st = doc.style;
     for (const line of active) {
       const speaker = doc.speakers.find((s) => s.id === line.speaker);
-      layer.append(h('div', { class: `subs-line${st.outline ? ' outline' : ''}${st.box ? ' box' : ''}`, style: `color:${speaker?.color ?? '#fff'}` }, displayText(doc, line)));
+      layer.append(h('div', { class: `subs-line${st.outline ? ' outline' : ''}${st.box ? ' box' : ''}${line.fx ? ' fx' : ''}`, style: `color:${speaker?.color ?? '#fff'}` }, displayText(doc, line)));
     }
   }
   function loop(): void {
@@ -228,11 +230,14 @@ export function createSubsPane(deps: {
   // ---- kreslení záložky ------------------------------------------------------------------------
   function speakerSelect(line: SubLine): HTMLSelectElement {
     const sel = h('select', { class: 'subs-speaker', title: t('subsSpeaker') }) as HTMLSelectElement;
-    for (const s of doc!.speakers) sel.append(h('option', { value: s.id }, s.name || s.id));
+    for (const s of doc!.speakers) sel.append(h('option', { value: s.id }, s.id === SUB_FX ? t('subsFxName') : s.name || s.id));
     sel.value = line.speaker;
     sel.style.color = doc!.speakers.find((s) => s.id === line.speaker)?.color ?? '';
     sel.addEventListener('change', () => {
       line.speaker = sel.value;
+      // Řádek přepnutý na "Zvuky" je popis zvuku (kurzívou, bez jména); přepnutý na člověka je zase řeč.
+      if (sel.value === SUB_FX) line.fx = true;
+      else delete line.fx;
       sel.style.color = doc!.speakers.find((s) => s.id === line.speaker)?.color ?? '';
       changed();
     });
@@ -295,8 +300,11 @@ export function createSubsPane(deps: {
         for (const sel of el.querySelectorAll<HTMLSelectElement>('.subs-speaker')) if (sel.value === s.id) sel.style.color = s.color;
         changed();
       });
-      const name = h('input', { type: 'text', class: 'subs-name', value: s.name, maxlength: '40', placeholder: t('subsNamePlaceholder'), spellcheck: 'false' }) as HTMLInputElement;
+      const name = h('input', { type: 'text', class: 'subs-name', value: s.id === SUB_FX ? t('subsFxName') : s.name, maxlength: '40', placeholder: t('subsNamePlaceholder'), spellcheck: 'false' }) as HTMLInputElement;
+      // "Zvuky" nejsou člověk: jméno se v obraze neukazuje, mění se jen barva.
+      if (s.id === SUB_FX) name.readOnly = true;
       name.addEventListener('input', () => {
+        if (s.id === SUB_FX) return;
         s.name = name.value.trim();
         for (const opt of el.querySelectorAll<HTMLOptionElement>(`.subs-speaker option[value="${s.id}"]`)) opt.textContent = s.name || s.id;
         changed();
@@ -409,6 +417,14 @@ export function createSubsPane(deps: {
       lang.addEventListener('change', () => langApi.set(lang.value));
       langLabel = h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('subsLanguage')), lang);
     }
+    let funnyLabel: HTMLElement | null = null;
+    const funnyApi = api.funny;
+    if (funnyApi) {
+      const box = h('input', { type: 'checkbox', class: 'subs-funny' }) as HTMLInputElement;
+      box.checked = funnyApi.get();
+      box.addEventListener('change', () => funnyApi.set(box.checked));
+      funnyLabel = h('label', { class: 'check', style: 'align-items:center', title: t('subsFunnyHint') }, box, t('subsFunny'));
+    }
     el.append(
       ...(clip?.subsBurned ? [h('div', { class: 'hint subs-burned' }, t('subsAlreadyBurned'))] : []),
       h(
@@ -416,7 +432,8 @@ export function createSubsPane(deps: {
         { class: 'row', style: 'gap:12px;align-items:center;flex-wrap:wrap' },
         h('button', { class: 'small subs-create', onclick: () => void start() }, icon('sparkle', 14), missing ? t('subsCreateDownload', { size: missing }) : t('subsCreate')),
         langLabel,
-        h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('subsPeople')), select)
+        h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('subsPeople')), select),
+        funnyLabel
       ),
       ...(error ? [h('div', { class: 'hint subs-error', style: 'color:var(--danger)' }, error)] : []),
       h('div', { class: 'hint' }, missing ? t('subsIntroDownload', { size: missing }) : t('subsIntro'))

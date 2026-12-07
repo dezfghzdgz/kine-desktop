@@ -83,6 +83,9 @@ const kine = {
       subtitles?: SubtitleDoc | null;
     }
   ): Promise<Clip> => ipcRenderer.invoke('clips:trim', id, opts),
+  /** Videa z počítače do knihovny (dialog); vrátí přidané klipy a jména souborů, které přidat nešly. Průběh chodí jako onImportProgress. */
+  importVideos: (): Promise<{ added: Clip[]; failed: string[]; noSpace: string[] }> => ipcRenderer.invoke('clips:import'),
+  onImportProgress: (cb: (p: { index: number; total: number; name: string }) => void) => on<{ index: number; total: number; name: string }>('clips:importProgress', cb),
   // Titulky z řeči: rozpoznávání běží v počítači, nic se nikam neposílá.
   speechStatus: (): Promise<SpeechStatus> => ipcRenderer.invoke('speech:status'),
   speechDownload: (): Promise<SpeechStatus> => ipcRenderer.invoke('speech:download'),
@@ -97,10 +100,13 @@ const kine = {
   // AI sestřih: plán střihů z přepisu a jeho vyrenderování (průběh renderu jako onTrimProgress s id "ai").
   aiPlan: (ids: string[], opts: { skipSpeech?: boolean }): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> => ipcRenderer.invoke('ai:plan', ids, opts),
   aiPreview: (ids: string[]): Promise<string> => ipcRenderer.invoke('ai:preview', ids),
-  aiRender: (plan: AiPlan, opts: { subtitles: boolean }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
+  aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
   /** Klíč k vlastní AI se jen ukládá (zašifrovaně) - zpátky do okna se nevrací. */
-  aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean }> => ipcRenderer.invoke('ai:keyStatus'),
-  aiSetKey: (key: string | null): Promise<{ hasKey: boolean; canStore: boolean }> => ipcRenderer.invoke('ai:setKey', key),
+  aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean }> => ipcRenderer.invoke('ai:keyStatus'),
+  aiSetKey: (key: string | null): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean }> => ipcRenderer.invoke('ai:setKey', key),
+  /** Průvodce: zkušební klip (zásobník se na chvíli zapne) a jeho zahození. */
+  testClip: (): Promise<Clip | null> => ipcRenderer.invoke('wizard:testClip'),
+  discardTestClip: (id: string): Promise<void> => ipcRenderer.invoke('wizard:discardTest', id),
   onAiProgress: (cb: (p: { stage: 'speech' | 'ai'; index: number; total: number }) => void) => on<{ stage: 'speech' | 'ai'; index: number; total: number }>('ai:progress', cb),
   /** Zapamatované hlasy (jen jména a barvy; otisky zůstávají v hlavním procesu). */
   voicesList: (): Promise<{ id: string; name: string; color: string; count: number }[]> => ipcRenderer.invoke('voices:list'),

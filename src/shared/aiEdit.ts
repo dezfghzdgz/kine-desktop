@@ -233,3 +233,21 @@ export function aiUrlAllowed(url: string): boolean {
     return false;
   }
 }
+
+/**
+ * Vodoznak Kine v AI sestřihu ve verzi zdarma: malý, vlevo nahoře (dole bývají titulky, vpravo dole
+ * kamera; na výšku dál od okraje, kde má TikTok a Shorts svoje tlačítka). Vrací střed a šířku jako
+ * podíl obrazu - stejné jednotky jako překryvy v úpravách klipu.
+ */
+export function aiWatermarkBox(frame: { width: number; height: number }, image: { width: number; height: number }): { cx: number; cy: number; w: number } {
+  const fw = frame.width > 0 ? frame.width : 1920;
+  const fh = frame.height > 0 ? frame.height : 1080;
+  const ratio = image.width > 0 && image.height > 0 ? Math.max(0.5, Math.min(6, image.width / image.height)) : 3;
+  const portrait = fh > fw;
+  const hPx = Math.max(16, fh * (portrait ? 0.03 : 0.05));
+  const wPx = Math.min(fw * 0.4, hPx * ratio);
+  const mx = fw * (portrait ? 0.05 : 0.022);
+  const my = fh * (portrait ? 0.085 : 0.04);
+  return { cx: (mx + wPx / 2) / fw, cy: (my + wPx / ratio / 2) / fh, w: wPx / fw };
+}
+

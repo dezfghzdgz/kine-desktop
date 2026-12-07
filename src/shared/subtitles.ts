@@ -14,8 +14,10 @@ export type SubLine = {
   t0: number;
   t1: number;
   text: string;
-  /** Id mluvčího ze `speakers` ("me", "s1", "s2"..., "others"). */
+  /** Id mluvčího ze `speakers` ("me", "s1", "s2"..., "others", "fx"). */
   speaker: string;
+  /** Není to řeč, ale popis zvuku / vtipná hláška tam, kde nebylo rozumět (kurzívou, bez jména). */
+  fx?: boolean;
 };
 
 export type SubSpeaker = {
@@ -57,6 +59,8 @@ export type SubtitleDoc = {
 
 export const SUB_ME = 'me';
 export const SUB_OTHERS = 'others';
+/** "Mluvčí" pro popisy zvuků a vtipné hlášky. */
+export const SUB_FX = 'fx';
 export const SUB_MAX_LINES = 4000;
 export const SUB_MAX_TEXT = 400;
 export const SUB_MAX_SPEAKERS = 12;
@@ -136,6 +140,7 @@ export function sanitizeSubtitleDoc(value: unknown): SubtitleDoc | null {
       t1: Math.round(t1 * 100) / 100,
       text,
       speaker: typeof l.speaker === 'string' && known.has(l.speaker) ? l.speaker : speakers[speakers.length - 1].id,
+      ...(l.fx === true ? { fx: true } : {}),
     });
   }
   lines.sort((a, b) => a.t0 - b.t0 || a.t1 - b.t1);
@@ -180,7 +185,7 @@ export function shiftSubtitleDoc(doc: SubtitleDoc, start: number, end: number, s
 export function displayText(doc: SubtitleDoc, line: SubLine): string {
   let text = line.text.trim();
   if (doc.style.uppercase) text = text.toLocaleUpperCase();
-  if (doc.style.names) {
+  if (doc.style.names && !line.fx) {
     const name = doc.speakers.find((s) => s.id === line.speaker)?.name.trim();
     if (name) text = `${name}: ${text}`;
   }
@@ -249,8 +254,10 @@ export function buildAss(doc: SubtitleDoc, o: AssOptions): string {
   const known = new Set(doc.speakers.map((s) => s.id));
   const events: string[] = [];
   for (const l of doc.lines) {
-    const text = assText(displayText(doc, l));
-    if (!text || l.t1 <= l.t0) continue;
+    const plain = assText(displayText(doc, l));
+    if (!plain || l.t1 <= l.t0) continue;
+    // Popis zvuku / hláška kurzívou (značka se přidává až po vyčištění textu - z textu samotného se žádná nedostane).
+    const text = l.fx ? `{\\i1}${plain}` : plain;
     const style = known.has(l.speaker) ? l.speaker : doc.speakers[0]?.id ?? SUB_OTHERS;
     events.push(`Dialogue: 0,${assTime(l.t0)},${assTime(l.t1)},s_${style},,0,0,0,,${text}`);
   }

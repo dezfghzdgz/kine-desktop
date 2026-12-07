@@ -298,6 +298,8 @@ export type Settings = {
   remindBufferOff: boolean;
   /** Jazyk rozpoznávání řeči pro titulky: 'auto' = poznat z řeči, jinak kód (cs, sk, en...). */
   speechLanguage: string;
+  /** Kde se mluví, ale není rozumět (lidi přes sebe, řev), dát do titulků vtipnou hlášku místo ničeho. */
+  subsFunny: boolean;
   /** Výchozí vzhled titulků (nové titulky ho převezmou; u klipu jde změnit). */
   subsStyle: import('./subtitles').SubStyle;
   /** AI sestřih: kdo vybírá momenty - 'local' = bez AI (podle řeči a hlasitosti), 'kine', 'own' = vlastní AI. */

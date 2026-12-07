@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { activeLines, assColor, assText, assTime, buildAss, clusterVoices, cosine, centroid, displayText, matchVoices, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subAnchor, subFontPx, DEFAULT_SUB_STYLE } from '../dist/esm/subtitles.js';
-import { buildSubtitleDoc, distributeText, groupRanges, isNotSpeech, speechLanguageOf, speechTracksFor, splitLongSegment, SPEECH_MODELS } from '../dist/esm/speech.js';
+import { buildSubtitleDoc, distributeText, funnySound, FUNNY_SOUNDS, groupRanges, isNotSpeech, looksGarbled, speechLanguageOf, speechTracksFor, splitLongSegment, voiceNoiseRanges, SPEECH_LANGUAGES, SPEECH_MODELS } from '../dist/esm/speech.js';
 
 const doc = () => ({
   version: 1,
@@ -125,7 +125,7 @@ test('hlasy: dva lidi se rozdělí, šum zůstane stranou, počet lidí jde vynu
 test('zapamatované hlasy: skupina dostane jméno nejpodobnějšího profilu, každý profil jen jednou', () => {
   const profiles = [
     { id: 'p1', name: 'Honza', color: '#ff0000', centroid: [1, 0, 0, 0, 0, 0, 0, 0], count: 3 },
-    { id: 'p2', name: 'Vojta', color: '#00ff00', centroid: [0, 1, 0, 0, 0, 0, 0, 0], count: 1 },
+    { id: 'p2', name: 'Kuba', color: '#00ff00', centroid: [0, 1, 0, 0, 0, 0, 0, 0], count: 1 },
   ];
   const got = matchVoices([[0.9, 0.1, 0, 0, 0, 0, 0, 0], [0.8, 0.2, 0, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0, 0, 0]], profiles, 0.42);
   assert.deepEqual(got.map((p) => p?.name ?? null), ['Honza', null, null]);
@@ -149,8 +149,8 @@ test('rozpoznaná řeč -> titulky: mikrofon jsem já, ostatní podle hlasu, vý
     },
   ];
   const names = { me: 'Hráč', voice: (n) => `Hlas ${n}`, others: 'Ostatní' };
-  const { doc: made, voiceprints } = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [{ id: 'p2', name: 'Vojta', color: '#00ff00', centroid: v(1), count: 1 }], names });
-  assert.deepEqual(made.speakers.map((s) => [s.id, s.name]), [['me', 'Hráč'], ['s1', 'Hlas 1'], ['s2', 'Vojta'], ['others', 'Ostatní']]);
+  const { doc: made, voiceprints } = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [{ id: 'p2', name: 'Kuba', color: '#00ff00', centroid: v(1), count: 1 }], names });
+  assert.deepEqual(made.speakers.map((s) => [s.id, s.name]), [['me', 'Hráč'], ['s1', 'Hlas 1'], ['s2', 'Kuba'], ['others', 'Ostatní']]);
   assert.equal(made.speakers[2].voice, 'p2');
   assert.equal(made.speakers[2].color, '#00ff00');
   assert.deepEqual(made.lines.map((l) => [l.speaker, l.text]), [
@@ -184,7 +184,7 @@ test('přepis víc úseků naráz: skupiny do 26 s a text zpátky po větách', 
   const sr = 16000;
   const ranges = Array.from({ length: 10 }, (_, i) => ({ start: i * 10 * sr, end: (i * 10 + 6) * sr }));
   assert.deepEqual(groupRanges(ranges, sr).map((g) => g.length), [4, 4, 2]);
-  assert.deepEqual(distributeText('Jeď doleva, jeď doleva. Ano, přesně. No, vidíš. Říká člověk, co se nikdy nedívá na mapu?', [3.2, 0.6, 0.7, 1.8]), ['Jeď doleva, jeď doleva.', 'Ano, přesně.', 'No, vidíš.', 'Říká člověk, co se nikdy nedívá na mapu?']);
+  assert.deepEqual(distributeText('Hoď to sem, hoď to sem. Ano, přesně. No, vidíš. Říká člověk, co se nikdy nedívá na mapu?', [3.2, 0.6, 0.7, 1.8]), ['Hoď to sem, hoď to sem.', 'Ano, přesně.', 'No, vidíš.', 'Říká člověk, co se nikdy nedívá na mapu?']);
   assert.deepEqual(distributeText('jedna dvě tři čtyři pět šest', [1, 1, 1]).join(' '), 'jedna dvě tři čtyři pět šest');
   assert.deepEqual(distributeText('Ahoj.', [1, 1, 1]), ['Ahoj.', '', '']);
   assert.deepEqual(distributeText('', [1, 2]), ['', '']);
@@ -207,4 +207,102 @@ test('stopy klipu a jazyk řeči', () => {
     assert.match(spec.sha256, /^[0-9a-f]{64}$/);
     assert.ok(spec.bytes > 100000 && spec.files.length >= 1);
   }
+});
+
+test('vtipné hlášky: co je nesrozumitelné a co je normální řeč', () => {
+  for (const t of ['', '...', '-', 'a', 'aaaaaaaaaaaa', 'la la la la la la la', 'nanananananananana']) assert.equal(looksGarbled(t, 3), true, t);
+  // Protažená slova, smích a opakování, jaké lidi opravdu říkají, zůstávají přesně tak, jak zazněly.
+  for (const t of ['Neeeee!', 'Góóóól', 'hahaha', 'go go go go', 'No.', 'Ne ne ne, počkej', 'Jo']) assert.equal(looksGarbled(t, 5), false, t);
+  // Každý jazyk rozpoznávání má svoje hlášky, stejný počet, bez prázdných.
+  for (const lang of SPEECH_LANGUAGES) {
+    assert.equal(FUNNY_SOUNDS[lang]?.length, FUNNY_SOUNDS.en.length, lang);
+    assert.ok(FUNNY_SOUNDS[lang].every((s) => s.trim().length >= 3 && !/[*{}\\]/.test(s)), lang);
+  }
+  assert.equal(funnySound('cs', 0), FUNNY_SOUNDS.cs[0]);
+  assert.equal(funnySound('cs', FUNNY_SOUNDS.cs.length + 1), FUNNY_SOUNDS.cs[1]);
+  assert.equal(funnySound('cs', -1), FUNNY_SOUNDS.cs.at(-1));
+  assert.equal(funnySound('xx', 2), FUNNY_SOUNDS.en[2], 'neznámý jazyk -> anglicky');
+});
+
+test('vtipné hlášky v titulcích: jen kde není nic, jen když jsou zapnuté', () => {
+  const names = { me: 'Hráč', voice: (n) => `Hlas ${n}`, others: 'Ostatní' };
+  const tracks = () => [
+    {
+      kind: 'mic',
+      segments: [
+        { t0: 0, t1: 2, text: 'Počkej, ještě ne' },
+        { t0: 20, t1: 22, text: 'Neeeee!' },
+      ],
+    },
+    {
+      kind: 'game',
+      segments: [
+        { t0: 0.2, t1: 1.8, text: '' }, // přes to mluví hráč -> hláška by jen překážela
+        { t0: 5, t1: 8, text: '' }, // nikdo jiný nemluví -> hláška
+        { t0: 8.5, t1: 9.5, text: '...' }, // hned po předchozí -> nic (ne hlášku za hláškou)
+        { t0: 12, t1: 12.4, text: '' }, // moc krátké
+        { t0: 14, t1: 20, text: '*smích*' }, // popis od modelu se nechá, nejvýš 4 s
+        { t0: 30, t1: 33, text: 'la la la la la la la' }, // model si vymýšlí
+      ],
+    },
+  ];
+  const off = buildSubtitleDoc(tracks(), { language: 'cs', people: null, profiles: [], names });
+  assert.deepEqual(off.doc.lines.map((l) => l.text), ['Počkej, ještě ne', 'Neeeee!', 'la la la la la la la'], 'vypnuté: přesně to, co model napsal');
+  assert.ok(!off.doc.speakers.some((s) => s.id === 'fx'));
+
+  const on = buildSubtitleDoc(tracks(), { language: 'cs', people: null, profiles: [], names, funny: true });
+  const fx = on.doc.lines.filter((l) => l.fx);
+  assert.deepEqual(fx.map((l) => [l.t0, l.t1, l.speaker]), [[5, 8, 'fx'], [14, 18, 'fx'], [30, 33, 'fx']]);
+  assert.equal(fx[1].text, '*smích*');
+  for (const l of [fx[0], fx[2]]) assert.ok(FUNNY_SOUNDS.cs.includes(l.text.replace(/^\*|\*$/g, '')), l.text);
+  assert.deepEqual(on.doc.lines.filter((l) => !l.fx).map((l) => l.text), ['Počkej, ještě ne', 'Neeeee!'], 'srozumitelná řeč zůstává');
+  assert.ok(on.doc.speakers.some((s) => s.id === 'fx'));
+  const clean = sanitizeSubtitleDoc(on.doc);
+  assert.ok(clean && clean.lines.filter((l) => l.fx).length === 3, 'hlášky přežijí uložení');
+  // V obraze: kurzívou a bez jména.
+  const ass = buildAss(clean, { width: 1920, height: 1080, font: 'Arial' });
+  assert.match(ass, /\{\\i1\}\*smích\*/);
+  assert.equal(displayText(clean, clean.lines.find((l) => l.fx)).includes(':'), false);
+});
+
+test('hlas, který není řeč: hlasitá místa mimo řeč ano, tichý přeslech a krátké kousky ne', () => {
+  const sr = 16000;
+  const sec = (a, b) => ({ start: a * sr, end: b * sr });
+  // Hlasitost podle času: řeč 0,05; smích v 6-8,5 s 0,09; tichý přeslech v 12-15 s 0,01; výkřik ve 20-20,5 s 0,2.
+  const level = (t) => (t >= 6 && t < 8.5 ? 0.09 : t >= 12 && t < 15 ? 0.01 : t >= 20 && t < 20.5 ? 0.2 : 0.05);
+  const rms = (start, end) => {
+    let sum = 0;
+    let n = 0;
+    for (let i = start; i < end; i += 800) {
+      sum += level(i / sr) ** 2;
+      n++;
+    }
+    return Math.sqrt(sum / Math.max(1, n));
+  };
+  const speech = [sec(1, 5), sec(16, 19)];
+  const loose = [sec(0.8, 8.5), sec(12, 15), sec(15.9, 20.5)];
+  const noise = voiceNoiseRanges(loose, speech, sr, rms).map((r) => [r.start / sr, r.end / sr]);
+  // Zůstane jen smích hned za řečí (od konce řeči + okraj); přeslech je tichý, výkřik kratší než 0,8 s... s okrajem 1,35 s a hlasitý.
+  assert.equal(noise.length, 2);
+  assert.ok(Math.abs(noise[0][0] - 5.15) < 0.01 && Math.abs(noise[0][1] - 8.5) < 0.01, JSON.stringify(noise));
+  assert.ok(Math.abs(noise[1][0] - 19.15) < 0.01 && Math.abs(noise[1][1] - 20.5) < 0.01, JSON.stringify(noise));
+  // Bez řeči ve stopě platí pevná mez hlasitosti; dlouhé místo se zkrátí na 6 s.
+  assert.deepEqual(voiceNoiseRanges([sec(0, 20)], [], sr, () => 0.01), []);
+  assert.deepEqual(voiceNoiseRanges([sec(0, 20)], [], sr, () => 0.05).map((r) => (r.end - r.start) / sr), [6]);
+  assert.deepEqual(voiceNoiseRanges([], speech, sr, rms), []);
+});
+
+test('hláška za smích i přes cizí titulek, bez hlášek se smích nikam nepíše', () => {
+  const names = { me: 'Hráč', voice: (n) => `Hlas ${n}`, others: 'Ostatní' };
+  const tracks = [
+    { kind: 'mic', segments: [{ t0: 1, t1: 2, text: 'Tak jo' }, { t0: 5, t1: 7.5, text: '', noise: true }] },
+    { kind: 'game', segments: [{ t0: 4, t1: 9, text: 'Tak to zkusíme ještě jednou, tentokrát pomalu.' }] },
+  ];
+  const off = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [], names });
+  assert.equal(off.doc.lines.some((l) => l.fx), false);
+  assert.equal(off.doc.lines.length, 2);
+  const on = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [], names, funny: true });
+  const fx = on.doc.lines.filter((l) => l.fx);
+  assert.deepEqual(fx.map((l) => [l.t0, l.t1]), [[5, 7.5]]);
+  assert.equal(on.doc.lines.filter((l) => !l.fx).length, 2);
 });

@@ -1,7 +1,7 @@
 // AI sestřih (src/shared/aiEdit.ts): plán bez AI, zadání pro AI (jen text), kontrola toho, co AI vrátí.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aiAnswerText, aiApiKind, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, planSeconds, sanitizeAiPlan, AI_MAX_CUTS } from '../dist/esm/aiEdit.js';
+import { aiAnswerText, aiApiKind, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, planSeconds, sanitizeAiPlan, AI_MAX_CUTS, aiWatermarkBox } from '../dist/esm/aiEdit.js';
 
 const clips = [
   { id: 'a', title: 'Golf · klip 1', game: 'Minigolf Party', durationSeconds: 30, lines: [{ t0: 12, t1: 18, who: 'Hráč', text: 'Ty jsi mi sebral poslední život!' }, { t0: 18, t1: 22, who: 'Hlas 1', text: 'hahaha to je dobrý' }] },
@@ -76,4 +76,25 @@ test('vlastní AI: tvar požadavku podle adresy, klíč jen v hlavičce, adresa 
   assert.equal(aiUrlAllowed('http://localhost:1234/v1'), true);
   assert.equal(aiUrlAllowed('http://192.168.1.5/v1'), false);
   assert.equal(aiUrlAllowed('file:///etc/passwd'), false);
+});
+
+test('vodoznak ve verzi zdarma: malý, vlevo nahoře, celý v obraze', () => {
+  const pill = { width: 330, height: 120 };
+  const wide = aiWatermarkBox({ width: 1920, height: 1080 }, pill);
+  // Na šířku: 5 % výšky (54 px), tedy necelá desetina šířky - vidět je, nepřekáží.
+  assert.ok(Math.abs(wide.w * 1920 - 54 * (330 / 120)) < 0.5, String(wide.w));
+  assert.ok(wide.w < 0.1 && wide.cx < 0.12 && wide.cy < 0.1);
+  const tall = aiWatermarkBox({ width: 1080, height: 1920 }, pill);
+  // Na výšku dál od horního okraje (záložky TikToku / Shorts).
+  assert.ok(tall.cy > 0.085 && tall.cy < 0.12 && tall.w < 0.2);
+  for (const frame of [{ width: 1920, height: 1080 }, { width: 1080, height: 1920 }, { width: 640, height: 360 }, { width: 0, height: 0 }, { width: 2560, height: 1080 }]) {
+    for (const image of [pill, { width: 1, height: 1 }, { width: 2000, height: 100 }, { width: 0, height: 0 }]) {
+      const b = aiWatermarkBox(frame, image);
+      assert.ok(b.w >= 0.005 && b.w <= 0.4, JSON.stringify([frame, image, b]));
+      assert.ok(b.cx - b.w / 2 > 0 && b.cx + b.w / 2 < 0.5 && b.cy > 0 && b.cy < 0.25, JSON.stringify([frame, image, b]));
+    }
+  }
+  // Čtvercová ikona (záloha, když okno obrázek nepošle) je stejně vysoká jako pilulka.
+  const icon = aiWatermarkBox({ width: 1920, height: 1080 }, { width: 256, height: 256 });
+  assert.ok(Math.abs(icon.w * 1920 - 54) < 0.5);
 });

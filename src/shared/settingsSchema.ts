@@ -97,6 +97,7 @@ export const DEFAULT_SETTINGS: Settings = {
   startWithSystem: true,
   remindBufferOff: true,
   speechLanguage: 'auto',
+  subsFunny: true,
   subsStyle: { ...DEFAULT_SUB_STYLE },
   aiProvider: 'local',
   aiOwnUrl: '',
@@ -289,6 +290,7 @@ export function sanitizeSettings(input: unknown): Settings {
     remindBufferOff: bool(raw.remindBufferOff, d.remindBufferOff),
     // 'app' (jazyk appky) z 0.19.0 se bere jako 'auto' - jazyk se pozná z řeči.
     speechLanguage: oneOf(raw.speechLanguage, ['auto', ...SPEECH_LANGUAGES] as const, 'auto'),
+    subsFunny: bool(raw.subsFunny, d.subsFunny),
     subsStyle: sanitizeSubStyle(raw.subsStyle ?? d.subsStyle),
     aiProvider: oneOf(raw.aiProvider, ['local', 'kine', 'own'] as const, d.aiProvider),
     aiOwnUrl: /^https?:\/\/[^\s]{4,300}$/i.test(String(raw.aiOwnUrl ?? '')) ? String(raw.aiOwnUrl) : '',

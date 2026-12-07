@@ -8,7 +8,7 @@
  *
  * Čistá logika - má test (tests/speech.test.mjs).
  */
-import { DEFAULT_SUB_STYLE, SUB_ME, SUB_OTHERS, centroid, clusterVoices, matchVoices, speakerColor, type SubLine, type SubSpeaker, type SubStyle, type SubtitleDoc, type VoiceProfile } from './subtitles';
+import { DEFAULT_SUB_STYLE, SUB_FX, SUB_ME, SUB_OTHERS, centroid, clusterVoices, matchVoices, speakerColor, type SubLine, type SubSpeaker, type SubStyle, type SubtitleDoc, type VoiceProfile } from './subtitles';
 
 export const SPEECH_SAMPLE_RATE = 16000;
 /** Dlouhý záznam se zpracovává po kusech (paměť) - sekundy. */
@@ -83,7 +83,8 @@ export type SpeechStatus = {
 // ---- zprávy pro proces s modelem ---------------------------------------------------------------
 
 export type SpeechTrackKind = 'mic' | 'game' | 'mix';
-export type SpeechSegment = { t0: number; t1: number; text: string; emb?: number[] | null };
+/** `noise` = je tam slyšet hlas, ale řeč to není (smích, řev) - text je prázdný; hodí se jen pro hlášky. */
+export type SpeechSegment = { t0: number; t1: number; text: string; emb?: number[] | null; noise?: boolean };
 export type SpeechTrackResult = { kind: SpeechTrackKind; segments: SpeechSegment[] };
 
 export type SpeechRunMessage = {
@@ -154,6 +155,82 @@ export function splitLongSegment(seg: { t0: number; t1: number; text: string }, 
   return out;
 }
 
+/**
+ * Hlášky místo titulků tam, kde se mluví, ale není rozumět (lidi přes sebe, řev, smích).
+ * Podle jazyka řeči; co tu není, vezme angličtinu.
+ */
+export const FUNNY_SOUNDS: Record<string, readonly string[]> = {
+  cs: ['řev opic', 'všichni naráz', 'nesrozumitelný řev', 'chaos', 'zvuky džungle', 'hádka slepic', 'bojový pokřik', 'tohle nikdo nerozluští', 'kolektivní zmatek', 'někdo něco řekl'],
+  sk: ['rev opíc', 'všetci naraz', 'nezrozumiteľný rev', 'chaos', 'zvuky džungle', 'hádka sliepok', 'bojový pokrik', 'toto nikto nerozlúšti', 'kolektívny zmätok', 'niekto niečo povedal'],
+  en: ['monkey noises', 'everyone at once', 'unintelligible screaming', 'chaos', 'jungle sounds', 'chicken argument', 'battle cry', 'nobody will ever decode this', 'collective confusion', 'someone said something'],
+  de: ['Affengebrüll', 'alle gleichzeitig', 'unverständliches Geschrei', 'Chaos', 'Dschungelgeräusche', 'Hühnerstreit', 'Schlachtruf', 'das entziffert niemand', 'kollektive Verwirrung', 'jemand hat etwas gesagt'],
+  pl: ['ryk małp', 'wszyscy naraz', 'niezrozumiały wrzask', 'chaos', 'odgłosy dżungli', 'kłótnia kur', 'okrzyk bojowy', 'tego nikt nie rozszyfruje', 'zbiorowe zamieszanie', 'ktoś coś powiedział'],
+  es: ['gritos de monos', 'todos a la vez', 'gritos incomprensibles', 'caos', 'sonidos de la selva', 'pelea de gallinas', 'grito de guerra', 'esto no lo descifra nadie', 'confusión colectiva', 'alguien dijo algo'],
+  fr: ['cris de singes', 'tout le monde en même temps', 'hurlements incompréhensibles', 'chaos', 'bruits de jungle', 'dispute de poules', 'cri de guerre', 'personne ne déchiffrera ça', 'confusion collective', 'quelqu’un a dit quelque chose'],
+  uk: ['рев мавп', 'усі одночасно', 'нерозбірливий крик', 'хаос', 'звуки джунглів', 'сварка курей', 'бойовий клич', 'цього ніхто не розшифрує', 'колективне сум’яття', 'хтось щось сказав'],
+};
+export function funnySound(language: string, n: number): string {
+  const list = FUNNY_SOUNDS[language] ?? FUNNY_SOUNDS.en;
+  return list[((n % list.length) + list.length) % list.length];
+}
+
+/**
+ * Místa, kde je slyšet hlas, ale řeč to není (smích, řev, výkřiky přes sebe): co citlivější hlídání
+ * hlasu (`loose`) našlo navíc proti úsekům řeči (`speech`), aspoň 0,8 s dlouhé a aspoň skoro tak
+ * hlasité jako běžná řeč v té stopě - tichý přeslech a šum tak vypadnou. Všechno ve vzorcích;
+ * `rms(start, end)` vrací hlasitost úseku (0-1).
+ */
+export function voiceNoiseRanges(
+  loose: readonly { start: number; end: number }[],
+  speech: readonly { start: number; end: number }[],
+  sampleRate: number,
+  rms: (start: number, end: number) => number
+): { start: number; end: number }[] {
+  const minLength = Math.round(0.8 * sampleRate);
+  const maxLength = Math.round(6 * sampleRate);
+  const margin = Math.round(0.15 * sampleRate);
+  const spoken = [...speech].sort((a, b) => a.start - b.start);
+  const speechSamples = spoken.reduce((sum, r) => sum + Math.max(0, r.end - r.start), 0);
+  // Hlasitost běžné řeči ve stopě (vážená délkou); bez řeči aspoň pevná mez, ať nevyleze šum.
+  const level = speechSamples > 0 ? spoken.reduce((sum, r) => sum + rms(r.start, r.end) * Math.max(0, r.end - r.start), 0) / speechSamples : 0;
+  const floor = Math.max(0.02, level * 0.8);
+  const out: { start: number; end: number }[] = [];
+  const take = (start: number, end: number) => {
+    if (end - start < minLength) return;
+    const stop = Math.min(end, start + maxLength);
+    if (rms(start, stop) >= floor) out.push({ start, end: stop });
+  };
+  for (const r of loose) {
+    let cur = r.start;
+    for (const s of spoken) {
+      const a = s.start - margin;
+      const b = s.end + margin;
+      if (b <= cur || a >= r.end) continue;
+      take(cur, a);
+      cur = Math.max(cur, b);
+    }
+    take(cur, r.end);
+  }
+  return out;
+}
+
+/**
+ * Vypadá text jako rozsypaný čaj? (Model slyšel řeč, ale nerozuměl: nevyšlo z ní ani slovo, nebo
+ * opakuje písmeno, slabiku či slovo pořád dokola - tak se u něj pozná, že si vymýšlí.) Jen pro
+ * režim s hláškami - bez něj zůstává v titulcích přesně to, co model napsal.
+ *
+ * Schválně opatrné: "Neeee!", "hahaha" nebo "go go go" jsou normální řeč a zůstávají, jak jsou.
+ */
+export function looksGarbled(text: string, _seconds = 0): boolean {
+  const t = text.trim();
+  // Ani jedno slovo (jen tečky, pomlčka, jedno písmeno).
+  if ((t.match(/\p{L}/gu) ?? []).length < 2) return true;
+  if (/(.)\1{9,}/u.test(t)) return true;
+  if (/(\p{L}{2,})(?:[\s,.!?-]+\1){5,}/iu.test(t)) return true;
+  if (/(\p{L}{2,3})\1{6,}/iu.test(t)) return true;
+  return false;
+}
+
 export type BuildDocOptions = {
   language: string;
   /** Kolik dalších lidí mluví (hráč to ví); null = odhadnout. */
@@ -162,6 +239,8 @@ export type BuildDocOptions = {
   style?: SubStyle;
   /** Jména: já, "Hlas 2", ostatní. */
   names: { me: string; voice: (n: number) => string; others: string };
+  /** Kde se mluví, ale není rozumět, dát hlášku ("řev opic") místo ničeho. */
+  funny?: boolean;
 };
 
 /** Práh podobnosti, nad kterým se dva úseky berou za stejný hlas (herní zvuk je zašuměný - nízko). */
@@ -179,8 +258,20 @@ export function buildSubtitleDoc(tracks: readonly SpeechTrackResult[], o: BuildD
   const lines: SubLine[] = [];
   const voiceprints: Record<string, number[]> = {};
   let counter = 0;
+  let fxCount = 0;
+  let lastFxEnd = -10;
+  /** Úsek, kde se mluví, ale titulek z něj není: popis zvuku od modelu se nechá, jinak hláška. */
+  const addFx = (seg: SpeechSegment) => {
+    if (!o.funny || seg.t1 - seg.t0 < 0.7 || seg.t0 < lastFxEnd + 2.5) return;
+    const raw = seg.text.trim();
+    const described = /^[*([♪]/.test(raw) ? raw.replace(/^[*([♪\s]+|[*)\]♪\s.]+$/g, '') : '';
+    const text = described.length >= 2 && described.length <= 40 ? described.toLocaleLowerCase() : funnySound(o.language, fxCount++ + Math.floor(seg.t0));
+    lines.push({ id: `l${counter++}`, t0: seg.t0, t1: Math.min(seg.t1, seg.t0 + 4), text: `*${text}*`, speaker: SUB_FX, fx: true });
+    lastFxEnd = seg.t1;
+  };
+  const unclear = (seg: SpeechSegment) => isNotSpeech(seg.text) || (o.funny === true && looksGarbled(seg.text, seg.t1 - seg.t0));
   const add = (seg: SpeechSegment, speaker: string) => {
-    if (isNotSpeech(seg.text)) return;
+    if (unclear(seg)) return;
     for (const part of splitLongSegment(seg)) lines.push({ id: `l${counter++}`, t0: part.t0, t1: part.t1, text: part.text, speaker });
   };
   const mic = tracks.filter((t) => t.kind === 'mic').flatMap((t) => t.segments);
@@ -188,7 +279,7 @@ export function buildSubtitleDoc(tracks: readonly SpeechTrackResult[], o: BuildD
     speakers.push({ id: SUB_ME, name: o.names.me, color: speakerColor(0), voice: null });
     for (const seg of mic) add(seg, SUB_ME);
   }
-  const rest = tracks.filter((t) => t.kind !== 'mic').flatMap((t) => t.segments).filter((s) => !isNotSpeech(s.text));
+  const rest = tracks.filter((t) => t.kind !== 'mic').flatMap((t) => t.segments).filter((s) => !unclear(s));
   const withVoice = rest.filter((s) => Array.isArray(s.emb) && s.emb.length > 0);
   const groupOf = new Map<SpeechSegment, number>();
   if (withVoice.length > 0) {
@@ -231,7 +322,17 @@ export function buildSubtitleDoc(tracks: readonly SpeechTrackResult[], o: BuildD
       add(seg, SUB_OTHERS);
     } else add(seg, `s${g + 1}`);
   }
+  // Hlášky tam, kde nebylo rozumět - jen když přes ten čas neleží skutečný titulek z jiné stopy.
+  const spoken = lines.map((l) => [l.t0, l.t1] as const);
+  const allUnclear = tracks.flatMap((t) => t.segments).filter((s) => unclear(s)).sort((a, b) => a.t0 - b.t0);
+  for (const seg of allUnclear) {
+    // Hlasitý smích nebo řev (noise) dostane hlášku, i když zrovna mluví někdo jiný - ty dva řádky se
+    // v obraze snesou. Úsek "řeči" bez textu pod cizím titulkem bývá jen přeslech do mikrofonu.
+    const covered = !seg.noise && spoken.some(([a, b]) => Math.min(b, seg.t1) - Math.max(a, seg.t0) > (seg.t1 - seg.t0) * 0.5);
+    if (!covered) addFx(seg);
+  }
   if (usedOthers || speakers.length === 0) speakers.push({ id: SUB_OTHERS, name: o.names.others, color: speakerColor(9), voice: null });
+  if (lines.some((l) => l.fx)) speakers.push({ id: SUB_FX, name: '', color: speakerColor(8), voice: null });
   lines.sort((a, b) => a.t0 - b.t0 || a.t1 - b.t1);
   return { doc: { version: 1, language: o.language, lines, speakers, style: o.style ?? { ...DEFAULT_SUB_STYLE }, burn: true }, voiceprints };
 }

@@ -9,6 +9,7 @@ import { log } from './log';
 import { trayIcon } from './icon';
 import { probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { simulateUpdateProgress } from './updater';
+import { aiWatermarkBox } from '../shared/aiEdit';
 
 /**
  * Samočinná zkouška celé appky bez člověka (KINE_TEST=1).
@@ -1462,7 +1463,7 @@ export async function runTestDriver(kine: {
         await sleep(800);
         const aiNeed = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.ai-dialog .ai-skip'); const ok = !!b && !!document.querySelector('.ai-dialog .ai-download'); if (b) b.click(); return ok; })()`);
         await sleep(800);
-        const aiPlan = await win.webContents.executeJavaScript(`(() => { const d = document.querySelector('.ai-dialog'); return { cuts: d ? d.querySelectorAll('.ai-cut').length : 0, title: d?.querySelector('.ai-title')?.value ?? '', total: d?.querySelector('.ai-total')?.textContent ?? '' }; })()`);
+        const aiPlan = await win.webContents.executeJavaScript(`(() => { const d = document.querySelector('.ai-dialog'); return { cuts: d ? d.querySelectorAll('.ai-cut').length : 0, title: d?.querySelector('.ai-title')?.value ?? '', total: d?.querySelector('.ai-total')?.textContent ?? '', watermark: !!d?.querySelector('.ai-watermark') }; })()`);
         await shot(win, 'settings-ai-plan');
         await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
         let made: any = null;
@@ -1477,7 +1478,84 @@ export async function runTestDriver(kine: {
         result.aiEditOk = aiButtons && aiOptions && (aiNeed || !!process.env.KINE_TEST_SPEECH_MODELS) && aiPlan.cuts === 2 && /AI edit/i.test(aiPlan.title) && aiDone && !!made && made.durationSeconds > 2 && !!made.thumb && !(await win.webContents.executeJavaScript(`!!document.querySelector('.ai-dialog')`));
         // Po hotovém videu výběr zmizí sám (jako u obyčejného sestřihu).
         const aiSelectionCleared = await win.webContents.executeJavaScript(`document.querySelectorAll('.clip.selected').length === 0 && !document.querySelector('.selection-bar .sel-ai')`);
-        result.aiEditOk = result.aiEditOk && aiSelectionCleared;
+        // Verze zdarma (zkouška běží bez účtu): okno předem řekne, že ve videu bude vodoznak.
+        result.aiEditOk = result.aiEditOk && aiSelectionCleared && aiPlan.watermark === true;
+      }
+
+      // 0.20.0 - Přidat video z počítače: tlačítko v liště klipů -> soubor se zkopíruje do knihovny
+      // (MKV se přebalí do MP4), co není video, se viditelně ohlásí; přidaná videa jsou rovnou vybraná.
+      // A vodoznak ve verzi zdarma: AI sestřih z přidaného videa ho má vlevo nahoře.
+      if (clip1) {
+        const { copyFileSync } = await import('node:fs');
+        const tmpDir = join(app.getPath('temp'), `kine-e2e-import-${Date.now()}`);
+        mkdirSync(tmpDir, { recursive: true });
+        const good = join(tmpDir, 'Friend video.mp4');
+        const mkv = join(tmpDir, 'Old recording.mkv');
+        const bad = join(tmpDir, 'not a video.mp4');
+        copyFileSync(clip1.file, good);
+        await runFfmpeg(['-loglevel', 'error', '-y', '-i', clip1.file, '-t', '2', '-c', 'copy', mkv], 60000).catch(() => undefined);
+        writeFileSync(bad, 'this is not a video');
+        const knownIds = new Set(kine.library.list().map((c) => c.id));
+        (kine as any).testImportPaths = [good, mkv, bad];
+        const importBtn = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.clips-import'); if (b) b.click(); return !!b && !b.closest('.selection-bar'); })()`);
+        let added: any[] = [];
+        let noted = '';
+        for (let i = 0; i < 120 && !(added.length >= 2 && noted); i++) {
+          await sleep(500);
+          added = kine.library.list().filter((c) => !knownIds.has(c.id));
+          noted = await win.webContents.executeJavaScript(`document.querySelector('.clips-import-note')?.textContent ?? ''`);
+        }
+        (kine as any).testImportPaths = null;
+        await sleep(400);
+        await shot(win, 'settings-clips-import');
+        const friend = added.find((c) => c.title === 'Friend video');
+        const old = added.find((c) => c.title === 'Old recording');
+        const clipsDir = (kine as any).settings.clipsDir() as string;
+        const importUi = await win.webContents.executeJavaScript(`({ selected: document.querySelectorAll('.clip.selected').length, ai: !!document.querySelector('.selection-bar .sel-ai'), idle: !document.querySelector('.clips-import')?.disabled })`);
+        const importOk =
+          importBtn && added.length === 2 && !!friend && !!old && friend.file.startsWith(clipsDir) && existsSync(friend.file) && existsSync(good) && !!friend.thumb && Math.abs(friend.durationSeconds - clip1.durationSeconds) < 0.5 &&
+          old.file.startsWith(clipsDir) && old.file.endsWith('.mp4') && existsSync(old.file) && old.durationSeconds > 1 && old.durationSeconds < 4 && friend.sessionId === old.sessionId && !friend.game &&
+          /not a video\.mp4/.test(noted) && importUi.selected === 2 && importUi.ai && importUi.idle;
+        // Vodoznak: známý obrázek (purpurový obdélník) -> ve výsledku je přesně tam, kam patří, a jinde ne.
+        let wm: any = null;
+        let watermarkOk = false;
+        try {
+          const W = 300;
+          const H = 100;
+          const bitmap = Buffer.alloc(W * H * 4);
+          for (let i = 0; i < W * H; i++) bitmap.set([255, 0, 255, 255], i * 4);
+          const png = nativeImage.createFromBitmap(bitmap, { width: W, height: H }).toPNG();
+          const made = friend ? await (kine as any).aiRender({ title: 'AI edit watermark', cuts: [{ clip: friend.id, start: 0, end: 2 }], source: 'local' }, { subtitles: false, watermark: new Uint8Array(png) }) : null;
+          const frames = made ? await rawFrames(made.file, 320, 200, 2) : [];
+          const source = friend ? await rawFrames(friend.file, 320, 200, 2) : [];
+          const box = made ? aiWatermarkBox({ width: made.width, height: made.height }, { width: W, height: H }) : null;
+          const px = (f: Buffer, x: number, y: number) => [f[(y * 320 + x) * 3], f[(y * 320 + x) * 3 + 1], f[(y * 320 + x) * 3 + 2]];
+          const isMark = (c: number[]) => c[0] > 180 && c[1] < 90 && c[2] > 180;
+          const at = frames[1] && box ? px(frames[1], Math.round(box.cx * 320), Math.round(box.cy * 200)) : null;
+          const before = source[1] && box ? px(source[1], Math.round(box.cx * 320), Math.round(box.cy * 200)) : null;
+          const away = frames[1] ? px(frames[1], 300, 180) : null;
+          wm = { made: made ? `${made.durationSeconds} s ${made.width}x${made.height}` : null, box, at, before, away };
+          watermarkOk = !!made && !!at && !!before && !!away && isMark(at) && !isMark(before) && !isMark(away) && Math.abs(made.durationSeconds - 2) < 0.6;
+          if (made) {
+            (kine as any).library.remove(made.id);
+            (kine as any).library.purge(made.id);
+          }
+        } catch (e) {
+          wm = { error: String((e as Error).message) };
+        }
+        // Zkušební videa pryč nadobro (knihovna zkoušek přežívá mezi běhy).
+        for (const c of added) {
+          (kine as any).library.remove(c.id);
+          (kine as any).library.purge(c.id);
+        }
+        (kine as any).pushClips?.();
+        await sleep(400);
+        const importGone = await win.webContents.executeJavaScript(`(() => { const x = document.querySelector('.clips-import-note button'); if (x) x.click(); return document.querySelectorAll('.clip.selected').length === 0 && !document.querySelector('.selection-bar .sel-ai'); })()`);
+        await sleep(200);
+        rmSync(tmpDir, { recursive: true, force: true });
+        result.importVideo = { importBtn, added: added.map((c) => `${c.title} ${c.durationSeconds} s ${basename(c.file)}`), noted, importUi, importGone, wm };
+        result.importOk = importOk && importGone && !(await win.webContents.executeJavaScript(`!!document.querySelector('.clips-import-note')`));
+        result.watermarkOk = watermarkOk;
       }
 
       // Skutečné rozpoznání řeči v appce (jen na požádání - model má 1 GB a v CI není):
@@ -2627,6 +2705,8 @@ export async function runTestDriver(kine: {
       kine.settings.update({ lookFollow: true, lookMotion: true });
       await sleep(1200);
       const fw = kine.settingsWindow!;
+      // Obrázek pozadí se načítá a prolíná - na vytíženém stroji to trvá déle než pevná pauza.
+      for (let i = 0; i < 15 && !(await fw.webContents.executeJavaScript(`!!document.querySelector('.app-backdrop-image.in')`)); i++) await sleep(200);
       const followBase = await fw.webContents.executeJavaScript(
         `(() => { const r = document.documentElement; const bd = document.querySelector('.app-backdrop'); return { follow: r.getAttribute('data-follow'), motion: r.getAttribute('data-motion'), anim: bd ? getComputedStyle(bd, '::before').animationName : null, first: !!document.querySelector('.app-backdrop-image.in'), src: bd ? bd.dataset.src || null : null }; })()`
       );
@@ -2977,6 +3057,11 @@ export async function runTestDriver(kine: {
       }
     }
 
+    // Průvodce jde spustit znovu z Appka -> O appce (kdo appku už má, jinak by nový krok nikdy neviděl).
+    kine.openSettings('app:about');
+    await sleep(700);
+    const again = kine.settingsWindow;
+    result.wizardAgainOk = !!again && !again.isDestroyed() && (await again.webContents.executeJavaScript(`(() => { const b = document.querySelector('.wizard-again'); if (!b) return false; b.click(); return !!document.querySelector('.wizard .lang-grid') && !document.querySelector('.side'); })()`));
     // Průvodce: výběr jazyka a režimu.
     kine.openSettings('wizard');
     await sleep(800);
@@ -2986,9 +3071,55 @@ export async function runTestDriver(kine: {
       await wiz.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('.wizard button.primary')].pop(); if (b) b.click(); })()`);
       await sleep(500);
       await shot(wiz, 'wizard-mode');
+      // 0.20.0 - krok "Co se nahrává": co je vidět a slyšet, kdy se nahrává, kvalita a zkušební klip,
+      // který si hráč hned přehraje. Při pokračování se zkušební klip zahodí (nezůstane ani v koši).
+      try {
+        const next = () => wiz.webContents.executeJavaScript(`(() => { const b = document.querySelector('.wizard .wizard-next'); if (b) b.click(); return !!b; })()`);
+        await next();
+        await sleep(400);
+        await next();
+        await sleep(600);
+        const step = await wiz.webContents.executeJavaScript(`({
+          steps: document.querySelectorAll('.wizard .steps span').length,
+          done: document.querySelectorAll('.wizard .steps span.done').length,
+          see: !!document.querySelector('.wizard-see .source-current'),
+          hear: document.querySelectorAll('.wizard-hear input[type=checkbox]').length,
+          when: document.querySelectorAll('.wizard-when input[type=radio]').length,
+          quality: document.querySelectorAll('.wizard-quality .wizard-q').length,
+          test: !!document.querySelector('.wizard-test .wizard-test-start:not(:disabled)'),
+          skip: !!document.querySelector('.wizard-skip'),
+        })`);
+        await shot(wiz, 'wizard-recording');
+        const idsBefore = new Set(kine.library.list().map((c) => c.id));
+        // Krok je dlouhý: zkouška je dole - po překreslení (průběh, hotový klip) musí stránka zůstat tam, kde byla.
+        await wiz.webContents.executeJavaScript(`(() => { const m = document.querySelector('.main'); m.scrollTop = m.scrollHeight; const b = document.querySelector('.wizard-test-start'); if (b) b.click(); return !!b; })()`);
+        await sleep(600);
+        const working = await wiz.webContents.executeJavaScript(`!!document.querySelector('.wizard-test-working') && !!document.querySelector('.wizard-test-start:disabled')`);
+        let played = false;
+        for (let i = 0; i < 100 && !played; i++) {
+          await sleep(400);
+          played = await wiz.webContents.executeJavaScript(`(() => { const v = document.querySelector('.wizard-test video'); return !!v && v.readyState >= 1 && v.videoWidth > 0; })()`);
+        }
+        const testClip: any = kine.library.list().find((c) => !idsBefore.has(c.id)) ?? null;
+        const facts = await wiz.webContents.executeJavaScript(`document.querySelector('.wizard-test-facts')?.textContent ?? ''`);
+        const scrollKept = await wiz.webContents.executeJavaScript(`document.querySelector('.main').scrollTop > 150`);
+        await shot(wiz, 'wizard-test');
+        const captureKept = kine.capture.state === 'on';
+        await next();
+        await sleep(700);
+        const after = await wiz.webContents.executeJavaScript(`({ done: document.querySelectorAll('.wizard .steps span.done').length, skip: !!document.querySelector('.wizard-skip'), test: !!document.querySelector('.wizard-test') })`);
+        const discarded = !!testClip && !kine.library.get(testClip.id) && !existsSync(testClip.file);
+        result.wizard = { step, working, played, scrollKept, testClip: testClip ? `${testClip.title} · ${testClip.durationSeconds} s` : null, facts, captureKept, after, discarded };
+        result.wizardOk =
+          step.steps === 5 && step.done === 4 && step.see && step.hear === 2 && step.when === 3 && step.quality === 2 && step.test && step.skip && working && played && scrollKept && !!testClip &&
+          /test clip/i.test(testClip.title) && testClip.durationSeconds > 2 && testClip.durationSeconds < 13 && !testClip.upload && /\d+×\d+/.test(facts) && captureKept && after.done === 5 && !after.skip && !after.test && discarded;
+      } catch (e) {
+        result.wizard = { error: (e as Error).stack ?? String(e) };
+        result.wizardOk = false;
+      }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'importOk', 'watermarkOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

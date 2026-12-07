@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { constants as osConstants, cpus, homedir, release, setPriority, totalmem } from 'node:os';
 import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -115,12 +116,12 @@ import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './ed
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
 import { SubtitleStore } from './subtitleStore';
-import { AI_MAX_CLIPS, AI_TARGETS, aiAnswerText, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan } from '../shared/aiEdit';
+import { AI_MAX_CLIPS, AI_TARGETS, aiAnswerText, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
 import { LIVE_QUALITIES, cleanLiveError, liveElapsed, liveErrorTextKey, looksLikeLiveThumbnail } from '../shared/live';
-import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, choiceSources, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type AudioChoice, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition } from './editPlan';
+import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, choiceSources, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type AudioChoice, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition, importPlan } from './editPlan';
 import { APP_USER_MODEL_IDS, PRODUCT_NAMES, detectVariant, modeForVariant, siblingExe } from './variant';
 import { brandIcon, trayIcon, brandIcoFile } from './icon';
 import { HotkeyManager, type HotkeyId, type HotkeyReason } from './hotkeys';
@@ -237,6 +238,9 @@ type SocialExportIpcRequest = {
   layout?: { camera?: SocialLayerPos | null; pip?: SocialLayerPos | null } | null;
 };
 type SocialLayerPos = { x: number; y: number; w: number };
+/** Zkušební klip z průvodce: kolik vteřin se čeká (hráč mluví) a jak dlouhý klip z toho je. */
+const TEST_CLIP_WAIT = 6;
+const TEST_CLIP_SECONDS = 8;
 const ICON_PNG = join(app.getAppPath(), 'build', VARIANT === 'clipper' ? 'icon-clipper.png' : 'icon.png');
 /** Volné místo na disku, kde leží složka; když to nejde zjistit, -1. */
 function freeDiskBytes(dir: string): number {
@@ -2317,7 +2321,7 @@ class KineApp {
    * série, třeba "Triple kill"). Klipy se řadí za sebe - dva rychlé stisky
    * = dva klipy. Automatický klip bez běžícího zásobníku se tiše vynechá.
    */
-  onClipHotkey(opts: { auto?: boolean; label?: string; voice?: VoicePhrase } = {}): Promise<Clip | null> {
+  onClipHotkey(opts: { auto?: boolean; label?: string; voice?: VoicePhrase; test?: boolean } = {}): Promise<Clip | null> {
     // Čas stisku (klipy se řadí za sebe - značka v nahrávce patří ke stisku, ne k chvíli, kdy na klip přijde řada).
     const pressedAt = Date.now();
     // Okénko a zvuk HNED při stisku ("Ukládám klip…") - dřív přišly až s hotovým souborem, i za 10 s.
@@ -2346,7 +2350,7 @@ class KineApp {
   }
 
   /** Jeden klip ze zásobníku (fronta klipů - viz onClipHotkey). `pending` = okénko, které už visí od stisku. */
-  private async saveClip(opts: { auto?: boolean; label?: string; voice?: VoicePhrase }, pressedAt: number, pending: ToastHandle | null): Promise<Clip | null> {
+  private async saveClip(opts: { auto?: boolean; label?: string; voice?: VoicePhrase; test?: boolean }, pressedAt: number, pending: ToastHandle | null): Promise<Clip | null> {
     {
       const s = this.settings.get();
       const toggleLabel = hotkeyLabel(s.toggleHotkey);
@@ -2363,13 +2367,15 @@ class KineApp {
       }
       const game = this.games.current();
       // Během nahrávání zápasu je každý klip zároveň značka v nahrávce (kapitola na Kine).
-      if (this.capture.recordingInfo()) {
+      if (this.capture.recordingInfo() && !opts.test) {
         this.recordingMarkers.push({ at: pressedAt, label: opts.label ?? this.t('markerClip', { n: this.recordingMarkers.length + 1 }) });
       }
       try {
         // Hlasem: vyslovený povel v klipu ztlumit (mikrofon na tu chvilku), když to hráč nevypnul.
         const micMute = opts.voice && s.voiceMuteCommand ? opts.voice : undefined;
-        const result = await this.capture.makeClip(this.effectiveClipSeconds(), this.settings.clipsDir(), game?.name ?? null, join(app.getPath('userData'), 'thumbs'), { micMute });
+        // Zkušební klip z průvodce je krátký - jen těch pár vteřin, co hráč zrovna zkoušel.
+        const length = opts.test ? Math.min(TEST_CLIP_SECONDS, this.effectiveClipSeconds()) : this.effectiveClipSeconds();
+        const result = await this.capture.makeClip(length, this.settings.clipsDir(), game?.name ?? null, join(app.getPath('userData'), 'thumbs'), { micMute });
         const baseTitle = defaultClipTitle(result.createdAt, game?.name ?? null, this.t('clipWord'));
         const clip: Clip = {
           id: randomUUID(),
@@ -2391,10 +2397,11 @@ class KineApp {
         this.library.add(clip);
         const seconds = Math.round(result.durationSeconds);
         const text = game ? this.t('toastClipSavedGame', { seconds, game: game.name }) : this.t('toastClipSaved', { seconds });
-        finish(opts.label ? `${text} · ${opts.label}` : text, 'ok', { notification: !s.toast, onClick: () => this.openSettings('clips') });
-        if (opts.label) log(`automatický klip: ${opts.label}`);
+        // Zkušební klip: klik na okénko nikam nevede (průvodce zůstane otevřený) a na Kine se sám nenahraje.
+        finish(opts.label ? `${text} · ${opts.label}` : text, 'ok', { notification: !s.toast, onClick: opts.test ? undefined : () => this.openSettings('clips') });
+        if (opts.label) log(`${opts.test ? 'zkušební' : 'automatický'} klip: ${opts.label}`);
         // Bez hry (režim "pořád"/"ručně") se po ničem nečeká - nabídnout hned podle nastavení.
-        if (!game && this.effectiveAfterGame() === 'auto') this.uploader.enqueue([{ clipId: clip.id, visibility: s.visibility }]);
+        if (!opts.test && !game && this.effectiveAfterGame() === 'auto') this.uploader.enqueue([{ clipId: clip.id, visibility: s.visibility }]);
         this.enforceStorageLimit();
         return clip;
       } catch (e) {
@@ -2428,6 +2435,53 @@ class KineApp {
     }
     this.rebuildTray();
     this.pushStatus();
+  }
+
+  /**
+   * Zkušební klip z průvodce: zapne zásobník (když neběží), nechá ho pár vteřin nahrávat (hráč
+   * mezitím něco řekne a pustí zvuk), uloží krátký klip a zásobník zase vypne. Hráč si ho hned
+   * přehraje - uvidí a uslyší, co se doopravdy ukládá.
+   */
+  private testing = false;
+  private testClipId: string | null = null;
+  async testClip(): Promise<Clip | null> {
+    if (this.testing) return null;
+    if (this.live.active()) throw new Error('test-live');
+    this.testing = true;
+    const startedAt = Date.now();
+    const wasOn = this.capture.state === 'on' || this.capture.state === 'starting';
+    try {
+      // Předchozí pokus pryč - v knihovně má být nejvýš jeden zkušební klip.
+      if (this.testClipId) this.discardTestClip(this.testClipId);
+      if (!wasOn) {
+        this.paused = false;
+        this.waitingForFirstGame = false;
+        await this.capture.start().catch(() => undefined);
+        this.pushStatus();
+      }
+      const until = Date.now() + 25000;
+      const ready = () => (this.capture.state as string) === 'on' && this.capture.bufferedSeconds() >= TEST_CLIP_WAIT && Date.now() - startedAt >= TEST_CLIP_WAIT * 1000;
+      while (Date.now() < until && !ready()) await new Promise((r) => setTimeout(r, 200));
+      if ((this.capture.state as string) !== 'on') throw new Error(this.capture.error || 'test-no-capture');
+      const clip = await this.onClipHotkey({ label: this.t('wizardTestLabel'), test: true });
+      this.testClipId = clip?.id ?? null;
+      return clip;
+    } finally {
+      this.testing = false;
+      if (!wasOn) await this.stopCapture('buffer-off').catch(() => undefined);
+      this.rebuildTray();
+      this.pushStatus();
+    }
+  }
+
+  /** Zkušební klip pryč nadobro (není to klip ze hry - v knihovně ani v koši nemá co dělat). */
+  discardTestClip(id: string): void {
+    // Jen klip, který průvodce sám natočil - nic jiného tudy smazat nejde.
+    if (id !== this.testClipId) return;
+    this.testClipId = null;
+    if (!this.library.get(id)) return;
+    this.library.remove(id);
+    this.library.purge(id);
   }
 
   // ---- nastavení ----------------------------------------------------------------
@@ -3555,17 +3609,18 @@ class KineApp {
     }
   }
 
-  aiKeyStatus(): { hasKey: boolean; canStore: boolean } {
+  aiKeyStatus(): { hasKey: boolean; canStore: boolean; watermark: boolean } {
     let canStore = false;
     try {
       canStore = safeStorage.isEncryptionAvailable() && !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text');
     } catch {
       canStore = false;
     }
-    return { hasKey: existsSync(this.aiKeyFile()) && this.aiKey() !== null, canStore };
+    // watermark: ve verzi zdarma dostane AI sestřih malý vodoznak Kine (okno to řekne předem).
+    return { hasKey: existsSync(this.aiKeyFile()) && this.aiKey() !== null, canStore, watermark: !this.hasClipsPlus() };
   }
 
-  setAiKey(key: string | null): { hasKey: boolean; canStore: boolean } {
+  setAiKey(key: string | null): { hasKey: boolean; canStore: boolean; watermark: boolean } {
     const clean = (key ?? '').trim();
     if (!clean) rmSync(this.aiKeyFile(), { force: true });
     else if (clean.length <= 400 && this.aiKeyStatus().canStore) writeFileSync(this.aiKeyFile(), safeStorage.encryptString(clean));
@@ -3599,7 +3654,10 @@ class KineApp {
         title: c.title,
         game: c.game ?? null,
         durationSeconds: c.durationSeconds,
-        lines: (doc?.lines ?? []).filter((l) => l.text.trim() !== '').map((l) => ({ t0: l.t0, t1: l.t1, who: names.get(l.speaker) ?? l.speaker, text: l.text })),
+        // Vtipná hláška ("*řev opic*") by AI mátla - dostane věcný popis: hlasitý hlas beze slov (smích, řev).
+        lines: (doc?.lines ?? [])
+          .filter((l) => l.text.trim() !== '')
+          .map((l) => (l.fx ? { t0: l.t0, t1: l.t1, who: 'sound', text: '(loud voices without clear words - laughing or shouting)' } : { t0: l.t0, t1: l.t1, who: names.get(l.speaker) ?? l.speaker, text: l.text })),
       });
     }
     return infos;
@@ -3658,7 +3716,7 @@ class KineApp {
 
   /** Plán (od AI nebo upravený hráčem) vystříhá a spojí do nového klipu. Všechno v počítači. */
   async aiRender(planRaw: unknown, opts: unknown): Promise<Clip> {
-    const o = (opts && typeof opts === 'object' ? opts : {}) as { subtitles?: unknown };
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { subtitles?: unknown; watermark?: unknown };
     const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
     const plan = sanitizeAiPlan(planRaw, known, 'local');
     if (!plan) throw new Error('ai-empty-plan');
@@ -3677,6 +3735,23 @@ class KineApp {
     const tmp = join(app.getPath('temp'), `kine-ai-${randomUUID()}`);
     mkdirSync(tmp, { recursive: true });
     const progress = (percent: number) => this.broadcast('clips:trimProgress', { id: 'ai', percent: Math.max(0, Math.min(100, Math.round(percent))) });
+    // Verze zdarma: malý vodoznak Kine v rohu (obrázek nakreslí okno; kdyby ho neposlalo, vezme se ikona appky).
+    let watermark: { file: string; width: number; height: number } | null = null;
+    if (!this.hasClipsPlus()) {
+      const raw = o.watermark instanceof Uint8Array ? o.watermark : o.watermark instanceof ArrayBuffer ? new Uint8Array(o.watermark) : null;
+      const isPng = !!raw && raw.length > 24 && raw.length < 2 * 1024 * 1024 && raw[0] === 0x89 && raw[1] === 0x50 && raw[2] === 0x4e && raw[3] === 0x47;
+      if (raw && isPng) {
+        const file = join(tmp, 'vodoznak.png');
+        writeFileSync(file, raw);
+        const view = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+        watermark = { file, width: Math.max(1, view.readUInt32BE(16)), height: Math.max(1, view.readUInt32BE(20)) };
+      } else if (existsSync(ICON_PNG)) watermark = { file: ICON_PNG, width: 1, height: 1 };
+    }
+    const watermarkFor = (clip: Clip): OverlayItem[] => {
+      if (!watermark) return [];
+      const box = aiWatermarkBox({ width: clip.width ?? 0, height: clip.height ?? 0 }, watermark);
+      return normalizeOverlays([{ kind: 'image', file: watermark.file, cx: box.cx, cy: box.cy, w: box.w, from: null, to: null }]);
+    };
     try {
       const parts: { file: string; durationSeconds: number }[] = [];
       let burnedAny = sources.some((c) => c.subsBurned === true);
@@ -3707,7 +3782,7 @@ class KineApp {
             audioTracks: clip.audioTracks,
             speed: 1,
             overlay: null,
-            overlays: [],
+            overlays: watermarkFor(clip),
             camera: this.cameraBakeFor(clip),
             pip: this.pipBakeFor(clip),
             firstAudioOnly: true,
@@ -3773,6 +3848,7 @@ class KineApp {
       people,
       profiles: this.subs.voices(),
       style: prev?.style ?? sanitizeSubStyle(s.subsStyle),
+      funny: s.subsFunny,
       names: { me: this.auth.current()?.username || this.t('subsMe'), voice: (n) => this.t('subsVoiceN', { n }), others: this.t('subsOthers') },
     });
     log(`titulky: ${basename(clip.file)} - ${built.doc.lines.length} řádků, mluvčí ${built.doc.speakers.length} (${language})`);
@@ -4130,6 +4206,106 @@ class KineApp {
    * Obrázek nebo GIF do klipu (překryv v úpravách): dialog, jen obrázky. Cesta se
    * zapamatuje - trimClip pak pustí jen soubory vybrané tudy, ne libovolnou cestu z okna.
    */
+  /**
+   * Videa z počítače do knihovny (záznam od kamaráda, starší nahrávka, cokoli k sestřihu nebo
+   * otitulkování). Soubor se zkopíruje do složky s klipy - originál zůstane, kde byl. MP4 a WebM
+   * jdou tak, jak jsou; ostatní (MOV, MKV, AVI) se přebalí do MP4, a když to nejde, převedou.
+   */
+  private importing = false;
+  /** Jen pro zkoušku celé appky (KINE_TEST): soubory místo dialogu, ať jde vyzkoušet i tlačítko v okně. */
+  testImportPaths: string[] | null = null;
+  async importVideos(): Promise<{ added: Clip[]; failed: string[]; noSpace: string[] }> {
+    if (this.importing) return { added: [], failed: [], noSpace: [] };
+    const forced = TEST_MODE ? this.testImportPaths : null;
+    const result = forced
+      ? { canceled: false, filePaths: forced }
+      : await dialog.showOpenDialog(this.settingsWindow ?? undefined!, {
+          properties: ['openFile', 'multiSelections'],
+          filters: [{ name: this.t('importFilter'), extensions: ['mp4', 'm4v', 'mov', 'mkv', 'webm', 'avi'] }],
+        });
+    if (result.canceled || result.filePaths.length === 0) return { added: [], failed: [], noSpace: [] };
+    this.importing = true;
+    const dir = this.settings.clipsDir();
+    mkdirSync(dir, { recursive: true });
+    const thumbsDir = join(app.getPath('userData'), 'thumbs');
+    mkdirSync(thumbsDir, { recursive: true });
+    const files = result.filePaths.slice(0, 50);
+    const sessionId = randomUUID();
+    const added: Clip[] = [];
+    const failed: string[] = [];
+    // Strop místa na klipy: video, které by se nevešlo, se nepřidá - jinak by kvůli němu úklid
+    // smazal starší klipy ze hry, a to by hráč nečekal.
+    const noSpace: string[] = [];
+    const limitGb = this.settings.get().storageLimitGb;
+    let used = limitGb ? this.library.listAll().reduce((sum, c) => sum + (c.sizeBytes > 0 ? c.sizeBytes : 0), 0) : 0;
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const src = files[i];
+        const name = basename(src);
+        this.broadcast('clips:importProgress', { index: i + 1, total: files.length, name });
+        let out = '';
+        try {
+          if (limitGb && used + statSync(src).size > limitGb * GB) {
+            noSpace.push(name);
+            log(`import: ${name} se nevejde do stropu ${limitGb} GB`);
+            continue;
+          }
+          const info = await probe(src);
+          if (!info.durationSeconds || !info.width || !info.height) throw new Error('not a video');
+          const ext = extname(src).toLowerCase();
+          // Co appka přehraje, jde tak, jak je; ostatní se přebalí nebo převede (HEVC z telefonu, zvuk AC-3, otočený obraz).
+          const how = importPlan(ext, info);
+          const now = new Date(Date.now() + i);
+          const stem = `${clipFileBase(now, null)} ${safeFilePart(basename(src, extname(src)), 60) || 'video'}`;
+          const outExt = how === 'copy' ? ext : '.mp4';
+          out = join(dir, `${stem}${outExt}`);
+          for (let n = 2; existsSync(out); n++) out = join(dir, `${stem} ${n}${outExt}`);
+          if (how === 'copy') await copyFile(src, out);
+          else {
+            const base = ['-loglevel', 'error', '-y', '-i', src, '-map', '0:v:0', '-map', '0:a?'];
+            const tail = ['-movflags', '+faststart', out];
+            const full = [...base, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', ...tail];
+            // Převod trvá zhruba tak dlouho jako video samo; hodinu na soubor, víc ne.
+            const convert = () => runFfmpeg(full, 3600000, { low: true });
+            if (how === 'transcode') await convert();
+            // Nejdřív jen přebalit (rychlé, beze ztráty); když obsah do MP4 nejde, převést.
+            else await runFfmpeg([...base, '-c:v', 'copy', ...(how === 'audio' ? ['-c:a', 'aac', '-b:a', '192k'] : ['-c:a', 'copy']), ...tail], 600000, { low: true }).catch(convert);
+          }
+          const done = await probe(out).catch(() => info);
+          const thumb = join(thumbsDir, `${basename(out, outExt)}.jpg`);
+          const thumbOk = await makeThumbnail(out, thumb, Math.min(1, (done.durationSeconds ?? 1) / 2));
+          const clip: Clip = {
+            id: randomUUID(),
+            file: out,
+            thumb: thumbOk ? thumb : null,
+            title: basename(src, extname(src)).replace(/\s+/g, ' ').trim().slice(0, 150) || name,
+            game: null,
+            createdAt: now.toISOString(),
+            durationSeconds: done.durationSeconds ?? info.durationSeconds,
+            sizeBytes: statSync(out).size,
+            width: done.width ?? info.width,
+            height: done.height ?? info.height,
+            sessionId,
+            upload: null,
+          };
+          this.library.add(clip);
+          added.push(clip);
+          used += clip.sizeBytes;
+          log(`import: ${name} -> ${basename(out)} (${clip.durationSeconds.toFixed(1)} s, ${how})`);
+        } catch (e) {
+          failed.push(name);
+          // Nedodělaný soubor po nepovedeném převodu ve složce s klipy nezůstane.
+          if (out) rmSync(out, { force: true });
+          log(`import: ${name} se nepovedl (${String((e as Error).message).split('\n').pop()?.slice(0, 200)})`);
+        }
+      }
+    } finally {
+      this.importing = false;
+    }
+    // Co se nepovedlo, jde s výsledkem (ne zprávou o průběhu - ta může do okna dorazit až po něm).
+    return { added, failed, noSpace };
+  }
+
   async pickOverlayImage(): Promise<{ file: string; kind: 'image' | 'gif'; name: string; url: string } | null> {
     const result = await dialog.showOpenDialog(this.settingsWindow ?? undefined!, {
       properties: ['openFile'],
@@ -4767,6 +4943,11 @@ class KineApp {
     ipc.handle('clips:clipNow', () => this.onClipHotkey());
     ipc.handle('clips:trim', (_e, id: string, opts: TrimIpcRequest) => this.trimClip(id, opts));
     ipc.handle('clips:pickOverlayImage', () => this.pickOverlayImage());
+    ipc.handle('clips:import', () => this.importVideos());
+    ipc.handle('wizard:testClip', () => this.testClip());
+    ipc.handle('wizard:discardTest', (_e, id: unknown) => {
+      if (typeof id === 'string') this.discardTestClip(id);
+    });
     // Titulky: rozpoznávání řeči běží v počítači (src/main/speech.ts), nic se nikam neposílá.
     ipc.handle('speech:status', () => this.speech.status());
     ipc.handle('speech:download', async () => {

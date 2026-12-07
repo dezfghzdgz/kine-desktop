@@ -1886,7 +1886,14 @@ export async function runTestDriver(kine: {
         running = !!(kine as any).capture.recordingInfo();
       }
       await sleep(1200);
-      const timer = await recWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.side-record.recording'); const t = b && b.querySelector('.rec-time'); return !!t && /^0:0[1-9]$/.test(t.textContent.trim()); })()`);
+      // Čas v tlačítku tiká jednou za vteřinu od chvíle, kdy se tlačítko vykreslilo - první tik může přijít
+      // až po téhle pauze (dřív zkouška občas přečetla ještě "0:00"). Proto chvíli počkat, až naskočí.
+      let timer = false;
+      for (let i = 0; i < 12 && !timer; i++) {
+        timer = await recWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.side-record.recording'); const t = b && b.querySelector('.rec-time'); return !!t && /^0:0[1-9]$/.test(t.textContent.trim()); })()`);
+        if (!timer) await sleep(250);
+      }
+      const timerText: string | null = await recWin.webContents.executeJavaScript(`document.querySelector('.side-record .rec-time')?.textContent ?? null`);
       await shot(recWin, 'settings-recording');
       // Klip během nahrávání = moment v nahrávce (značka, na Kine kapitola).
       const markedAt = Date.now();
@@ -1923,6 +1930,8 @@ export async function runTestDriver(kine: {
       result.recordingStopOnceOk = savingUi && savingStatus && recordingsAfterStop === 1 && !(kine as any).status().recordingSaving;
       const badge = await recWin.webContents.executeJavaScript(`!!document.querySelector('.clip .thumb .kind-badge') && !document.querySelector('.side-record.recording')`);
       result.recordingClip = rec ? { durationSeconds: rec.durationSeconds, title: rec.title, file: rec.file } : null;
+      // Dílčí výsledky zvlášť - když zkouška nahrávání spadne, je hned vidět na čem.
+      result.recordingParts = { started, running, timer, badge, timerText };
       // Ikona u hodin s červenou tečkou (pravý dolní roh) - zvětšená do souboru, ať se dá prohlédnout.
       const dotIcon = trayIcon((kine as any).appIcon(), true);
       const { width: dw, height: dh } = dotIcon.getSize();
@@ -2809,7 +2818,12 @@ export async function runTestDriver(kine: {
         await sleep(700);
         const after = kine.library.get('e2e-big');
         const afterInfo = existsSync(bigFile) ? await probe(bigFile) : null;
-        const doneUi = await cw.webContents.executeJavaScript(`!!document.querySelector('.storage-pill.done')`);
+        // Okno se o dokončení dozví zprávou a překreslí se - chvilku to trvá (pevná pauza občas nestačila).
+        let doneUi = false;
+        for (let i = 0; i < 12 && !doneUi; i++) {
+          doneUi = await cw.webContents.executeJavaScript(`!!document.querySelector('.storage-pill.done')`);
+          if (!doneUi) await sleep(250);
+        }
         await shot(cw, 'settings-clips-compressed');
         const leftovers = readdirSync((kine as any).settings.clipsDir()).filter((n) => /kine-small|kine-orig/.test(n));
         result.compress = { pill, panelInfo, sawRunning, finished, before, after: after?.sizeBytes, level: after?.compressed?.level, original: after?.compressed?.originalBytes, duration: afterInfo?.durationSeconds, doneUi, leftovers };
@@ -3057,6 +3071,144 @@ export async function runTestDriver(kine: {
       }
     }
 
+    // 0.21.0 - Kine AI s napodobeným serverem (skutečný ve zkoušce není): kartička souhlasu v Účtu
+    // (věk -> sdílení -> připraveno), AI sestřih přes Kine AI - appka vytáhne z klipů snímky a pošle je
+    // s přepisem, plán přijde zpátky a jde vyrenderovat - a po hodnocení odejde vzorek (jen se sdílením).
+    try {
+      const k = kine as any;
+      const real = { current: k.auth.current, aiState: k.kineApi.aiState, aiConsent: k.kineApi.aiConsent, aiDeleteData: k.kineApi.aiDeleteData, aiEdit: k.kineApi.aiEdit, aiSample: k.kineApi.aiSample };
+      const fake = { adult: false, share: false };
+      const stateOf = () => ({ adult: fake.adult, share: fake.share, plus: false, kineAi: { configured: true, allowed: fake.adult && fake.share, reason: !fake.adult ? 'adult' : !fake.share ? 'consent' : 'ok', limit: 5, used: 1 } });
+      let edit: any = null;
+      let sample: any = null;
+      k.auth.current = () => ({ id: 'e2e-user', username: 'e2e', usernameChosen: true, plan: 'free' });
+      k.kineApi.aiState = async () => stateOf();
+      k.kineApi.aiConsent = async (patch: { adult?: boolean; share?: boolean }) => {
+        if (typeof patch.adult === 'boolean') fake.adult = patch.adult;
+        if (typeof patch.share === 'boolean') fake.share = patch.share;
+        if (!fake.adult) fake.share = false;
+        return stateOf();
+      };
+      k.kineApi.aiDeleteData = async () => {
+        fake.share = false;
+        return { ...stateOf(), deleted: 2 };
+      };
+      k.kineApi.aiEdit = async (body: any) => {
+        edit = body;
+        return { plan: { title: 'AI edit kine', description: 'popis', hashtags: ['kine'], cuts: body.clips.slice(0, 2).map((c: any) => ({ clip: c.id, start: 0.5, end: 3, note: 'e2e' })) }, limit: 5, used: 2 };
+      };
+      k.kineApi.aiSample = async (body: any) => {
+        sample = body;
+        return { id: 'vzorek-e2e', uploads: { video: null, frames: null } };
+      };
+      const restore = () => {
+        k.auth.current = real.current;
+        Object.assign(k.kineApi, { aiState: real.aiState, aiConsent: real.aiConsent, aiDeleteData: real.aiDeleteData, aiEdit: real.aiEdit, aiSample: real.aiSample });
+      };
+      try {
+        kine.openSettings('account');
+        await sleep(600);
+        const kw = kine.settingsWindow!;
+        // Nové načtení okna: kartička si stav zjistí znovu (teď už od napodobeného serveru).
+        kw.webContents.reload();
+        await sleep(2500);
+        kine.openSettings('account');
+        await sleep(1200);
+        const js = (code: string) => kw.webContents.executeJavaScript(code);
+        const box = () => js(`(() => { const b = document.querySelector('.kine-ai-panel'); const a = b?.querySelector('.kine-ai-adult'); const s = b?.querySelector('.kine-ai-share'); return { adult: a ? a.checked : null, share: s ? s.checked : null, shareDisabled: s ? s.disabled : null, status: b?.querySelector('.kine-ai-status')?.textContent ?? '', note: b?.querySelector('.kine-ai-note')?.textContent ?? '', privacy: !!b?.querySelector('.kine-ai-privacy'), del: !!b?.querySelector('.kine-ai-delete') }; })()`);
+        const b0 = await box();
+        await js(`document.querySelector('.kine-ai-panel .kine-ai-adult').click()`);
+        await sleep(600);
+        const b1 = await box();
+        await js(`document.querySelector('.kine-ai-panel .kine-ai-share').click()`);
+        await sleep(600);
+        const b2 = await box();
+        await shot(kw, 'settings-account-kine-ai-on');
+        // AI sestřih přes Kine AI ze dvou čerstvých klipů (jsou nahoře v mřížce a jistě mají soubor).
+        const freshA: any = await kine.onClipHotkey();
+        await sleep(2500);
+        const freshB: any = await kine.onClipHotkey();
+        kine.openSettings('clips');
+        await sleep(1200);
+        const before = new Set(kine.library.list().map((c) => c.id));
+        await js(`(() => { for (const s of document.querySelectorAll('.filters select')) { if ([...s.options].some((o) => o.value === 'all') && s.value !== 'all') { s.value = 'all'; s.dispatchEvent(new Event('change')); } } return true; })()`);
+        await sleep(500);
+        // Po jednom a s pauzou: každý výběr mřížku překreslí (druhé tlačítko by mezitím bylo jiný prvek).
+        let picked = 0;
+        for (const id of [freshA?.id, freshB?.id]) {
+          if (await js(`(() => { const p = document.querySelector('.clips .clip[data-id="${id}"] .pick'); if (p) p.click(); return !!p; })()`)) picked += 1;
+          await sleep(300);
+        }
+        await sleep(500);
+        await js(`(() => { const b = document.querySelector('.selection-bar .sel-ai-more'); if (b) b.click(); return !!b; })()`);
+        await sleep(900);
+        const offered = await js(`(() => { const s = document.querySelector('.ai-dialog .ai-provider'); const o = s && s.querySelector('option[value="kine"]'); if (!o || o.disabled) return { ok: false, text: o ? o.textContent : null }; s.value = 'kine'; s.dispatchEvent(new Event('change')); return { ok: true, text: o.textContent }; })()`);
+        await sleep(900);
+        const ready = await js(`(() => ({ box: !!document.querySelector('.ai-dialog .ai-kine .kine-ai-box'), go: !!document.querySelector('.ai-dialog .ai-go:not(:disabled)'), privacy: document.querySelector('.ai-dialog .ai-privacy')?.textContent ?? '' }))()`);
+        await shot(kw, 'settings-ai-kine');
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-go'); if (b) b.click(); return !!b; })()`);
+        let planned: any = null;
+        for (let i = 0; i < 160 && !planned; i++) {
+          await sleep(500);
+          // Bez modelu řeči se appka zeptá - pokračovat bez něj.
+          await js(`(() => { const b = document.querySelector('.ai-dialog .ai-skip'); if (b) b.click(); return !!b; })()`);
+          const p = await js(`(() => { const d = document.querySelector('.ai-dialog'); const cuts = d ? d.querySelectorAll('.ai-cut').length : 0; return cuts > 0 ? { cuts, title: d.querySelector('.ai-title')?.value ?? '', text: d.textContent ?? '' } : (d?.querySelector('.ai-error')?.textContent ? { error: d.querySelector('.ai-error').textContent } : null); })()`);
+          if (p) planned = p;
+        }
+        const frames: any[] = edit ? edit.clips.flatMap((c: any) => c.frames ?? []) : [];
+        const sent = edit ? { clips: edit.clips.length, frames: frames.length, jpegs: frames.every((f) => typeof f.jpeg === 'string' && f.jpeg.startsWith('/9j/') && f.jpeg.length > 500), times: frames.every((f) => typeof f.t === 'number'), language: edit.language, target: edit.targetSeconds, bytes: JSON.stringify(edit).length } : null;
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
+        let made: any = null;
+        for (let i = 0; i < 160 && !made; i++) {
+          await sleep(500);
+          made = kine.library.list().find((c) => !before.has(c.id) && /AI edit kine/.test(c.title));
+        }
+        await sleep(700);
+        const rated = await js(`(() => { const f = document.querySelector('.ai-dialog .ai-feedback'); const down = f && f.querySelector('.ai-rate-down'); if (!down) return { feedback: !!f }; down.click(); const reason = document.querySelector('.ai-dialog .ai-reason'); if (reason) reason.click(); const out = { feedback: true, reasons: document.querySelectorAll('.ai-dialog .ai-reason').length, active: document.querySelectorAll('.ai-dialog .ai-reason.active').length }; return out; })()`);
+        await shot(kw, 'settings-ai-kine-done');
+        await js(`(() => { const b = [...document.querySelectorAll('.ai-dialog .ai-actions button')][0]; if (b) b.click(); return !!b; })()`);
+        for (let i = 0; i < 120 && !sample; i++) await sleep(500);
+        // Smazání sdílených dat v Účtu: sdílení se vypne a appka řekne, kolik vzorků zmizelo.
+        kine.openSettings('account');
+        await sleep(900);
+        await js(`(() => { const b = document.querySelector('.kine-ai-panel .kine-ai-delete'); if (b) b.click(); return !!b; })()`);
+        await sleep(300);
+        await js(`(() => { const b = document.querySelector('.kine-ai-panel .kine-ai-delete-yes'); if (b) b.click(); return !!b; })()`);
+        await sleep(700);
+        const b3 = await box();
+        result.kineAi = {
+          b0, b1, b2, b3, picked, offered, ready, planned: planned ? { cuts: planned.cuts, title: planned.title, error: planned.error, source: /picked by Kine AI/.test(planned.text ?? '') } : null, sent,
+          made: made ? `${made.durationSeconds} s` : null, rated,
+          sample: sample ? { provider: sample.provider, rating: sample.rating, reasons: sample.reasons, planAi: sample.planAi?.cuts?.length ?? null, planFinal: sample.planFinal?.cuts?.length ?? null, clips: sample.clips?.length ?? null, video: sample.video, frames: sample.frames, appVersion: sample.appVersion } : null,
+        };
+        result.kineAiOk =
+          b0.adult === false && b0.share === false && b0.shareDisabled === true && /18/.test(b0.status) && b0.privacy && b0.del &&
+          b1.adult === true && b1.shareDisabled === false && b1.share === false &&
+          b2.share === true && /ready/i.test(b2.status) && /1 of 5/.test(b2.status) &&
+          picked === 2 && offered.ok && ready.box && ready.go && /Kine server/.test(ready.privacy) &&
+          !!planned && planned.cuts === 2 && /picked by Kine AI/.test(planned.text ?? '') &&
+          !!sent && sent.clips === 2 && sent.frames >= 4 && sent.jpegs && sent.times && sent.target > 0 && sent.bytes < 3_800_000 &&
+          !!made && made.durationSeconds > 3 && rated.feedback && rated.reasons === 7 && rated.active === 1 &&
+          !!sample && sample.provider === 'kine' && sample.rating === -1 && sample.reasons.length === 1 && sample.planAi.cuts.length === 2 && sample.planFinal.cuts.length === 2 && sample.clips.length === 2 &&
+          !!sample.video && sample.video.bytes > 1000 && !!sample.frames && sample.frames.bytes > 1000 &&
+          b3.share === false && /2/.test(b3.note);
+        for (const c of [made, freshA, freshB]) {
+          if (!c?.id) continue;
+          k.library.remove(c.id);
+          k.library.purge(c.id);
+        }
+      } finally {
+        restore();
+        kine.settings.update({ aiProvider: 'local' });
+        // Okno zase bez napodobeného účtu (kartička i stav se načtou znovu).
+        kine.settingsWindow?.webContents.reload();
+        await sleep(2500);
+      }
+    } catch (e) {
+      result.kineAi = { error: (e as Error).stack ?? String(e) };
+      result.kineAiOk = false;
+    }
+
     // Průvodce jde spustit znovu z Appka -> O appce (kdo appku už má, jinak by nový krok nikdy neviděl).
     kine.openSettings('app:about');
     await sleep(700);
@@ -3106,20 +3258,27 @@ export async function runTestDriver(kine: {
         await shot(wiz, 'wizard-test');
         const captureKept = kine.capture.state === 'on';
         await next();
-        await sleep(700);
+        await sleep(900);
+        // 0.21.0 - krok Kine AI a sdílení dat je jen tam, kde Kine AI běží. Ve zkoušce neběží (server ji nemá),
+        // takže průvodce jde rovnou na konec; kartička je k vidění v Nastavení -> Účet a nic sama nezapíná.
         const after = await wiz.webContents.executeJavaScript(`({ done: document.querySelectorAll('.wizard .steps span.done').length, skip: !!document.querySelector('.wizard-skip'), test: !!document.querySelector('.wizard-test') })`);
         const discarded = !!testClip && !kine.library.get(testClip.id) && !existsSync(testClip.file);
-        result.wizard = { step, working, played, scrollKept, testClip: testClip ? `${testClip.title} · ${testClip.durationSeconds} s` : null, facts, captureKept, after, discarded };
+        kine.openSettings('account');
+        await sleep(900);
+        const aw = kine.settingsWindow;
+        const kineStep = aw && !aw.isDestroyed() ? await aw.webContents.executeJavaScript(`({ box: !!document.querySelector('.kine-ai-panel .kine-ai-box'), status: document.querySelector('.kine-ai-panel .kine-ai-status')?.textContent ?? '', inputs: document.querySelectorAll('.kine-ai-panel input').length })`) : { box: false, status: '', inputs: -1 };
+        if (aw && !aw.isDestroyed()) await shot(aw, 'settings-account-kine-ai');
+        result.wizard = { step, kineStep, working, played, scrollKept, testClip: testClip ? `${testClip.title} · ${testClip.durationSeconds} s` : null, facts, captureKept, after, discarded };
         result.wizardOk =
-          step.steps === 5 && step.done === 4 && step.see && step.hear === 2 && step.when === 3 && step.quality === 2 && step.test && step.skip && working && played && scrollKept && !!testClip &&
-          /test clip/i.test(testClip.title) && testClip.durationSeconds > 2 && testClip.durationSeconds < 13 && !testClip.upload && /\d+×\d+/.test(facts) && captureKept && after.done === 5 && !after.skip && !after.test && discarded;
+          step.steps === 6 && step.done === 4 && kineStep.box && kineStep.status.length > 5 && kineStep.inputs === 0 && step.see && step.hear === 2 && step.when === 3 && step.quality === 2 && step.test && step.skip && working && played && scrollKept && !!testClip &&
+          /test clip/i.test(testClip.title) && testClip.durationSeconds > 2 && testClip.durationSeconds < 13 && !testClip.upload && /\d+×\d+/.test(facts) && captureKept && after.done === 6 && !after.skip && !after.test && discarded;
       } catch (e) {
         result.wizard = { error: (e as Error).stack ?? String(e) };
         result.wizardOk = false;
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'importOk', 'watermarkOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'importOk', 'watermarkOk', 'kineAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

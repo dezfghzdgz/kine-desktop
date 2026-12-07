@@ -343,6 +343,14 @@ kbd {
 .wizard-test-video { width: 100%; max-height: 300px; border-radius: var(--radius-md, 10px); background: #000; display: block; }
 .wizard-test-working { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .wizard-test-ask { font-weight: 600; }
+/* ---------- Kine AI a sdílení dat ---------- */
+.kine-ai-box { gap: 10px; }
+.kine-ai-box .check { gap: 8px; }
+.kine-ai-status { display: flex; align-items: flex-start; gap: 6px; }
+.kine-ai-status.ok { color: var(--ok, #4ade80); }
+.ai-kine { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.ai-feedback { gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.ai-rate.active, .ai-reason.active { background-color: var(--press-tint); background-image: none; box-shadow: var(--press-glow); font-weight: 600; }
 .clips-import-note { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--panel); }
 
 /* ---------- Klipy (karty jako karty videí na webu) ---------- */

@@ -3,7 +3,7 @@ import type { AudioLevels, CaptureCommand, CaptureEvent, CaptureSourceOption, Cl
 import type { AngleInput, AngleProject } from '../shared/angles';
 import type { SubtitleDoc } from '../shared/subtitles';
 import type { SpeechStatus } from '../shared/speech';
-import type { AiPlan } from '../shared/aiEdit';
+import type { AiPlan, AiFeedback, KineAiState } from '../shared/aiEdit';
 
 /** Úhel pro okno Víc úhlů (jako angleEditor.AngleInfo). */
 type AngleInfo = AngleInput & { startedAt: number | null };
@@ -104,10 +104,16 @@ const kine = {
   /** Klíč k vlastní AI se jen ukládá (zašifrovaně) - zpátky do okna se nevrací. */
   aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean }> => ipcRenderer.invoke('ai:keyStatus'),
   aiSetKey: (key: string | null): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean }> => ipcRenderer.invoke('ai:setKey', key),
+  /** Kine AI (server Kine, vidí i obraz) a sdílení dat pro zlepšování AI: stav, souhlas, smazání, hodnocení po sestřihu. */
+  aiKineState: (): Promise<{ loggedIn: boolean; available: boolean; state: KineAiState | null }> => ipcRenderer.invoke('ai:kineState'),
+  aiKineConsent: (patch: { adult?: boolean; share?: boolean }): Promise<KineAiState> => ipcRenderer.invoke('ai:kineConsent', patch),
+  aiKineDelete: (): Promise<KineAiState & { deleted: number }> => ipcRenderer.invoke('ai:kineDelete'),
+  aiFeedback: (feedback: AiFeedback): Promise<void> => ipcRenderer.invoke('ai:feedback', feedback),
+  aiOpenPrivacy: (): Promise<void> => ipcRenderer.invoke('ai:openPrivacy'),
   /** Průvodce: zkušební klip (zásobník se na chvíli zapne) a jeho zahození. */
   testClip: (): Promise<Clip | null> => ipcRenderer.invoke('wizard:testClip'),
   discardTestClip: (id: string): Promise<void> => ipcRenderer.invoke('wizard:discardTest', id),
-  onAiProgress: (cb: (p: { stage: 'speech' | 'ai'; index: number; total: number }) => void) => on<{ stage: 'speech' | 'ai'; index: number; total: number }>('ai:progress', cb),
+  onAiProgress: (cb: (p: { stage: 'speech' | 'frames' | 'ai'; index: number; total: number }) => void) => on<{ stage: 'speech' | 'frames' | 'ai'; index: number; total: number }>('ai:progress', cb),
   /** Zapamatované hlasy (jen jména a barvy; otisky zůstávají v hlavním procesu). */
   voicesList: (): Promise<{ id: string; name: string; color: string; count: number }[]> => ipcRenderer.invoke('voices:list'),
   voicesDelete: (id: string | null): Promise<{ id: string; name: string; color: string; count: number }[]> => ipcRenderer.invoke('voices:delete', id),

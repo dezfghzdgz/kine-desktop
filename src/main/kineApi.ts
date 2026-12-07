@@ -1,4 +1,5 @@
 import type { LiveCloudflareSeen, Visibility } from '../shared/types';
+import { kineAiStateFrom, type KineAiState } from '../shared/aiEdit';
 
 /**
  * Volání na Kine (stejné cesty, jaké používá webová appka při nahrávání).
@@ -186,6 +187,15 @@ export type KineApi = {
   liveSetThumbnail(jpeg: Uint8Array): Promise<{ thumbnailUrl: string | null }>;
   /** Náhled přenosu zase jako snímek z vysílání. */
   liveRemoveThumbnail(): Promise<void>;
+  /** Kine AI a sdílení dat pro zlepšování AI: stav a souhlas přihlášeného hráče. */
+  aiState(): Promise<KineAiState>;
+  aiConsent(patch: { adult?: boolean; share?: boolean }): Promise<KineAiState>;
+  /** Vypne sdílení a smaže všechno, co hráč sdílel. */
+  aiDeleteData(): Promise<KineAiState & { deleted: number }>;
+  /** Plán střihů od Kine AI z přepisu a zmenšených snímků (stojí peníze - server hlídá limity). */
+  aiEdit(body: unknown, signal?: AbortSignal): Promise<{ plan: unknown; limit: number; used: number }>;
+  /** Vzorek pro zlepšování AI (jen se souhlasem); vrátí adresy, kam nahrát video a snímky. */
+  aiSample(body: unknown): Promise<{ id: string; uploads: { video: string | null; frames: string | null } }>;
 };
 
 const VISIBILITY_VALUES: readonly Visibility[] = ['public', 'subscribers', 'private'];
@@ -272,11 +282,45 @@ export function createKineApi(deps: {
     if (!token) throw new KineApiError('Nejsi přihlášený.', 401);
     const res = await fetchImpl(`${deps.siteUrl()}${path}`, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new KineApiError(typeof data?.error === 'string' ? data.error : `Kine odpověděla ${res.status}.`, res.status);
+    if (!res.ok) throw new KineApiError(typeof data?.error === 'string' ? data.error : `Kine odpověděla ${res.status}.`, res.status, false, typeof data?.code === 'string' ? data.code : null);
     return data;
   }
 
+  /** Adresa pro nahrání souboru vzorku: jen https a jen úložiště Supabase (jinam appka nic nepošle). */
+  const uploadUrl = (v: unknown): string | null => {
+    const url = (v as { url?: unknown } | null)?.url;
+    if (typeof url !== 'string') return null;
+    try {
+      const u = new URL(url);
+      return u.protocol === 'https:' && /\.supabase\.co$/i.test(u.hostname) && u.pathname.startsWith('/storage/v1/object/upload/sign/') ? u.toString() : null;
+    } catch {
+      return null;
+    }
+  };
+
   return {
+    async aiState() {
+      return kineAiStateFrom(await get('/api/desktop/ai-consent'));
+    },
+    async aiConsent(patch) {
+      return kineAiStateFrom(await post('/api/desktop/ai-consent', { ...(typeof patch.adult === 'boolean' ? { adult: patch.adult } : {}), ...(typeof patch.share === 'boolean' ? { share: patch.share } : {}) }, 20000));
+    },
+    async aiDeleteData() {
+      const token = await deps.getToken();
+      if (!token) throw new KineApiError('Nejsi přihlášený.', 401);
+      const res = await fetchImpl(`${deps.siteUrl()}/api/desktop/ai-consent`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60000) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new KineApiError(typeof data?.error === 'string' ? data.error : `Kine odpověděla ${res.status}.`, res.status, false, typeof data?.code === 'string' ? data.code : null);
+      return { ...kineAiStateFrom(data), deleted: Number.isFinite(Number(data?.deleted)) ? Math.max(0, Math.round(Number(data.deleted))) : 0 };
+    },
+    async aiEdit(body, signal) {
+      const data = await post('/api/desktop/ai-edit', body, 75000, signal);
+      return { plan: data?.plan ?? null, limit: Number(data?.limit) || 0, used: Number(data?.used) || 0 };
+    },
+    async aiSample(body) {
+      const data = await post('/api/desktop/ai-sample', body, 30000);
+      return { id: typeof data?.id === 'string' ? data.id : '', uploads: { video: uploadUrl(data?.uploads?.video), frames: uploadUrl(data?.uploads?.frames) } };
+    },
     siteUrl: deps.siteUrl,
     async searchGifs(query, offset = 0) {
       const params = new URLSearchParams({ q: query.trim().slice(0, 100), offset: String(Math.max(0, Math.min(200, Math.round(offset)))) });

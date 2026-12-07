@@ -886,6 +886,42 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.21.0
+
+Kine AI, která vidí i obraz, a dobrovolné sdílení dat pro zlepšování AI. Patří k webu Kine 0155
+(routy `/api/desktop/ai-consent`, `/api/desktop/ai-edit`, `/api/desktop/ai-sample`); dokud na
+webu není klíč poskytovatele AI, appka Kine AI nenabízí a nic z toho se neděje.
+
+- **Kine AI** (AI sestřih -> Kdo vybírá momenty -> *Kine AI (vidí i obraz)*): appka pošle na
+  server Kine přepis řeči s časy a zmenšené snímky z vybraných klipů (nejvýš 64, delší strana
+  384 px, celý požadavek pod 1 MB u šesti půlminutových klipů) a server je předá poskytovateli AI.
+  Zpátky přijde plán střihů - bere se jako cizí data (`sanitizeAiPlan`), jde upravit a video se
+  dál stříhá jen v počítači. Snímky se tahají z klíčových snímků videa (`aiClipFrames`
+  v src/main/main.ts: vteřina na klip místo pěti), rozdělují podle délky klipů (`framePlan`)
+  a když by byly moc velké, proředí se (`fitFrames`).
+- **Kdo ji smí použít ("vstupenka")**: zdarma ten, kdo sdílí data pro zlepšování AI; s Klipy Plus
+  i bez sdílení. Vždy je potřeba potvrdit věk 18+ (podmínky poskytovatelů AI). Rozhoduje server,
+  ne appka - appka jen ukazuje stav a denní limit.
+- **Sdílení dat** (dobrovolné, výchozí vypnuto; Nastavení -> Účet -> Kine AI a sdílení dat,
+  průvodce krok 5 ze 6 - jen když Kine AI na serveru běží - a přímo v okně AI sestřihu; všude
+  ta samá kartička, src/renderer/kineAiPanel.ts):
+  po AI sestřihu se pošle plán od AI, plán po úpravách hráče, hodnocení, přepis, zmenšené snímky
+  zdrojových klipů a zmenšená kopie výsledku (delší strana 854 px, nejvýš 5 minut a 40 MB).
+  Posílá se na pozadí a jen když sdílení potvrdí server (`aiFeedback`). Vypnout jde stejně
+  snadno jako zapnout; **Smazat moje sdílená data** smaže ze serveru všechno odeslané.
+  Klipování, titulky, hlasy a sestřih bez AI dál běží jen v počítači a nic neposílají.
+- **Hodnocení po sestřihu**: palec nahoru / dolů a u palce dolů důvod (špatné momenty, moc
+  dlouhé, střihy uprostřed věty...). Ukazuje se jen se zapnutým sdílením - jinak by nebylo kam
+  ho poslat.
+- **Soubory vzorku** jdou rovnou do soukromého úložiště na podepsanou adresu; appka nahrává jen
+  na `https://*.supabase.co/storage/v1/object/upload/sign/...` (src/main/kineApi.ts).
+- Testy: unit `kineAiStateFrom`, `framePlan`, `splitJpegStream`, `fitFrames`, klient Kine
+  (stav, souhlas, smazání, chyba s kódem, adresy pro nahrání); e2e `kineAiOk` (s napodobeným
+  serverem: kartička souhlasu věk -> sdílení -> připraveno, snímky z klipů v požadavku, plán,
+  render, hodnocení, odeslaný vzorek se zmenšeným videem, smazání dat), `wizardOk` (šest kroků,
+  bez Kine AI na serveru se její krok přeskočí a kartička v Účtu nic nenabízí), `recordingParts`
+  (dílčí výsledky zkoušky nahrávání; čekání na první tik časovače a na hotové zmenšování).
+
 ## Novinky 0.20.0
 
 Čtyři věci kolem toho, aby první klip i AI sestřih dopadly tak, jak hráč čeká:

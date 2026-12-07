@@ -89,7 +89,7 @@ import { GameEvents } from './gameEvents';
 import { KNOWN_GAMES } from './gamesParse';
 import { Auth } from './auth';
 import { checkSiteMove } from './siteMove';
-import { createKineApi, type KineApi, type GifHit } from './kineApi';
+import { createKineApi, KineApiError, type KineApi, type GifHit } from './kineApi';
 import { UPLOAD_ERROR_LINK, UPLOAD_ERROR_LOGIN, Uploader } from './uploader';
 import { Toast, type ToastHandle, type ToastOptions } from './toast';
 import {
@@ -116,7 +116,7 @@ import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './ed
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
 import { SubtitleStore } from './subtitleStore';
-import { AI_MAX_CLIPS, AI_TARGETS, aiAnswerText, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox } from '../shared/aiEdit';
+import { AI_MAX_CLIPS, AI_TARGETS, aiAnswerText, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
@@ -3692,6 +3692,30 @@ class KineApp {
     const target = (AI_TARGETS as readonly number[]).includes(s.aiTargetSeconds) ? s.aiTargetSeconds : 60;
     const title = this.aiDefaultTitle(infos);
     const clips = infos.map((c) => ({ id: c.id, title: c.title, durationSeconds: c.durationSeconds }));
+    if (s.aiProvider === 'kine') {
+      // Kine AI: přepis a zmenšené snímky jdou na server Kine a ten je předá poskytovateli AI.
+      // Video samo neodchází - stříhá se tady. Kdo smí a kolikrát, hlídá server.
+      if (!this.auth.current()) throw new Error('ai-kine-login');
+      this.broadcast('ai:progress', { stage: 'frames', index: 1, total: 1 });
+      const frames = await this.aiFrames(infos, AI_FRAME_BUDGET);
+      this.lastAiFrames = frames;
+      this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
+      let answer: { plan: unknown };
+      try {
+        answer = await this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, clips: infos.map((c) => ({ ...c, frames: frames.find((f) => f.id === c.id)?.frames ?? [] })) });
+      } catch (e) {
+        if (e instanceof KineApiError) {
+          log(`AI sestřih: Kine AI odpověděla ${e.status} ${e.code ?? ''}`);
+          throw new Error(`ai-kine-${e.code ?? e.status}`);
+        }
+        throw new Error(`ai-unreachable: ${(e as Error).message.slice(0, 120)}`);
+      }
+      const plan = sanitizeAiPlan(answer.plan, infos, 'kine');
+      if (!plan) throw new Error('ai-bad-answer');
+      if (!plan.title) plan.title = title;
+      log(`AI sestřih: plán od Kine AI - ${plan.cuts.length} střihů, ${frames.reduce((n, c) => n + c.frames.length, 0)} snímků`);
+      return { plan, clips };
+    }
     if (s.aiProvider !== 'own') return { plan: localPlan(infos, target, title), clips };
     if (!s.aiOwnUrl || !s.aiOwnModel || !aiUrlAllowed(s.aiOwnUrl)) throw new Error('ai-not-set');
     this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
@@ -3712,6 +3736,179 @@ class KineApp {
     if (!plan.title) plan.title = title;
     log(`AI sestřih: plán od vlastní AI - ${plan.cuts.length} střihů`);
     return { plan, clips };
+  }
+
+  // ---- Kine AI a sdílení dat pro zlepšování AI ------------------------------------------------------
+
+  /** Snímky z posledního požadavku na Kine AI - sdílený vzorek je pak nemusí tahat z videa znovu. */
+  private lastAiFrames: { id: string; frames: { t: number; jpeg: string }[] }[] | null = null;
+
+  private kineAiAvailable: { at: number; site: string; value: boolean } | null = null;
+
+  /**
+   * Co o Kine AI ví okno: je hráč přihlášený, běží Kine AI vůbec (i pro nepřihlášeného - z veřejné
+   * konfigurace Kine, ať appka nenabízí něco, co ještě není) a stav souhlasu.
+   */
+  async aiKineInfo(): Promise<{ loggedIn: boolean; available: boolean; state: KineAiState | null }> {
+    const loggedIn = !!this.auth.current();
+    const state = loggedIn ? await this.aiKineState() : null;
+    if (state) return { loggedIn, available: state.kineAi.configured, state };
+    const site = this.settings.get().siteUrl;
+    const cached = this.kineAiAvailable;
+    if (cached && cached.site === site && Date.now() - cached.at < 10 * 60 * 1000) return { loggedIn, available: cached.value, state: null };
+    let value = false;
+    try {
+      const res = await this.kineFetch(`${site}/api/desktop/config`, { signal: AbortSignal.timeout(8000) });
+      value = res.ok && ((await res.json().catch(() => null)) as { kineAi?: unknown } | null)?.kineAi === true;
+    } catch {
+      value = false;
+    }
+    this.kineAiAvailable = { at: Date.now(), site, value };
+    return { loggedIn, available: value, state: null };
+  }
+
+  /** Stav Kine AI a souhlasu; null = hráč není přihlášený nebo Kine neodpovídá. */
+  async aiKineState(): Promise<KineAiState | null> {
+    if (!this.auth.current()) return null;
+    try {
+      return await this.kineApi.aiState();
+    } catch (e) {
+      log(`Kine AI: stav se nepodařilo zjistit (${(e as Error).message})`);
+      return null;
+    }
+  }
+
+  /** Potvrzení věku a zapnutí / vypnutí sdílení dat. Chyba se vrací oknu (ať neukáže, že je uloženo, když není). */
+  async aiKineConsent(raw: unknown): Promise<KineAiState> {
+    const o = (raw && typeof raw === 'object' ? raw : {}) as { adult?: unknown; share?: unknown };
+    const state = await this.kineApi.aiConsent({ ...(typeof o.adult === 'boolean' ? { adult: o.adult } : {}), ...(typeof o.share === 'boolean' ? { share: o.share } : {}) });
+    log(`Kine AI: souhlas uložen (věk ${state.adult ? 'ano' : 'ne'}, sdílení ${state.share ? 'ano' : 'ne'})`);
+    return state;
+  }
+
+  /** Vypne sdílení a smaže ze serveru všechno, co hráč sdílel. */
+  async aiKineDelete(): Promise<KineAiState & { deleted: number }> {
+    const state = await this.kineApi.aiDeleteData();
+    this.lastAiFrames = null;
+    log(`Kine AI: sdílená data smazána (${state.deleted} vzorků)`);
+    return state;
+  }
+
+  /**
+   * Zmenšené snímky z jednoho klipu (JPEG, delší strana 384 px), jeden za `step` vteřin.
+   * Nejdřív jen z klíčových snímků (ffmpeg nemusí dekódovat celé video - u 30s klipu vteřina
+   * místo pěti, u hodinového záznamu minuty místo desítek minut). Video s řídkými klíčovými
+   * snímky by tak dalo pořád ten samý obrázek - pak se vezme pomalejší, přesná cesta.
+   */
+  private async aiClipFrames(file: string, step: number, count: number): Promise<{ t: number; jpeg: string }[]> {
+    const run = (keyframesOnly: boolean) =>
+      new Promise<string[]>((resolve) => {
+        const scale = `scale='if(gt(iw,ih),${AI_FRAME_LONG_SIDE},-2)':'if(gt(iw,ih),-2,${AI_FRAME_LONG_SIDE})'`;
+        const child = spawnFfmpeg(
+          ['-loglevel', 'error', ...(keyframesOnly ? ['-skip_frame', 'nokey'] : []), '-ss', (step / 2).toFixed(3), '-i', file, '-an', '-vf', `fps=1/${step},${scale}`, '-frames:v', String(count), '-q:v', '7', '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'],
+          { low: true }
+        );
+        const chunks: Buffer[] = [];
+        let size = 0;
+        child.stdout?.on('data', (d: Buffer) => {
+          size += d.length;
+          if (size <= 24 * 1024 * 1024) chunks.push(d);
+        });
+        const timer = setTimeout(() => child.kill(), keyframesOnly ? 60000 : 300000);
+        child.on('close', () => {
+          clearTimeout(timer);
+          resolve(splitJpegStream(Buffer.concat(chunks)).slice(0, count).map((p) => Buffer.from(p).toString('base64')));
+        });
+        child.on('error', () => {
+          clearTimeout(timer);
+          resolve([]);
+        });
+      });
+    let frames = await run(true);
+    if (new Set(frames).size < Math.max(1, Math.ceil(count / 2))) frames = await run(false);
+    const out: { t: number; jpeg: string }[] = [];
+    frames.forEach((jpeg, i) => {
+      // Stejný obrázek dvakrát po sobě (statická scéna, řídké klíčové snímky) AI nic neřekne - jen by stál peníze.
+      if (i > 0 && jpeg === frames[i - 1]) return;
+      out.push({ t: Math.round((step / 2 + i * step) * 100) / 100, jpeg });
+    });
+    return out;
+  }
+
+  /** Snímky ze všech vybraných klipů, rozdělené podle délky; dohromady se musí vejít do požadavku. */
+  private async aiFrames(infos: AiClipInfo[], budget: number): Promise<{ id: string; frames: { t: number; jpeg: string }[] }[]> {
+    const out: { id: string; frames: { t: number; jpeg: string }[] }[] = [];
+    for (const p of framePlan(infos, budget)) {
+      const clip = this.library.get(p.id);
+      out.push({ id: p.id, frames: clip && existsSync(clip.file) ? await this.aiClipFrames(clip.file, p.step, p.count) : [] });
+    }
+    return fitFrames(out);
+  }
+
+  /**
+   * Po AI sestřihu: hodnocení a vzorek pro zlepšování AI - JEN když má hráč sdílení dat zapnuté
+   * (ptá se serveru, ne okna). Posílá plán od AI, plán po úpravách, hodnocení, přepis, zmenšené
+   * snímky zdrojových klipů a zmenšenou kopii výsledného videa. Běží na pozadí; když se to
+   * nepovede, hráče to neobtěžuje.
+   */
+  async aiFeedback(raw: unknown): Promise<void> {
+    const o = (raw && typeof raw === 'object' ? raw : {}) as { rating?: unknown; reasons?: unknown; planAi?: unknown; planFinal?: unknown; clipId?: unknown };
+    const state = await this.aiKineState();
+    if (!state || !state.adult || !state.share) return;
+    const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
+    const planFinal = sanitizeAiPlan(o.planFinal, known, 'local');
+    if (!planFinal) return;
+    const sourceRaw = (o.planFinal as { source?: unknown } | null)?.source;
+    const provider = sourceRaw === 'kine' || sourceRaw === 'own' ? sourceRaw : 'local';
+    const planAi = sanitizeAiPlan(o.planAi, known, 'local');
+    const ids = [...new Set([...planFinal.cuts, ...(planAi?.cuts ?? [])].map((c) => c.clip))];
+    const tmp = join(app.getPath('temp'), `kine-sample-${randomUUID()}.mp4`);
+    try {
+      const infos = await this.aiClipInfos(ids, false);
+      const cached = this.lastAiFrames;
+      const frames = cached && ids.every((id) => cached.some((c) => c.id === id)) ? cached.filter((c) => ids.includes(c.id)) : await this.aiFrames(infos, 48);
+      const framesJson = Buffer.from(JSON.stringify({ clips: frames }));
+      const hasFrames = frames.some((c) => c.frames.length > 0) && framesJson.length <= 4 * 1024 * 1024;
+      // Zmenšená kopie výsledku (delší strana nejvýš 854 px, 24 snímků, mono zvuk) - pár MB na minutu.
+      const result = typeof o.clipId === 'string' ? this.library.get(o.clipId) : null;
+      let video: { bytes: number; seconds: number } | null = null;
+      if (result && existsSync(result.file)) {
+        const seconds = Math.min(result.durationSeconds, AI_SAMPLE_MAX_VIDEO_SECONDS);
+        const ok = await runFfmpeg(
+          ['-loglevel', 'error', '-y', '-i', result.file, '-t', seconds.toFixed(2), '-map', '0:v:0', '-map', '0:a:0?', '-vf', "scale='if(gt(iw,ih),min(854,iw),-2)':'if(gt(iw,ih),-2,min(854,ih))',fps=24", '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '31', '-maxrate', '900k', '-bufsize', '1800k', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '64k', '-ac', '1', '-movflags', '+faststart', tmp],
+          600000,
+          { low: true }
+        ).then(() => true, () => false);
+        const bytes = ok && existsSync(tmp) ? statSync(tmp).size : 0;
+        if (bytes > 0 && bytes <= AI_SAMPLE_MAX_VIDEO_BYTES) video = { bytes, seconds };
+      }
+      const rating = o.rating === 1 || o.rating === -1 ? o.rating : 0;
+      const reasons = (Array.isArray(o.reasons) ? o.reasons : []).filter((r): r is string => typeof r === 'string' && (AI_FEEDBACK_REASONS as readonly string[]).includes(r));
+      const slim = (plan: AiPlan) => ({ title: plan.title, cuts: plan.cuts });
+      const sample = await this.kineApi.aiSample({
+        appVersion: app.getVersion(),
+        language: this.settings.get().lang,
+        provider,
+        rating,
+        reasons,
+        planAi: planAi ? slim(planAi) : null,
+        planFinal: slim(planFinal),
+        clips: infos,
+        video,
+        frames: hasFrames ? { bytes: framesJson.length } : null,
+      });
+      const put = async (url: string, body: Buffer, type: string) => {
+        const res = await net.fetch(url, { method: 'PUT', headers: { 'content-type': type, 'x-upsert': 'true' }, body: body as unknown as BodyInit, signal: AbortSignal.timeout(300000) });
+        if (!res.ok) throw new Error(`nahrání ${res.status}`);
+      };
+      if (sample.uploads.frames && hasFrames) await put(sample.uploads.frames, framesJson, 'application/json');
+      if (sample.uploads.video && video) await put(sample.uploads.video, readFileSync(tmp), 'video/mp4');
+      log(`AI vzorek odeslán (${sample.id.slice(0, 8)}, hodnocení ${rating}, snímky ${hasFrames ? 'ano' : 'ne'}, video ${video ? `${Math.round(video.bytes / 1024)} kB` : 'ne'})`);
+    } catch (e) {
+      log(`AI vzorek se nepodařilo odeslat (${String((e as Error).message).slice(0, 160)})`);
+    } finally {
+      rmSync(tmp, { force: true });
+    }
   }
 
   /** Plán (od AI nebo upravený hráčem) vystříhá a spojí do nového klipu. Všechno v počítači. */
@@ -4972,6 +5169,17 @@ class KineApp {
     ipc.handle('ai:preview', (_e, ids: unknown) => this.aiPreview(Array.isArray(ids) ? ids.map(String) : []));
     ipc.handle('ai:render', (_e, plan: unknown, opts: unknown) => this.aiRender(plan, opts));
     ipc.handle('ai:keyStatus', () => this.aiKeyStatus());
+    ipc.handle('ai:kineState', () => this.aiKineInfo());
+    ipc.handle('ai:kineConsent', (_e, patch: unknown) => this.aiKineConsent(patch));
+    ipc.handle('ai:kineDelete', () => this.aiKineDelete());
+    // Vzorek se chystá a nahrává na pozadí - okno na něj nečeká.
+    ipc.handle('ai:feedback', (_e, feedback: unknown) => {
+      void this.aiFeedback(feedback);
+    });
+    ipc.handle('ai:openPrivacy', () => {
+      // Zásady jsou veřejná stránka webu Kine - v prohlížeči hráče (appka mluví jen s oficiálním Kine).
+      void shell.openExternal(`${this.settings.get().siteUrl.replace(/\/+$/, '')}/privacy`);
+    });
     ipc.handle('ai:setKey', (_e, key: unknown) => this.setAiKey(typeof key === 'string' ? key : null));
     ipc.handle('voices:list', () => this.subs.voiceList());
     ipc.handle('voices:delete', (_e, id: unknown) => {

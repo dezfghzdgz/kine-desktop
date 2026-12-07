@@ -1,14 +1,17 @@
 /**
  * AI sestřih - okno: nastavení (kdo navrhuje střihy, délka, titulky), návrh plánu, jeho úprava
- * a vyrenderování. Plán navrhne appka sama (bez AI), nebo vlastní AI hráče; ta dostane jen
- * text (přepis řeči s časy) - co přesně, si tu jde nechat ukázat. Video se stříhá v počítači.
+ * a vyrenderování. Plán navrhne appka sama (bez AI), vlastní AI hráče (dostane jen text - přepis
+ * řeči s časy), nebo Kine AI na serveru Kine, která vidí i obraz (přepis a zmenšené snímky; jen
+ * s potvrzeným věkem a buď se sdílením dat, nebo s Klipy Plus). Video se vždy stříhá v počítači.
+ * Po hotovém videu jde sestřih ohodnotit - odešle se jen tomu, kdo má sdílení dat zapnuté.
  */
 import type { Clip, Settings } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import type { SpeechStatus } from '../shared/speech';
-import { AI_TARGETS, planSeconds, type AiCut, type AiPlan } from '../shared/aiEdit';
+import { AI_FEEDBACK_REASONS, AI_TARGETS, planSeconds, type AiCut, type AiFeedback, type AiFeedbackReason, type AiPlan } from '../shared/aiEdit';
 import { clear, errorText, h } from './ui';
 import { icon } from './icons';
+import { createKineAiBox, type KineAiApi, type KineAiInfo } from './kineAiPanel';
 
 type T = (key: Key, vars?: Record<string, string | number>) => string;
 type PlanResult = { plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] };
@@ -22,7 +25,11 @@ export type AiEditApi = {
   watermark?: () => Promise<Uint8Array | null>;
   keyStatus: () => Promise<KeyStatus>;
   setKey: (key: string | null) => Promise<KeyStatus>;
-  onProgress: (cb: (p: { stage: 'speech' | 'ai'; index: number; total: number }) => void) => () => void;
+  onProgress: (cb: (p: { stage: 'speech' | 'frames' | 'ai'; index: number; total: number }) => void) => () => void;
+  /** Kine AI a sdílení dat (stav, souhlas, smazání, zásady) - bez něj okno Kine AI nenabízí. */
+  kine?: KineAiApi;
+  /** Hodnocení a vzorek po hotovém sestřihu; hlavní proces ho pošle jen se zapnutým sdílením dat. */
+  feedback?: (feedback: AiFeedback) => Promise<void>;
   onRenderProgress: (cb: (p: { id: string; percent: number }) => void) => () => void;
   speechStatus: () => Promise<SpeechStatus>;
   speechDownload: () => Promise<SpeechStatus>;
@@ -54,13 +61,46 @@ export function openAiEdit(deps: {
   let made: Clip | null = null;
   let closed = false;
   let missingMb = 0;
+  // Kine AI: co o ní appka ví (přihlášení, jestli běží, souhlas) a kartička se souhlasem.
+  let kine: KineAiInfo | null = null;
+  const kineBox = api.kine
+    ? createKineAiBox({
+        t,
+        api: api.kine,
+        onChange: (info) => {
+          kine = info;
+          if (state === 'options') syncKine();
+        },
+      })
+    : null;
+  // Plán tak, jak ho navrhla AI (než ho hráč upravil), a hodnocení výsledku.
+  let planAi: AiPlan | null = null;
+  let rating: -1 | 0 | 1 = 0;
+  const reasons = new Set<AiFeedbackReason>();
+  let feedbackSent = false;
+  /** Tlačítko "Navrhnout střihy" a výběr poskytovatele podle stavu Kine AI - bez překreslení celého okna (kartička by ztratila rozepsaný stav). */
+  function syncKine(): void {
+    const option = box.querySelector('.ai-provider option[value="kine"]') as HTMLOptionElement | null;
+    if (option) {
+      option.disabled = !kine?.available;
+      option.textContent = kine?.available ? t('aiProviderKineOn') : t('aiProviderKine');
+    }
+    const go = box.querySelector('.ai-go') as HTMLButtonElement | null;
+    const select = box.querySelector('.ai-provider') as HTMLSelectElement | null;
+    if (go && select) go.disabled = select.value === 'kine' && !kine?.state?.kineAi.allowed;
+  }
+  function sendFeedback(): void {
+    if (feedbackSent || !made || !result || !api.feedback || !kine?.state?.share) return;
+    feedbackSent = true;
+    void api.feedback({ rating, reasons: rating === -1 ? [...reasons] : [], planAi, planFinal: result.plan, clipId: made.id }).catch(() => undefined);
+  }
 
   const overlay = h('div', { class: 'overlay ai-overlay', onclick: (e: Event) => e.target === overlay && state !== 'rendering' && close() });
   const box = h('div', { class: 'player-box ai-dialog', role: 'dialog', 'aria-modal': 'true' });
   overlay.append(box);
   const offProgress = api.onProgress((p) => {
     if (state !== 'working') return;
-    workText = p.stage === 'speech' ? t('aiWorkSpeech', { index: p.index, total: p.total }) : t('aiWorkAi');
+    workText = p.stage === 'speech' ? t('aiWorkSpeech', { index: p.index, total: p.total }) : p.stage === 'frames' ? t('aiWorkFrames') : t('aiWorkAi');
     const el = box.querySelector('.ai-work-text');
     if (el) el.textContent = workText;
   });
@@ -85,6 +125,8 @@ export function openAiEdit(deps: {
     offRender();
     offSpeech();
     if (state === 'working') void api.cancelSpeech();
+    // Hotový sestřih: hodnocení (i žádné) a vzorek odejdou při zavření - jen se zapnutým sdílením dat.
+    if (state === 'done') sendFeedback();
     overlay.remove();
     document.removeEventListener('keydown', onKey, true);
   }
@@ -98,6 +140,20 @@ export function openAiEdit(deps: {
 
   const failText = (e: unknown): string => {
     const raw = e instanceof Error ? e.message : String(e);
+    const kineCode = /ai-kine-([a-z0-9-]+)/.exec(raw)?.[1];
+    if (kineCode) {
+      const key: Key =
+        kineCode === 'login' || kineCode === '401' ? 'kineAiLogin'
+        : kineCode === 'adult' ? 'kineAiNeedAdult'
+        : kineCode === 'consent' ? 'kineAiNeedShare'
+        : kineCode === 'quota' ? 'kineAiQuota'
+        : kineCode === 'busy' || kineCode === 'rate' ? 'kineAiBusy'
+        : kineCode === 'not-configured' || kineCode === 'not-ready' ? 'kineAiNotReady'
+        : kineCode === 'update-required' ? 'kineAiUpdate'
+        : kineCode === 'ai-bad-answer' ? 'aiErrorAnswer'
+        : 'kineAiFailed';
+      return t(key, { limit: kine?.state?.kineAi.limit ?? 0, plan: t('planClips') });
+    }
     if (/ai-not-set/.test(raw)) return t('aiErrorNotSet');
     if (/ai-http-401|ai-http-403/.test(raw)) return t('aiErrorKey');
     if (/ai-http-(\d+)/.test(raw)) return t('aiErrorHttp', { status: raw.match(/ai-http-(\d+)/)![1] });
@@ -116,6 +172,11 @@ export function openAiEdit(deps: {
     try {
       result = await api.plan(ids, { skipSpeech });
       if (closed) return;
+      // Kopie návrhu, než ho hráč začne upravovat - rozdíl proti konečnému plánu je to nejcennější, co se AI může naučit.
+      planAi = JSON.parse(JSON.stringify(result.plan)) as AiPlan;
+      rating = 0;
+      reasons.clear();
+      feedbackSent = false;
       state = 'plan';
     } catch (e) {
       if (closed) return;
@@ -127,6 +188,8 @@ export function openAiEdit(deps: {
       } else {
         error = /cancelled/.test(raw) ? '' : failText(e);
         state = 'options';
+        // Server mohl změnit názor (limit, souhlas) - kartička ať ukazuje pravdu.
+        if (/ai-kine-/.test(raw)) void kineBox?.refresh();
       }
     }
     render();
@@ -172,8 +235,9 @@ export function openAiEdit(deps: {
   function optionsView(): HTMLElement[] {
     const s = deps.settings();
     const provider = h('select', { class: 'ai-provider' }) as HTMLSelectElement;
-    provider.append(h('option', { value: 'local' }, t('aiProviderLocal')), h('option', { value: 'own' }, t('aiProviderOwn')), h('option', { value: 'kine', disabled: true }, t('aiProviderKine')));
-    provider.value = s.aiProvider === 'own' ? 'own' : 'local';
+    provider.append(h('option', { value: 'local' }, t('aiProviderLocal')), h('option', { value: 'own' }, t('aiProviderOwn')), h('option', { value: 'kine', disabled: !kine?.available }, kine?.available ? t('aiProviderKineOn') : t('aiProviderKine')));
+    // Kine AI zůstane vybraná jen tam, kde opravdu běží (jinak zpátky na appku bez AI).
+    provider.value = s.aiProvider === 'own' ? 'own' : s.aiProvider === 'kine' && kineBox && kine?.available ? 'kine' : 'local';
     provider.addEventListener('change', () => {
       deps.saveSettings({ aiProvider: provider.value as Settings['aiProvider'] });
       render();
@@ -217,8 +281,9 @@ export function openAiEdit(deps: {
         )
       );
     }
+    if (provider.value === 'kine' && kineBox) out.push(h('div', { class: 'ai-kine' }, kineBox.el));
     out.push(
-      h('div', { class: 'hint ai-privacy' }, provider.value === 'own' ? t('aiPrivacyOwn') : t('aiPrivacyLocal')),
+      h('div', { class: 'hint ai-privacy' }, provider.value === 'own' ? t('aiPrivacyOwn') : provider.value === 'kine' ? t('aiPrivacyKine') : t('aiPrivacyLocal')),
       ...(provider.value === 'own'
         ? [
             h('button', { class: 'small quiet ai-show', onclick: async () => { previewText = await api.preview(ids).catch((e) => failText(e)); render(); } }, icon('eye', 12), t('aiShowSent')),
@@ -228,7 +293,7 @@ export function openAiEdit(deps: {
       ...(error ? [h('div', { class: 'hint ai-error', style: 'color:var(--danger)' }, error)] : []),
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
         h('button', { class: 'small quiet', onclick: close }, t('close')),
-        h('button', { class: 'small primary ai-go', onclick: () => void makePlan() }, icon('sparkle', 14), t('aiMakePlan'))
+        h('button', { class: 'small primary ai-go', disabled: provider.value === 'kine' && !kine?.state?.kineAi.allowed, onclick: () => void makePlan() }, icon('sparkle', 14), t('aiMakePlan'))
       )
     );
     return out;
@@ -281,7 +346,7 @@ export function openAiEdit(deps: {
     drawCuts();
     return [
       h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiTitle')), title),
-      h('div', { class: 'row', style: 'gap:10px;align-items:center' }, total, h('span', { class: 'faint' }, r.plan.source === 'own' ? t('aiSourceOwn') : t('aiSourceLocal'))),
+      h('div', { class: 'row', style: 'gap:10px;align-items:center' }, total, h('span', { class: 'faint' }, r.plan.source === 'own' ? t('aiSourceOwn') : r.plan.source === 'kine' ? t('aiSourceKine') : t('aiSourceLocal'))),
       list,
       // Verze zdarma: říct předem, že ve videu bude malý vodoznak.
       ...(keyStatus.watermark ? [h('div', { class: 'hint ai-watermark' }, t('aiWatermarkNote', { plan: t('planClips') }))] : []),
@@ -306,11 +371,41 @@ export function openAiEdit(deps: {
             h('button', { class: 'small quiet ai-copy', onclick: () => void navigator.clipboard.writeText(text) }, icon('clipboard', 12), t('aiCopy')),
           ]
         : []),
+      // Hodnocení: jen když má hráč zapnuté sdílení dat - jinak by ho appka neměla kam poslat.
+      ...(kine?.state?.share && api.feedback ? [feedbackView()] : []),
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
         h('button', { class: 'small quiet', onclick: close }, t('close')),
         h('button', { class: 'small primary ai-open', onclick: () => { const clip = made; close(); if (clip) deps.onDone(clip); } }, icon('play', 14), t('aiOpen'))
       ),
     ];
+  }
+
+  function feedbackView(): HTMLElement {
+    const el = h('div', { class: 'ai-feedback stack' });
+    const draw = () => {
+      clear(el);
+      const thumb = (value: 1 | -1) =>
+        h(
+          'button',
+          { class: `small ai-rate ${value === 1 ? 'ai-rate-up' : 'ai-rate-down'} ${rating === value ? 'active' : 'quiet'}`, 'aria-pressed': String(rating === value), title: t(value === 1 ? 'aiRateGood' : 'aiRateBad'), onclick: () => { rating = rating === value ? 0 : value; draw(); } },
+          icon(value === 1 ? 'thumbUp' : 'thumbDown', 15),
+          t(value === 1 ? 'aiRateGood' : 'aiRateBad')
+        );
+      el.append(h('div', { class: 'row', style: 'gap:8px;align-items:center;flex-wrap:wrap' }, h('span', { class: 'faint' }, t('aiRateTitle')), thumb(1), thumb(-1)));
+      if (rating === -1) {
+        const labels: Record<AiFeedbackReason, Key> = { moments: 'aiReasonMoments', long: 'aiReasonLong', short: 'aiReasonShort', cuts: 'aiReasonCuts', order: 'aiReasonOrder', subtitles: 'aiReasonSubtitles', other: 'aiReasonOther' };
+        el.append(
+          h(
+            'div',
+            { class: 'row ai-reasons', style: 'gap:6px;flex-wrap:wrap' },
+            ...AI_FEEDBACK_REASONS.map((r) => h('button', { class: `small ai-reason ${reasons.has(r) ? 'active' : 'quiet'}`, 'aria-pressed': String(reasons.has(r)), onclick: () => { if (reasons.has(r)) reasons.delete(r); else reasons.add(r); draw(); } }, t(labels[r])))
+          )
+        );
+      }
+      el.append(h('p', { class: 'hint', style: 'margin:0' }, t('aiRateHint')));
+    };
+    draw();
+    return el;
   }
 
   function render(): void {
@@ -341,5 +436,16 @@ export function openAiEdit(deps: {
     keyStatus = k;
     if (state === 'options' || state === 'plan') render();
   });
-  if (!deps.options) void makePlan();
+  // Bez tří teček se rovnou navrhuje - Kine AI ale jen když ji server opravdu dovolí; jinak nejdřív nastavení s kartičkou.
+  if (!deps.options) {
+    if (deps.settings().aiProvider === 'kine' && kineBox) {
+      state = 'options';
+      render();
+      void kineBox.refresh().then(() => {
+        if (closed || state !== 'options') return;
+        if (kine?.state?.kineAi.allowed) void makePlan();
+        else render();
+      });
+    } else void makePlan();
+  }
 }

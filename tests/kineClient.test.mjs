@@ -106,3 +106,52 @@ test2('víc úhlů: id videa z odkazu na Kine (watch / embed / samotné id), jin
   assert2.equal(kineVideoIdFrom('https://www.playkine.com/channel/abc'), null);
   assert2.equal(kineVideoIdFrom('nesmysl'), null);
 });
+
+test('Kine AI: stav, souhlas, smazání, chyba s kódem a adresy pro nahrání jen do úložiště', async () => {
+  const { createKineApi, KineApiError } = await import('../dist/esm/kineApi.js');
+  const calls = [];
+  const state = { adult: true, share: true, plus: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 1 } };
+  const api = createKineApi({
+    siteUrl: () => 'https://www.playkine.com',
+    getToken: async () => 'token',
+    fetchImpl: async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : null, auth: init.headers?.Authorization });
+      const path = new URL(String(url)).pathname;
+      if (path === '/api/desktop/ai-consent' && init.method === 'DELETE') return new Response(JSON.stringify({ ...state, share: false, deleted: 3 }), { status: 200 });
+      if (path === '/api/desktop/ai-consent') return new Response(JSON.stringify(state), { status: 200 });
+      if (path === '/api/desktop/ai-edit') return new Response(JSON.stringify({ error: 'Kine AI teď nejde použít.', code: 'quota', limit: 5, used: 5 }), { status: 429 });
+      if (path === '/api/desktop/ai-sample')
+        return new Response(
+          JSON.stringify({
+            id: 'vzorek-1',
+            uploads: {
+              video: { url: 'https://abcdefgh.supabase.co/storage/v1/object/upload/sign/ai-data/vzorek-1/video.mp4?token=x' },
+              // Adresa mimo úložiště (podvržená odpověď) - appka tam nic nepošle.
+              frames: { url: 'https://evil.example.com/storage/v1/object/upload/sign/ai-data/vzorek-1/frames.json?token=x' },
+            },
+          }),
+          { status: 200 }
+        );
+      return new Response('{}', { status: 404 });
+    },
+  });
+  assert.deepEqual(await api.aiState(), state);
+  assert.equal((await api.aiConsent({ share: true, adult: undefined })).share, true);
+  assert.deepEqual(calls.at(-1).body, { share: true });
+  assert.equal(calls.at(-1).auth, 'Bearer token');
+  const gone = await api.aiDeleteData();
+  assert.equal(gone.deleted, 3);
+  assert.equal(gone.share, false);
+  assert.equal(calls.at(-1).method, 'DELETE');
+  await assert.rejects(api.aiEdit({ clips: [] }), (e) => e instanceof KineApiError && e.status === 429 && e.code === 'quota');
+  const sample = await api.aiSample({ planFinal: {} });
+  assert.equal(sample.id, 'vzorek-1');
+  assert.match(sample.uploads.video, /^https:\/\/abcdefgh\.supabase\.co\/storage\/v1\/object\/upload\/sign\/ai-data\//);
+  assert.equal(sample.uploads.frames, null);
+  // Bez přihlášení se na Kine vůbec nevolá.
+  const before = calls.length;
+  const anon = createKineApi({ siteUrl: () => 'https://www.playkine.com', getToken: async () => null, fetchImpl: async () => { calls.push({}); return new Response('{}'); } });
+  await assert.rejects(anon.aiState());
+  await assert.rejects(anon.aiSample({}));
+  assert.equal(calls.length, before);
+});

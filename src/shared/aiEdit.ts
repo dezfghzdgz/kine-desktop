@@ -251,3 +251,103 @@ export function aiWatermarkBox(frame: { width: number; height: number }, image: 
   return { cx: (mx + wPx / 2) / fw, cy: (my + wPx / ratio / 2) / fh, w: wPx / fw };
 }
 
+
+// ---- Kine AI (server Kine, vidí i obraz) a sdílení dat pro zlepšování AI ---------------------------
+
+/** Proč Kine AI (ne)jde použít - říká server (web Kine: lib/kineAi.ts). */
+export type KineAiReason = 'ok' | 'not-configured' | 'adult' | 'consent' | 'quota' | 'busy';
+export type KineAiState = {
+  /** Hráč potvrdil, že mu je 18 (podmínka poskytovatelů AI). */
+  adult: boolean;
+  /** Sdílení dat pro zlepšování AI je zapnuté. */
+  share: boolean;
+  plus: boolean;
+  kineAi: { configured: boolean; allowed: boolean; reason: KineAiReason; limit: number; used: number };
+};
+
+const KINE_AI_REASONS: readonly KineAiReason[] = ['ok', 'not-configured', 'adult', 'consent', 'quota', 'busy'];
+
+/** Odpověď serveru o stavu Kine AI - jako cizí data (co nesedí, je "nenastaveno"). */
+export function kineAiStateFrom(data: unknown): KineAiState {
+  const d = (data && typeof data === 'object' ? data : {}) as Record<string, any>;
+  const k = (d.kineAi && typeof d.kineAi === 'object' ? d.kineAi : {}) as Record<string, any>;
+  const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+  const configured = k.configured === true;
+  const reason: KineAiReason = KINE_AI_REASONS.includes(k.reason) ? k.reason : 'not-configured';
+  return {
+    adult: d.adult === true,
+    share: d.share === true && d.adult === true,
+    plus: d.plus === true,
+    kineAi: { configured, allowed: configured && k.allowed === true && reason === 'ok', reason, limit: count(k.limit), used: count(k.used) },
+  };
+}
+
+/** Kolik zmenšených snímků jde Kine AI nejvýš (víc by neprošlo velikostí požadavku) a jak velké. */
+export const AI_FRAME_BUDGET = 64;
+export const AI_FRAME_LONG_SIDE = 384;
+/** Tělo požadavku na Kine AI - server pustí 4,2 MB, rezerva na přepis. */
+export const AI_KINE_MAX_FRAME_CHARS = 3_300_000;
+
+/**
+ * Rozdělí snímky mezi klipy podle délky: každý klip aspoň dva (když to rozpočet dovolí),
+ * nejhustěji jeden za 2 vteřiny. `step` = rozestup snímků; první je v půlce prvního rozestupu.
+ */
+export function framePlan(clips: readonly { id: string; durationSeconds: number }[], budget = AI_FRAME_BUDGET): { id: string; step: number; count: number }[] {
+  const usable = clips.filter((c) => c.durationSeconds > 0.5);
+  if (usable.length === 0 || budget <= 0) return [];
+  const total = usable.reduce((sum, c) => sum + c.durationSeconds, 0);
+  const min = budget >= usable.length * 2 ? 2 : 1;
+  const out = usable.slice(0, budget).map((c) => {
+    const want = Math.round((c.durationSeconds / total) * budget);
+    const count = Math.max(min, Math.min(want, Math.max(1, Math.floor(c.durationSeconds / 2))));
+    return { id: c.id, count, step: 0 };
+  });
+  // Součet nesmí přes rozpočet: ubírat tam, kde je snímků nejvíc.
+  let sum = out.reduce((s, c) => s + c.count, 0);
+  while (sum > budget) {
+    const most = out.reduce((a, b) => (b.count > a.count ? b : a));
+    if (most.count <= 1) break;
+    most.count -= 1;
+    sum -= 1;
+  }
+  for (const c of out) c.step = Math.round((usable.find((u) => u.id === c.id)!.durationSeconds / c.count) * 1000) / 1000;
+  return out;
+}
+
+/** Proud JPEGů za sebou (ffmpeg -f image2pipe -c:v mjpeg) rozdělí na jednotlivé obrázky. */
+export function splitJpegStream(data: Uint8Array): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  let start = -1;
+  for (let i = 0; i + 1 < data.length; i++) {
+    if (data[i] !== 0xff) continue;
+    const marker = data[i + 1];
+    if (marker === 0xd8 && start < 0) start = i;
+    else if (marker === 0xd9 && start >= 0) {
+      out.push(data.subarray(start, i + 2));
+      start = -1;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * Když jsou snímky dohromady moc velké, vyřadí se z každého klipu každý druhý (a znovu, dokud
+ * se nevejdou) - radši míň snímků ze všech klipů než žádné z posledních.
+ */
+export function fitFrames<T extends { jpeg: string }>(clips: { id: string; frames: T[] }[], maxChars = AI_KINE_MAX_FRAME_CHARS): { id: string; frames: T[] }[] {
+  let out = clips.map((c) => ({ id: c.id, frames: [...c.frames] }));
+  const size = () => out.reduce((sum, c) => sum + c.frames.reduce((s, f) => s + f.jpeg.length, 0), 0);
+  for (let round = 0; round < 6 && size() > maxChars; round++) out = out.map((c) => ({ id: c.id, frames: c.frames.length > 1 ? c.frames.filter((_, i) => i % 2 === 0) : c.frames }));
+  if (size() > maxChars) out = out.map((c) => ({ id: c.id, frames: [] }));
+  return out;
+}
+
+/** Důvody u palce dolů (stejný seznam zná server). */
+export const AI_FEEDBACK_REASONS = ['moments', 'long', 'short', 'cuts', 'order', 'subtitles', 'other'] as const;
+export type AiFeedbackReason = (typeof AI_FEEDBACK_REASONS)[number];
+export type AiFeedback = { rating: -1 | 0 | 1; reasons: AiFeedbackReason[]; planAi: AiPlan | null; planFinal: AiPlan; clipId: string | null };
+
+/** Zmenšené video výsledku pro sdílený vzorek: nejvýš tolik bajtů a vteřin (delší se zkrátí). */
+export const AI_SAMPLE_MAX_VIDEO_BYTES = 40 * 1024 * 1024;
+export const AI_SAMPLE_MAX_VIDEO_SECONDS = 300;

@@ -1,7 +1,7 @@
 // AI sestřih (src/shared/aiEdit.ts): plán bez AI, zadání pro AI (jen text), kontrola toho, co AI vrátí.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aiAnswerText, aiApiKind, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, planSeconds, sanitizeAiPlan, AI_MAX_CUTS, aiWatermarkBox } from '../dist/esm/aiEdit.js';
+import { aiAnswerText, aiApiKind, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, planSeconds, sanitizeAiPlan, AI_MAX_CUTS, aiWatermarkBox, framePlan, splitJpegStream, fitFrames, kineAiStateFrom, AI_FRAME_BUDGET } from '../dist/esm/aiEdit.js';
 
 const clips = [
   { id: 'a', title: 'Golf · klip 1', game: 'Minigolf Party', durationSeconds: 30, lines: [{ t0: 12, t1: 18, who: 'Hráč', text: 'Ty jsi mi sebral poslední život!' }, { t0: 18, t1: 22, who: 'Hlas 1', text: 'hahaha to je dobrý' }] },
@@ -98,3 +98,49 @@ test('vodoznak ve verzi zdarma: malý, vlevo nahoře, celý v obraze', () => {
   const icon = aiWatermarkBox({ width: 1920, height: 1080 }, { width: 256, height: 256 });
   assert.ok(Math.abs(icon.w * 1920 - 54) < 0.5);
 });
+
+test('Kine AI: stav ze serveru jako cizí data', () => {
+  const ok = kineAiStateFrom({ adult: true, share: true, plus: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 2 } });
+  assert.deepEqual(ok, { adult: true, share: true, plus: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 2 } });
+  // Sdílení bez potvrzeného věku neplatí; "allowed" bez důvodu ok neplatí; nesmysly = nenastaveno.
+  assert.equal(kineAiStateFrom({ adult: false, share: true }).share, false);
+  assert.equal(kineAiStateFrom({ kineAi: { configured: true, allowed: true, reason: 'consent' } }).kineAi.allowed, false);
+  assert.deepEqual(kineAiStateFrom('<html>').kineAi, { configured: false, allowed: false, reason: 'not-configured', limit: 0, used: 0 });
+  assert.equal(kineAiStateFrom({ kineAi: { configured: true, reason: 'hack', limit: -5, used: 'x' } }).kineAi.reason, 'not-configured');
+});
+
+test('Kine AI: snímky se dělí podle délky klipů a nikdy nepřesáhnou rozpočet', () => {
+  const plan = framePlan([{ id: 'a', durationSeconds: 30 }, { id: 'b', durationSeconds: 30 }, { id: 'c', durationSeconds: 600 }]);
+  assert.equal(plan.reduce((s, c) => s + c.count, 0) <= AI_FRAME_BUDGET, true);
+  assert.deepEqual(plan.map((c) => c.id), ['a', 'b', 'c']);
+  assert.ok(plan[0].count >= 2 && plan[2].count > plan[0].count * 5);
+  for (const c of plan) assert.ok(c.step >= 2, `${c.id}: nejhustěji jeden snímek za 2 s (${c.step})`);
+  // Krátký klip: nejvýš jeden snímek za 2 vteřiny, ale aspoň dva.
+  assert.deepEqual(framePlan([{ id: 'x', durationSeconds: 5 }]), [{ id: 'x', count: 2, step: 2.5 }]);
+  // Víc klipů než rozpočet: po jednom snímku, jen kolik se vejde.
+  const many = framePlan(Array.from({ length: 30 }, (_, i) => ({ id: 'c' + i, durationSeconds: 20 })), 10);
+  assert.equal(many.length, 10);
+  assert.ok(many.every((c) => c.count === 1));
+  assert.deepEqual(framePlan([]), []);
+  assert.deepEqual(framePlan([{ id: 'z', durationSeconds: 0 }]), []);
+});
+
+test('Kine AI: proud JPEGů z ffmpeg se rozdělí na obrázky; moc velké snímky se proředí', () => {
+  const jpg = (n) => Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, ...Array.from({ length: n }, (_, i) => (i % 7 === 0 ? 0xff : 0x11)).flatMap((b) => (b === 0xff ? [0xff, 0x00] : [b])), 0xff, 0xd9]);
+  const a = jpg(40);
+  const b = jpg(90);
+  const parts = splitJpegStream(Uint8Array.from([...a, ...b]));
+  assert.equal(parts.length, 2);
+  assert.deepEqual([...parts[0]], [...a]);
+  assert.deepEqual([...parts[1]], [...b]);
+  assert.deepEqual(splitJpegStream(Uint8Array.from([1, 2, 3])), []);
+  assert.equal(splitJpegStream(a.subarray(0, a.length - 2)).length, 0, 'nedokončený obrázek se nepočítá');
+  const f = (n) => Array.from({ length: n }, (_, i) => ({ t: i, jpeg: 'x'.repeat(100) }));
+  const same = fitFrames([{ id: 'a', frames: f(4) }], 1000);
+  assert.equal(same[0].frames.length, 4);
+  const thin = fitFrames([{ id: 'a', frames: f(8) }, { id: 'b', frames: f(2) }], 600);
+  assert.deepEqual(thin.map((c) => c.frames.length), [4, 1]);
+  assert.deepEqual(thin[0].frames.map((x) => x.t), [0, 2, 4, 6]);
+  assert.deepEqual(fitFrames([{ id: 'a', frames: f(1) }], 10).map((c) => c.frames.length), [0]);
+});
+

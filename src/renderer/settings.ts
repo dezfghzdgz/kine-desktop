@@ -22,6 +22,7 @@ import { VOICE_COMMANDS, VOICE_PHRASE_TEXT, type VoiceCommandId } from '../share
 import { VOICE_CUSTOM_MAX, VOICE_ENROLL_SECONDS, VOICE_ENROLL_TAKES, newCustomId, normalizePhraseText } from '../shared/voiceCustom';
 import { VoiceTap } from './voiceTap';
 import { drawWatermark, openSocialExport } from './socialExport';
+import { createKineAiBox, type KineAiApi } from './kineAiPanel';
 import { openAngleEditor } from './angles';
 import { validateUsername } from '../shared/username';
 
@@ -2336,8 +2337,12 @@ function renderTab() {
       return renderGames();
     case 'upload':
       return renderUpload();
-    case 'account':
-      return renderAccount();
+    case 'account': {
+      // Účet a pod ním to, co se k účtu váže: Kine AI a sdílení dat (souhlas drží server u účtu).
+      const account = renderAccount();
+      account.append(kineAiPanel());
+      return account;
+    }
     case 'app':
       return renderApp();
   }
@@ -5196,6 +5201,37 @@ async function importVideos() {
   }
 }
 
+/** Kine AI a sdílení dat: volání do hlavního procesu (stav a souhlas drží server Kine u účtu). */
+const kineAiApi: KineAiApi = {
+  info: () => kine.aiKineState(),
+  consent: (patch) => kine.aiKineConsent(patch),
+  remove: () => kine.aiKineDelete(),
+  openPrivacy: () => void kine.aiOpenPrivacy(),
+};
+
+/**
+ * Kartička Kine AI pro Nastavení a průvodce - jedna a ta samá (překreslení okna ji jen přesune,
+ * nezakládá znovu a neptá se serveru pokaždé). Po přihlášení / odhlášení se načte znovu.
+ */
+let kineAiBox: ReturnType<typeof createKineAiBox> | null = null;
+let kineAiBoxFor: string | null = null;
+function kineAiBoxEl(): HTMLElement {
+  const account = status.account?.username ?? '';
+  if (!kineAiBox) {
+    kineAiBox = createKineAiBox({ t, api: kineAiApi });
+    kineAiBoxFor = account;
+  } else if (kineAiBoxFor !== account) {
+    kineAiBoxFor = account;
+    void kineAiBox.refresh();
+  }
+  return kineAiBox.el;
+}
+
+/** Nastavení -> Účet -> Kine AI a sdílení dat: co se posílá, souhlas (jde kdykoli vypnout), smazání odeslaného. */
+function kineAiPanel(): HTMLElement {
+  return h('div', { class: 'panel stack kine-ai-panel' }, ...panelTitle('sparkle', t('kineAiTitle'), { id: 'kineAi' }), kineAiBoxEl());
+}
+
 /** AI sestřih z vybraných klipů (src/renderer/aiEditDialog.ts). */
 function openAiEditFor(ids: string[], options: boolean) {
   if (ids.length === 0) return;
@@ -5217,6 +5253,8 @@ function openAiEditFor(ids: string[], options: boolean) {
       speechDownload: () => kine.speechDownload(),
       onSpeechProgress: (cb) => kine.onSpeechProgress(cb),
       cancelSpeech: () => kine.subsCancel(),
+      kine: kineAiApi,
+      feedback: (feedback) => kine.aiFeedback(feedback),
       // Verze zdarma: stejná pilulka Kine jako u exportu na sítě (jméno účtu, jinak adresa webu).
       watermark: () =>
         new Promise<Uint8Array | null>((resolve) => {
@@ -6157,7 +6195,7 @@ function renderAbout(embedded = false) {
 
 // ---- průvodce ------------------------------------------------------------------------------
 
-const WIZARD_STEPS = 5;
+const WIZARD_STEPS = 6;
 
 /** Zkušební klip v průvodci: stav a jednou vytvořený přehrávač (překreslení ho nesmí pustit od začátku). */
 let wizardTest: { state: 'idle' | 'working' | 'ready' | 'failed'; clip?: Clip; error?: string; video?: HTMLVideoElement } = { state: 'idle' };
@@ -6226,6 +6264,8 @@ function wizardTestPanel(): HTMLElement {
 
 function renderWizard() {
   const step = wizardStep ?? 0;
+  // Stav Kine AI zjistit dřív, než na její krok dojde řada (jestli běží, pozná appka i bez přihlášení).
+  kineAiBoxEl();
   const steps = h('div', { class: 'steps' }, ...Array.from({ length: WIZARD_STEPS }, (_, i) => h('span', { class: i <= step ? 'done' : '' })));
   // Přeskočit jde kdykoli - všechno z průvodce je i v Nastavení.
   const skip = () => {
@@ -6343,7 +6383,32 @@ function renderWizard() {
         'div',
         { class: 'spread' },
         h('button', { class: 'quiet', onclick: go(2) }, t('back')),
-        h('button', { class: 'primary wizard-next', onclick: () => { wizardDropTest(); wizardStep = 4; if (settings.onboarded) render(); else update({ onboarded: true }); } }, t('next'))
+        h('button', {
+          class: 'primary wizard-next',
+          onclick: () => {
+            // Krok Kine AI jen tam, kde Kine AI opravdu běží - jinak by průvodce zdržoval něčím, co ještě není.
+            if (kineAiBox?.info()?.available === false) {
+              wizardDropTest();
+              wizardStep = 5;
+              if (settings.onboarded) render();
+              else update({ onboarded: true });
+            } else go(4)();
+          },
+        }, t('next'))
+      )
+    );
+  } else if (step === 4) {
+    // Kine AI a sdílení dat: dobrovolné, hned při prvním spuštění - ať se nikdo nediví, co appka posílá.
+    // Stejná kartička jako v Nastavení; bez přihlášení nebo dokud Kine AI neběží, jen řekne, jak na tom je.
+    box.append(
+      h('h1', {}, t('wizardStepKineAi')),
+      h('p', { class: 'dim' }, t('wizardKineAiIntro')),
+      h('div', { class: 'panel stack wizard-kine-ai' }, kineAiBoxEl()),
+      h(
+        'div',
+        { class: 'spread' },
+        h('button', { class: 'quiet', onclick: go(3) }, t('back')),
+        h('button', { class: 'primary wizard-next', onclick: () => { wizardStep = 5; if (settings.onboarded) render(); else update({ onboarded: true }); } }, t('next'))
       )
     );
   } else {

@@ -1,7 +1,7 @@
 // AI sestřih (src/shared/aiEdit.ts): plán bez AI, zadání pro AI (jen text), kontrola toho, co AI vrátí.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aiAnswerText, aiApiKind, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, planSeconds, sanitizeAiPlan, AI_MAX_CUTS, aiWatermarkBox, framePlan, splitJpegStream, fitFrames, kineAiStateFrom, AI_FRAME_BUDGET } from '../dist/esm/aiEdit.js';
+import { aiAnswerText, aiApiKind, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, planSeconds, sanitizeAiPlan, aiLinesFromDoc, aiTargetOf, AI_TARGETS, AI_TARGET_MAX, AI_TARGET_MIN, AI_MAX_CUTS, aiWatermarkBox, framePlan, splitJpegStream, fitFrames, kineAiStateFrom, AI_FRAME_BUDGET } from '../dist/esm/aiEdit.js';
 
 const clips = [
   { id: 'a', title: 'Golf · klip 1', game: 'Minigolf Party', durationSeconds: 30, lines: [{ t0: 12, t1: 18, who: 'Hráč', text: 'Ty jsi mi sebral poslední život!' }, { t0: 18, t1: 22, who: 'Hlas 1', text: 'hahaha to je dobrý' }] },
@@ -144,3 +144,80 @@ test('Kine AI: proud JPEGů z ffmpeg se rozdělí na obrázky; moc velké snímk
   assert.deepEqual(fitFrames([{ id: 'a', frames: f(1) }], 10).map((c) => c.frames.length), [0]);
 });
 
+
+// ---- 0.22.0: reakce a to, co k nim vedlo; délka výsledku; zvuky v přepisu ------------------------
+
+test('plán bez AI: ke smíchu patří to, co ho vyvolalo - střih začíná před vtipem, ne až u smíchu', () => {
+  const clip = {
+    id: 'a',
+    title: 'Klip',
+    game: 'Golf',
+    durationSeconds: 40,
+    lines: [
+      { t0: 1, t1: 9, who: 'Hráč', text: 'Tady je hodně řečí o ničem, nastavení, čekání na ostatní a tak dál pořád dokola.' },
+      { t0: 24, t1: 27, who: 'Kuba', text: 'Hele, já to zkusím odpálit.' },
+      { t0: 27.5, t1: 29, who: 'Hráč', text: 'To nedáš.' },
+      { t0: 30, t1: 34, who: 'sound', text: '(laughter)', kind: 'laugh' },
+    ],
+  };
+  const other = { id: 'b', title: 'Druhý', game: 'Golf', durationSeconds: 20, lines: [{ t0: 2, t1: 5, who: 'Hráč', text: 'Jdeme na další jamku.' }] };
+  const plan = localPlan([clip, other], 60, 'x');
+  const cut = plan.cuts.find((c) => c.clip === 'a');
+  // Dřív by vyhrálo místo, kde se nejvíc mluví (začátek klipu). Teď: věta před smíchem + smích + kousek po něm.
+  assert.ok(cut.start <= 23.6 && cut.start >= 15, `začátek ${cut.start}`);
+  assert.ok(cut.end >= 35 && cut.end <= 36.5, `konec ${cut.end}`);
+  // Začátek není uprostřed věty.
+  for (const l of clip.lines.filter((x) => x.who !== 'sound')) assert.ok(!(l.t0 < cut.start && l.t1 > cut.start + 0.3), `řeže větu "${l.text}"`);
+  // Co se řekne hned po reakci, k ní ještě patří.
+  const withAfter = localPlan([{ ...clip, lines: [...clip.lines, { t0: 34.5, t1: 36.5, who: 'Kuba', text: 'No to snad ne.' }] }, other], 60, 'x').cuts.find((c) => c.clip === 'a');
+  assert.ok(withAfter.end >= 37, `konec ${withAfter.end}`);
+  // Klip bez reakce: pořád místo, kde se nejvíc mluví; věta se na konci neusekne.
+  const talk = localPlan([{ ...clip, lines: clip.lines.filter((l) => !l.kind) }, other], 60, 'x').cuts.find((c) => c.clip === 'a');
+  assert.ok(talk.start < 2);
+  // Klip bez řeči se střelbou: úsek kolem střelby, ne slepě konec klipu.
+  const shots = localPlan([{ id: 'c', title: 'CS', game: 'CS2', durationSeconds: 60, lines: [{ t0: 20, t1: 24, who: 'sound', text: '(gunfire)', kind: 'gunfire' }] }, other], 40, 'x').cuts.find((c) => c.clip === 'c');
+  assert.ok(shots.start < 20 && shots.end >= 24 && shots.end <= 27, JSON.stringify(shots));
+});
+
+test('délka výsledku: nabídka i vlastní hodnota v mezích; plán se jí drží', () => {
+  assert.ok(AI_TARGETS.includes(15) && AI_TARGETS.includes(600));
+  assert.equal(aiTargetOf(45), 45);
+  assert.equal(aiTargetOf('75'), 75);
+  assert.equal(aiTargetOf(AI_TARGET_MIN - 1), 60);
+  assert.equal(aiTargetOf(AI_TARGET_MAX + 1), 60);
+  assert.equal(aiTargetOf('abc'), 60);
+  const clips = Array.from({ length: 6 }, (_, i) => ({ id: `k${i}`, title: `Klip ${i}`, game: null, durationSeconds: 30, lines: [{ t0: 2, t1: 20, who: 'Hráč', text: 'Dlouhé povídání o tom, co se zrovna stalo a proč to bylo dobré, '.repeat(2) }] }));
+  const short = planSeconds(localPlan(clips, 20, 'x'));
+  const long = planSeconds(localPlan(clips, 120, 'x'));
+  assert.ok(short <= 20 * 1.15 + 0.1, `krátký ${short}`);
+  assert.ok(long > short * 2 && long <= 120 * 1.15 + 0.1, `dlouhý ${long}`);
+});
+
+test('titulky -> řádky pro plán: řeč se jmény, zvuky věcně, hláška z titulků se neposílá', () => {
+  const doc = {
+    speakers: [{ id: 'me', name: 'Hráč', color: '#ffffff' }, { id: 's1', name: '', color: '#ffd84a' }, { id: 'fx', name: '', color: '#9fe8d5' }],
+    lines: [
+      { id: 'l1', t0: 1, t1: 3, text: 'Hoď to sem.', speaker: 'me' },
+      { id: 'l2', t0: 4, t1: 5, text: 'Jo.', speaker: 's1' },
+      { id: 'l3', t0: 6, t1: 9, text: '*výbuch smíchu*', speaker: 'fx', fx: true },
+      { id: 'l4', t0: 20, t1: 22, text: '*všichni naráz*', speaker: 'fx', fx: true },
+      { id: 'l5', t0: 30, t1: 31, text: '   ', speaker: 'me' },
+    ],
+    events: [{ t0: 6, t1: 9, kind: 'laugh' }, { t0: 12, t1: 15, kind: 'gunfire' }],
+  };
+  const lines = aiLinesFromDoc(doc);
+  assert.deepEqual(lines.map((l) => [l.t0, l.who, l.text, l.kind]), [
+    [1, 'Hráč', 'Hoď to sem.', undefined],
+    [4, 's1', 'Jo.', undefined],
+    [6, 'sound', '(laughter)', 'laugh'],
+    [12, 'sound', '(gunfire)', 'gunfire'],
+    [20, 'sound', '(voices without clear words)', 'voices'],
+  ]);
+  assert.ok(!JSON.stringify(lines).includes('výbuch smíchu'));
+  assert.deepEqual(aiLinesFromDoc(null), []);
+  // Zadání pro vlastní AI říká, že smích je reakce a střih má obsahovat i to, co ji vyvolalo.
+  const prompt = aiPrompt([{ id: 'a', title: 'K', game: null, durationSeconds: 30, lines }], 45, 'Czech');
+  assert.match(prompt.system, /caused the reaction/);
+  assert.match(prompt.user, /about 45 seconds/);
+  assert.match(prompt.user, /sound: \(laughter\)/);
+});

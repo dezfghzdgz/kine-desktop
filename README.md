@@ -886,6 +886,72 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.22.0
+
+Titulky, které sedí na to, co se zrovna říká, a AI sestřih, u kterého je vidět, co se stříhá.
+Web k tomu chce jen drobnost (Kine 0156: zadání pro Kine AI a délka výsledku); bez ní appka běží
+stejně.
+
+- **Titulky ve správném čase.** Dřív se text přepsaný najednou z několika úseků řeči rozděloval
+  mezi úseky odhadem podle jejich délky - a věta tak často skončila o 2-6 vteřin (i víc) jinde,
+  hlavně když hlídání řeči chytlo zvuk hry nebo přeslech v mikrofonu. Teď Whisper ke každé větě
+  vrací čas (`enableSegmentTimestamps`) a věta se umístí podle něj (`placeTimedSegments`
+  v src/shared/speech.ts): každá do svého úseku řeči, první řádek přichycený k jeho začátku,
+  poslední ke konci, řádek trvá aspoň tak dlouho, jak dlouho se dá říct. Když se model zacyklí
+  ("Ne. Ne. Ne.") nebo skončí dřív, smyčka se zahodí (`cleanTimedSegments`) a úseky, na které text
+  nevyšel, se přepíšou ještě jednou zvlášť. Staré rozdělování podle délky zůstává jen jako nouzová
+  cesta (`distributeText`, nově se stropem znaků za vteřinu).
+- **Přeslech v mikrofonu.** Kamarád z reproduktorů se do mikrofonu nahraje taky a titulky pak jeho
+  věty připsaly hráči. Úsek mikrofonu, který potichu kopíruje druhou stopu, se nepřepisuje
+  (`bleedFlags`: obálka hlasitosti koreluje se zvukem hry / hlasy ostatních a je výrazně tišší
+  než hráčova řeč); když kamarád domluví a hráč hned odpoví, ztlumí se jen ta cizí část
+  (`bleedFrames`).
+- **Model na zvuky** (CED tiny, 28 MB ke stažení, 6 MB na disku; sherpa-onnx `AudioTagging`):
+  pozná řeč, smích, křik, střelbu a výbuchy. Co hlídání řeči označilo, ale hlas to není, se
+  nepřepisuje a **hlášku nedostane** (střelba v CS už není "řev opic"); smích a křik beze slov
+  se nepřepisují (vyšel by nesmysl) a hlášku mají podle toho, co to je: `*smích*`, `*bojový
+  pokřik*`, u řeči beze slov `*všichni naráz*` (`FUNNY_SOUNDS` podle druhu, osm jazyků).
+  Zahazuje se jen s jistotou a v mikrofonu nikdy - krátké slovo model na zvuky často nepozná.
+  Zvuky se navíc ukládají k titulkům jako události (`doc.events`: smích, křik, střelba, výbuch)
+  pro plán sestřihu. Model je navíc: kdo má modely ze starší verze, přepisuje dál a malý model
+  se mu dotáhne sám na pozadí při prvním přepisu (`SpeechEngine.fetchOptional`, stejné místo
+  a ověření otisku jako u ostatních).
+- **Hlasový povel** ("Kine, clip that") se z vět z mikrofonu vynechá (`stripVoiceCommand`, jen se
+  zapnutými hlasovými povely) - rozpoznávání z něj umělo udělat slova, která nikdo neřekl.
+- **Přesnější přepis** (Nastavení -> Titulky, výchozí vypnuto): větší model řeči (Whisper
+  large-v3, dalších asi 1 GB). Na zkušebních nahrávkách zkomolil znatelně míň slov, hlavně
+  u hlasu z mikrofonu, ale je řádově pomalejší (na dvou jádrech 12x) - proto jen na přání.
+- **AI sestřih rozumí reakcím.** Smích nebo křik je reakce na něco, co se stalo těsně předtím;
+  plán bez AI (`localPlan`) proto u reakce bere i to, co k ní vedlo: střih začíná o pár vteřin
+  dřív na začátku věty a končí kousek po reakci (dřív vybral místo, kde se nejvíc mluví - často až
+  smích bez vtipu). Střih nezačíná ani nekončí uprostřed věty. AI (vlastní i Kine AI) dostává
+  zvuky věcně popsané - `(laughter)`, `(shouting)`, `(gunfire)`, `(explosion)` - a v zadání má, že
+  střih musí obsahovat i příčinu reakce.
+- **Plán střihů je vidět.** U každého střihu náhled (snímek přímo ze zdrojového klipu), klik ho
+  přehraje - přesně ten úsek, s titulky tak, jak ve videu budou; jde přehrát i celý sestřih za
+  sebou. Nic se kvůli tomu nerenderuje. Titulky v úseku jdou rovnou opravit nebo smazat (uloží se
+  ke klipu). **Délka výsledku** se volí přímo v plánu (15 s až 10 min, nebo vlastní 10-900 s);
+  bez AI se plán hned navrhne znovu, AI na tlačítko *Navrhnout znovu*.
+- **Upravit a vyrobit znovu.** Po hotovém videu jde plán otevřít znovu, upravit střihy a titulky
+  a video vyrobit znovu; předchozí verze jde do koše.
+- **Tlačítko AI sestřih je vidět pořád** (lišta nad klipy), ne až po označení klipů: bez výběru
+  se okno zeptá, z čeho stříhat (seznam s náhledy, předvybrané poslední hraní). **Lišta výběru**
+  drží nahoře i při rolování knihovnou.
+- Titulky mají verzi rozpoznávání (`doc.engine`) a značku ručních úprav (`doc.edited`): AI
+  sestřih si titulky ze starší verze vytvoří znovu samy, ručně opravené nikdy nepřepíše.
+- Co hotové není: slova zkomolená modelem (rychlý model na křik přes hru nestačí - pomáhá
+  Přesnější přepis, a i ten u hlasů ze hry chybuje) a přepínání na kameru / druhý monitor podle
+  toho, kde se něco děje (klip má druhý obraz jako celek - `pip.swapped` - po střizích to AI
+  zatím nevolí).
+- Testy: unit umístění vět podle času, čištění smyček, zvukové rodiny a události, přeslech
+  (obálky, příznaky, ztlumení uvnitř úseku), hlasový povel, hlášky podle druhu, události
+  v dokumentu, verze titulků, plán s reakcí, délka výsledku, řádky pro AI, model na zvuky navíc
+  a přesnější model v `SpeechEngine`; e2e `aiStudioOk` (tlačítko bez výběru -> výběr klipů ->
+  plán s náhledy -> přehrání s titulkem -> oprava titulku -> vlastní délka -> video -> upravit
+  a vyrobit znovu -> předchozí v koši; lišta výběru sticky). Na skutečných nahrávkách ověřeno
+  pracovním procesem appky (věty ve správných úsecích, přeslech pryč, smích poznán); střelba
+  jen na umělém zvuku.
+
 ## Novinky 0.21.0
 
 Kine AI, která vidí i obraz, a dobrovolné sdílení dat pro zlepšování AI. Patří k webu Kine 0155

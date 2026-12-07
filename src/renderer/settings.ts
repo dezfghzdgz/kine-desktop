@@ -5099,6 +5099,7 @@ function subtitlesPanel(): HTMLElement {
     { class: 'panel stack subtitles-panel' },
     ...panelTitle('chat', t('subsSettingsTitle'), { id: 'subtitles', help: t('subsSettingsHelp') }),
     field(t('speechLanguageSetting'), lang, { icon: 'globe' }),
+    checkbox('speechAccurate', t('speechAccurate'), { help: t('speechAccurateHint'), icon: 'gauge' }),
     checkbox('subsFunny', t('subsFunny'), { help: t('subsFunnyHint'), icon: 'sparkle' }),
     field(
       t('subsDefaultStyle'),
@@ -5232,13 +5233,16 @@ function kineAiPanel(): HTMLElement {
   return h('div', { class: 'panel stack kine-ai-panel' }, ...panelTitle('sparkle', t('kineAiTitle'), { id: 'kineAi' }), kineAiBoxEl());
 }
 
-/** AI sestřih z vybraných klipů (src/renderer/aiEditDialog.ts). */
+/**
+ * AI sestřih (src/renderer/aiEditDialog.ts): z vybraných klipů, nebo - bez výběru - si klipy
+ * hráč vybere až v okně (předvybrané je poslední hraní).
+ */
 function openAiEditFor(ids: string[], options: boolean) {
-  if (ids.length === 0) return;
   openAiEdit({
     t,
     ids,
-    options,
+    clips: () => clips,
+    options: options && ids.length > 0,
     settings: () => settings,
     saveSettings: (patch) => update(patch),
     api: {
@@ -5255,6 +5259,8 @@ function openAiEditFor(ids: string[], options: boolean) {
       cancelSpeech: () => kine.subsCancel(),
       kine: kineAiApi,
       feedback: (feedback) => kine.aiFeedback(feedback),
+      subs: { get: (id) => kine.subsGet(id), save: (id, doc) => kine.subsSave(id, doc) },
+      discard: (id) => kine.trashClip(id),
       // Verze zdarma: stejná pilulka Kine jako u exportu na sítě (jméno účtu, jinak adresa webu).
       watermark: () =>
         new Promise<Uint8Array | null>((resolve) => {
@@ -5709,6 +5715,10 @@ function renderClipsView() {
           h('option', { value: 'largest', selected: settings.clipsSort === 'largest' }, t('sortLargest'))
         )
       ),
+      // AI sestřih je vidět pořád: s výběrem střihá vybrané, bez něj se v okně zeptá, z čeho.
+      filters.trash
+        ? null
+        : h('button', { class: 'small clips-ai', title: t('aiEditHint'), onclick: () => openAiEditFor([...selected].filter((id) => clips.some((c) => c.id === id)), false) }, icon('sparkle', 15), t('aiEdit')),
       importButton(),
       favoritesBtn,
       trashBtn,

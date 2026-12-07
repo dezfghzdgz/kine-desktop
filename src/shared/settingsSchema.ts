@@ -1,5 +1,6 @@
 import { DEFAULT_SUB_STYLE, sanitizeSubStyle } from './subtitles';
 import { SPEECH_LANGUAGES } from './speech';
+import { aiTargetOf } from './aiEdit';
 import { type FrameStyle, CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
 import { isHotkey } from './hotkeys';
 import { LIVE_QUALITIES, liveBitrate } from './live';
@@ -98,6 +99,7 @@ export const DEFAULT_SETTINGS: Settings = {
   remindBufferOff: true,
   speechLanguage: 'auto',
   subsFunny: true,
+  speechAccurate: false,
   subsStyle: { ...DEFAULT_SUB_STYLE },
   aiProvider: 'local',
   aiOwnUrl: '',
@@ -291,11 +293,12 @@ export function sanitizeSettings(input: unknown): Settings {
     // 'app' (jazyk appky) z 0.19.0 se bere jako 'auto' - jazyk se pozná z řeči.
     speechLanguage: oneOf(raw.speechLanguage, ['auto', ...SPEECH_LANGUAGES] as const, 'auto'),
     subsFunny: bool(raw.subsFunny, d.subsFunny),
+    speechAccurate: bool(raw.speechAccurate, d.speechAccurate),
     subsStyle: sanitizeSubStyle(raw.subsStyle ?? d.subsStyle),
     aiProvider: oneOf(raw.aiProvider, ['local', 'kine', 'own'] as const, d.aiProvider),
     aiOwnUrl: /^https?:\/\/[^\s]{4,300}$/i.test(String(raw.aiOwnUrl ?? '')) ? String(raw.aiOwnUrl) : '',
     aiOwnModel: text(raw.aiOwnModel, d.aiOwnModel, 80),
-    aiTargetSeconds: oneOf(Number(raw.aiTargetSeconds), [30, 60, 120, 180, 300] as const, d.aiTargetSeconds as 60),
+    aiTargetSeconds: aiTargetOf(raw.aiTargetSeconds ?? d.aiTargetSeconds),
     aiSubtitles: bool(raw.aiSubtitles, d.aiSubtitles),
     desktopShortcut: bool(raw.desktopShortcut, d.desktopShortcut),
     toast: bool(raw.toast, d.toast),

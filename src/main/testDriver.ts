@@ -1463,6 +1463,8 @@ export async function runTestDriver(kine: {
         await sleep(800);
         const aiNeed = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.ai-dialog .ai-skip'); const ok = !!b && !!document.querySelector('.ai-dialog .ai-download'); if (b) b.click(); return ok; })()`);
         await sleep(800);
+        // Se skutečným modelem řeči se klipy nejdřív přepisují - na plán se čeká, dokud se neukáže.
+        for (let i = 0; i < 120 && !(await win.webContents.executeJavaScript(`!!document.querySelector('.ai-dialog .ai-cut')`)); i++) await sleep(250);
         const aiPlan = await win.webContents.executeJavaScript(`(() => { const d = document.querySelector('.ai-dialog'); return { cuts: d ? d.querySelectorAll('.ai-cut').length : 0, title: d?.querySelector('.ai-title')?.value ?? '', total: d?.querySelector('.ai-total')?.textContent ?? '', watermark: !!d?.querySelector('.ai-watermark') }; })()`);
         await shot(win, 'settings-ai-plan');
         await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
@@ -1480,6 +1482,103 @@ export async function runTestDriver(kine: {
         const aiSelectionCleared = await win.webContents.executeJavaScript(`document.querySelectorAll('.clip.selected').length === 0 && !document.querySelector('.selection-bar .sel-ai')`);
         // Verze zdarma (zkouška běží bez účtu): okno předem řekne, že ve videu bude vodoznak.
         result.aiEditOk = result.aiEditOk && aiSelectionCleared && aiPlan.watermark === true;
+      }
+
+      // 0.22.0 - AI sestřih bez výběru: tlačítko je v liště klipů pořád -> okno se zeptá, z čeho stříhat ->
+      // v plánu má každý střih náhled, jde přehrát (s titulky), titulky jdou opravit, délka se volí
+      // přímo tam -> video -> "Upravit a vyrobit znovu" (předchozí verze jde do koše).
+      if (clip1 && clip2) {
+        const js = (code: string) => win.webContents.executeJavaScript(code);
+        const waitFor = async (code: string, tries = 40, ms = 250) => {
+          for (let i = 0; i < tries; i++) {
+            const v = await js(code).catch(() => null);
+            if (v) return v;
+            await sleep(ms);
+          }
+          return null;
+        };
+        const before = kine.settings.get();
+        // Kdyby po předchozí zkoušce zůstalo okno otevřené, zavřít - tahle začíná od knihovny.
+        await js(`(() => { const o = document.querySelector('.ai-overlay'); if (o) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return !!o; })()`);
+        await sleep(200);
+        // Titulky u prvního klipu (jako po přepisu novou verzí) - ať je v plánu co opravovat.
+        (kine as any).subs.put(clip1.id, { version: 1, language: 'cs', burn: true, engine: 2, style: { size: 5.5, y: 94, outline: true, box: false, uppercase: false, names: false }, speakers: [{ id: 'me', name: 'Hráč', color: '#ffffff', voice: null }], lines: [{ id: 'l0', t0: 0.2, t1: clip1.durationSeconds - 0.2, text: 'Zkouska titulku', speaker: 'me' }] });
+        const top = await js(`(() => { const b = document.querySelector('.filters .clips-ai'); const none = document.querySelectorAll('.clip.selected').length === 0 && !document.querySelector('.selection-bar .sel-ai'); if (b) b.click(); return !!b && none; })()`);
+        const picker = await waitFor(`(() => { const d = document.querySelector('.ai-dialog'); const rows = d ? [...d.querySelectorAll('.ai-pick-row')] : []; if (rows.length < 2) return null; return { rows: rows.length, pre: rows.filter((r) => r.querySelector('input').checked).length, thumbs: d.querySelectorAll('img.ai-pick-thumb').length, go: !d.querySelector('.ai-pick-go').disabled }; })()`);
+        // Zrušit výběr -> pokračovat nejde; pak zaškrtnout dva klipy.
+        const cleared = await js(`(() => { const d = document.querySelector('.ai-dialog'); const none = d && d.querySelector('.ai-pick-none'); if (!none) return false; none.click(); return d.querySelector('.ai-pick-go').disabled && [...d.querySelectorAll('.ai-pick-row input')].every((i) => !i.checked); })()`);
+        for (const id of [clip1.id, clip2.id]) await js(`(() => { const i = document.querySelector('.ai-dialog .ai-pick-row[data-id="${id}"] input'); if (i) i.click(); return !!i; })()`);
+        const picked = await js(`(() => { const d = document.querySelector('.ai-dialog'); const go = d && d.querySelector('.ai-pick-go'); if (!go) return false; const ok = !go.disabled && d.querySelectorAll('.ai-pick-row.picked').length === 2; go.click(); return ok; })()`);
+        const planReady = async () => {
+          for (let i = 0; i < 80; i++) {
+            await js(`(() => { const b = document.querySelector('.ai-dialog .ai-skip'); if (b) b.click(); return !!b; })()`);
+            if (await js(`!!document.querySelector('.ai-dialog .ai-cut')`)) return true;
+            await sleep(300);
+          }
+          return false;
+        };
+        const planned = await planReady();
+        await sleep(600);
+        const plan = await js(`(() => { const d = document.querySelector('.ai-dialog'); if (!d || !d.querySelector('.ai-preview-stage')) return { cuts: 0, thumbs: 0, timed: false, target: false, replan: false, subs: [], stageHidden: false }; const thumbs = [...d.querySelectorAll('.ai-cut .ai-cut-thumb')]; return { cuts: d.querySelectorAll('.ai-cut').length, thumbs: thumbs.length, timed: thumbs.every((v) => /#t=[0-9]/.test(v.getAttribute('src') || '')), target: !!d.querySelector('.ai-plan-bar .ai-target'), replan: !!d.querySelector('.ai-replan'), subs: [...d.querySelectorAll('.ai-cut-subs')].map((b) => b.textContent), stageHidden: d.querySelector('.ai-preview-stage').classList.contains('hidden') }; })()`);
+        // Přehrání střihu: náhled se ukáže, video běží uvnitř úseku a titulek je vidět.
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-cut .ai-cut-play'); if (b) b.click(); return !!b; })()`);
+        const playing = await waitFor(`(() => { const d = document.querySelector('.ai-dialog'); const v = d && d.querySelector('.ai-preview-video'); if (!v || !d.querySelector('.ai-cut .ai-start')) return null; const start = Number(d.querySelector('.ai-cut .ai-start').value); const end = Number(d.querySelector('.ai-cut .ai-end').value); if (!v || d.querySelector('.ai-preview-stage').classList.contains('hidden') || !(v.currentTime > start + 0.15)) return null; return { at: v.currentTime, inside: v.currentTime >= start - 0.1 && v.currentTime <= end + 0.3, row: !!d.querySelector('.ai-cut.playing'), sub: d.querySelector('.ai-preview-subs')?.textContent ?? '' }; })()`, 40, 200);
+        await shot(win, 'settings-ai-plan-preview');
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-cut .ai-cut-play'); if (b) b.click(); return !!b; })()`);
+        // Oprava titulku přímo v plánu se uloží ke klipu.
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-cut-subs'); if (b) b.click(); return !!b; })()`);
+        await sleep(250);
+        const edited = await js(`(() => { const i = document.querySelector('.ai-dialog .ai-subs-edit .ai-sub-text'); if (!i) return false; i.value = 'Opraveny titulek'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+        await sleep(900);
+        const savedDoc = (kine as any).subs.get(clip1.id);
+        // Délka výsledku: vlastní hodnota se uloží a plán (bez AI) se hned navrhne znovu.
+        await js(`(() => { const d = document.querySelector('.ai-dialog'); const s = d && d.querySelector('.ai-plan-bar .ai-target'); if (!s) return false; s.value = 'custom'; s.dispatchEvent(new Event('change', { bubbles: true })); const c = d.querySelector('.ai-plan-bar .ai-target-custom'); c.value = '47'; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+        await sleep(300);
+        const replanned = (await planReady()) && kine.settings.get().aiTargetSeconds === 47;
+        await sleep(400);
+        const knownIds = new Set(kine.library.list().map((c) => c.id));
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
+        let first: any = null;
+        for (let i = 0; i < 120 && !first; i++) {
+          await sleep(500);
+          first = kine.library.list().find((c) => !knownIds.has(c.id) && /AI edit/i.test(c.title));
+        }
+        // Hotovo -> zpátky do plánu -> vyrobit znovu: nová verze v knihovně, ta předchozí v koši.
+        const redo = await waitFor(`(() => { const b = document.querySelector('.ai-dialog .ai-redo'); if (!b) return null; b.click(); return true; })()`, 40, 250);
+        const again = await waitFor(`(() => { const d = document.querySelector('.ai-dialog'); return d && d.querySelector('.ai-cut') && d.querySelector('.ai-redo-note') ? { cuts: d.querySelectorAll('.ai-cut').length } : null; })()`);
+        if (first) knownIds.add(first.id);
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
+        let second: any = null;
+        for (let i = 0; i < 120 && !second; i++) {
+          await sleep(500);
+          second = kine.library.list().find((c) => !knownIds.has(c.id) && /AI edit/i.test(c.title));
+        }
+        await sleep(800);
+        const firstGone = !!first && !kine.library.list().some((c) => c.id === first.id) && ((kine as any).library.trash() as { id: string }[]).some((c) => c.id === first.id);
+        await waitFor(`!!document.querySelector('.ai-dialog .ai-done')`, 20, 250);
+        await js(`(() => { const b = [...document.querySelectorAll('.ai-dialog .ai-actions button')][0]; if (b) b.click(); return !!b; })()`);
+        await sleep(300);
+        // Lišta výběru se drží nahoře při rolování.
+        await js(`(() => { const p = document.querySelector('.clip[data-id="${clip1.id}"] .pick'); if (p) p.click(); return !!p; })()`);
+        await sleep(300);
+        const sticky = await js(`(() => { const b = document.querySelector('.selection-bar'); if (!b) return null; const cs = getComputedStyle(b); return { position: cs.position, top: cs.top }; })()`);
+        await js(`(() => { const x = document.querySelector('.selection-bar button:last-child'); if (x) x.click(); return !!x; })()`);
+        await sleep(200);
+        result.aiStudio = { top, picker, cleared, picked, planned, plan, playing, edited, savedText: savedDoc?.lines?.[0]?.text ?? null, savedEdited: savedDoc?.edited === true, replanned, first: first ? first.durationSeconds : null, redo, again, second: second ? second.durationSeconds : null, firstGone, sticky };
+        result.aiStudioOk =
+          top && !!picker && picker.pre >= 1 && picker.thumbs >= 2 && cleared && picked && planned && plan.cuts === 2 && plan.thumbs === 2 && plan.timed && plan.target && plan.replan && plan.stageHidden &&
+          plan.subs.length >= 1 && /1/.test(plan.subs[0]) && !!playing && playing.inside && playing.row && /Zkouska titulku/.test(playing.sub) && edited && savedDoc?.lines?.[0]?.text === 'Opraveny titulek' && savedDoc?.edited === true &&
+          replanned && !!first && !!redo && !!again && !!second && second.durationSeconds > 2 && firstGone && sticky?.position === 'sticky';
+        (kine as any).subs.remove(clip1.id);
+        // Úklid: obě verze sestřihu pryč nadobro, ať další zkoušky (koš, náhledy) najdou knihovnu, jak ji čekají.
+        if (first) (kine as any).library.purge(first.id);
+        if (second) {
+          (kine as any).library.remove(second.id);
+          (kine as any).library.purge(second.id);
+        }
+        (kine as any).pushClips();
+        kine.settings.update({ aiTargetSeconds: before.aiTargetSeconds });
+        await sleep(300);
       }
 
       // 0.20.0 - Přidat video z počítače: tlačítko v liště klipů -> soubor se zkopíruje do knihovny
@@ -1573,8 +1672,8 @@ export async function runTestDriver(kine: {
         const started = Date.now();
         try {
           const doc = await (kine as any).generateSubtitles(id, {});
-          result.speechReal = { language: doc.language, seconds: Math.round((Date.now() - started) / 100) / 10, lines: doc.lines.length, speakers: doc.speakers.map((sp: any) => sp.id), first: doc.lines.slice(0, 3).map((l: any) => `${l.speaker}: ${l.text}`) };
-          result.speechRealOk = doc.language === (process.env.KINE_TEST_SPEECH_LANG || 'cs') && doc.lines.length >= 4 && doc.speakers.some((sp: any) => sp.id === 'me') && !!(kine as any).subs.get(id);
+          result.speechReal = { engine: doc.engine, sounds: (kine as any).speech.installed('tag'), events: (doc.events ?? []).map((e: any) => `${e.kind} ${e.t0}-${e.t1}`), language: doc.language, seconds: Math.round((Date.now() - started) / 100) / 10, lines: doc.lines.length, speakers: doc.speakers.map((sp: any) => sp.id), first: doc.lines.slice(0, 3).map((l: any) => `${l.speaker}: ${l.text}`) };
+          result.speechRealOk = doc.engine === 2 && doc.language === (process.env.KINE_TEST_SPEECH_LANG || 'cs') && doc.lines.length >= 4 && doc.speakers.some((sp: any) => sp.id === 'me') && !!(kine as any).subs.get(id);
         } catch (e) {
           result.speechReal = { error: String((e as Error).message) };
           result.speechRealOk = false;
@@ -3278,7 +3377,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'importOk', 'watermarkOk', 'kineAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

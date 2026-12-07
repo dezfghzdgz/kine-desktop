@@ -2,8 +2,8 @@
 // rozdělení hlasů do skupin, složení dokumentu z rozpoznané řeči. Text se nikdy neupravuje.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeLines, assColor, assText, assTime, buildAss, clusterVoices, cosine, centroid, displayText, matchVoices, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subAnchor, subFontPx, DEFAULT_SUB_STYLE } from '../dist/esm/subtitles.js';
-import { buildSubtitleDoc, distributeText, funnySound, FUNNY_SOUNDS, groupRanges, isNotSpeech, looksGarbled, speechLanguageOf, speechTracksFor, splitLongSegment, voiceNoiseRanges, SPEECH_LANGUAGES, SPEECH_MODELS } from '../dist/esm/speech.js';
+import { activeLines, assColor, assText, assTime, buildAss, clusterVoices, cosine, centroid, displayText, matchVoices, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subAnchor, subFontPx, subtitlesOutdated, DEFAULT_SUB_STYLE, SUB_ENGINE, SUB_ENGINE_ACCURATE } from '../dist/esm/subtitles.js';
+import { bleedFlags, bleedFrames, buildSubtitleDoc, classifyVoiceRange, cleanTimedSegments, distributeText, envelopeMatch, funnySound, FUNNY_SOUNDS, groupRanges, isNotSpeech, looksGarbled, loudnessEnvelope, ownVoiceLevel, placeTimedSegments, soundEventsFrom, soundScores, speechLanguageOf, speechTracksFor, splitLongSegment, stripVoiceCommand, voiceNoiseRanges, SPEECH_LANGUAGES, SPEECH_MODELS, SPEECH_MODEL_ORDER, SPEECH_REQUIRED } from '../dist/esm/speech.js';
 
 const doc = () => ({
   version: 1,
@@ -214,14 +214,19 @@ test('vtipné hlášky: co je nesrozumitelné a co je normální řeč', () => {
   // Protažená slova, smích a opakování, jaké lidi opravdu říkají, zůstávají přesně tak, jak zazněly.
   for (const t of ['Neeeee!', 'Góóóól', 'hahaha', 'go go go go', 'No.', 'Ne ne ne, počkej', 'Jo']) assert.equal(looksGarbled(t, 5), false, t);
   // Každý jazyk rozpoznávání má svoje hlášky, stejný počet, bez prázdných.
+  // Podle druhu zvuku: smích, křik, řeč beze slov.
   for (const lang of SPEECH_LANGUAGES) {
-    assert.equal(FUNNY_SOUNDS[lang]?.length, FUNNY_SOUNDS.en.length, lang);
-    assert.ok(FUNNY_SOUNDS[lang].every((s) => s.trim().length >= 3 && !/[*{}\\]/.test(s)), lang);
+    for (const kind of ['laugh', 'shout', 'voices']) {
+      assert.equal(FUNNY_SOUNDS[lang]?.[kind]?.length, FUNNY_SOUNDS.en[kind].length, `${lang} ${kind}`);
+      assert.ok(FUNNY_SOUNDS[lang][kind].every((s) => s.trim().length >= 3 && !/[*{}\\]/.test(s)), `${lang} ${kind}`);
+    }
   }
-  assert.equal(funnySound('cs', 0), FUNNY_SOUNDS.cs[0]);
-  assert.equal(funnySound('cs', FUNNY_SOUNDS.cs.length + 1), FUNNY_SOUNDS.cs[1]);
-  assert.equal(funnySound('cs', -1), FUNNY_SOUNDS.cs.at(-1));
-  assert.equal(funnySound('xx', 2), FUNNY_SOUNDS.en[2], 'neznámý jazyk -> anglicky');
+  assert.equal(funnySound('cs', 'shout', 0), FUNNY_SOUNDS.cs.shout[0]);
+  assert.equal(funnySound('cs', 'laugh', FUNNY_SOUNDS.cs.laugh.length + 1), FUNNY_SOUNDS.cs.laugh[1]);
+  assert.equal(funnySound('cs', 'voices', -1), FUNNY_SOUNDS.cs.voices.at(-1));
+  assert.equal(funnySound('xx', 'laugh', 2), FUNNY_SOUNDS.en.laugh[2], 'neznámý jazyk -> anglicky');
+  // Smích není řev: hlášky se mezi druhy nepletou.
+  assert.ok(!FUNNY_SOUNDS.cs.laugh.some((s) => FUNNY_SOUNDS.cs.shout.includes(s) || FUNNY_SOUNDS.cs.voices.includes(s)));
 });
 
 test('vtipné hlášky v titulcích: jen kde není nic, jen když jsou zapnuté', () => {
@@ -254,7 +259,8 @@ test('vtipné hlášky v titulcích: jen kde není nic, jen když jsou zapnuté'
   const fx = on.doc.lines.filter((l) => l.fx);
   assert.deepEqual(fx.map((l) => [l.t0, l.t1, l.speaker]), [[5, 8, 'fx'], [14, 18, 'fx'], [30, 33, 'fx']]);
   assert.equal(fx[1].text, '*smích*');
-  for (const l of [fx[0], fx[2]]) assert.ok(FUNNY_SOUNDS.cs.includes(l.text.replace(/^\*|\*$/g, '')), l.text);
+  // Úsek řeči, ze kterého nevyšlo ani slovo = "všichni naráz" (ne smích, ne řev).
+  for (const l of [fx[0], fx[2]]) assert.ok(FUNNY_SOUNDS.cs.voices.includes(l.text.replace(/^\*|\*$/g, '')), l.text);
   assert.deepEqual(on.doc.lines.filter((l) => !l.fx).map((l) => l.text), ['Počkej, ještě ne', 'Neeeee!'], 'srozumitelná řeč zůstává');
   assert.ok(on.doc.speakers.some((s) => s.id === 'fx'));
   const clean = sanitizeSubtitleDoc(on.doc);
@@ -305,4 +311,242 @@ test('hláška za smích i přes cizí titulek, bez hlášek se smích nikam nep
   const fx = on.doc.lines.filter((l) => l.fx);
   assert.deepEqual(fx.map((l) => [l.t0, l.t1]), [[5, 7.5]]);
   assert.equal(on.doc.lines.filter((l) => !l.fx).length, 2);
+});
+
+// ---- časy od modelu, zvuky mimo řeč, přeslech (0.22.0) ------------------------------------------
+
+test('věty s časem od modelu: značky mluvčích pryč, zacyklení pryč, jinak beze změny', () => {
+  const clean = cleanTimedSegments([
+    { start: 0, end: 2, text: ' - Hoď to sem. - Jasně.' },
+    { start: 2, end: 3, text: 'Ne.' },
+    { start: 3, end: 4, text: 'Ne.' },
+    { start: 4, end: 5, text: 'Ne.' },
+    { start: 5, end: 7, text: 'Tak jdeme dál.' },
+    { start: 7, end: 8, text: '   ' },
+    { start: 8, end: 9, text: 'Jo' },
+    { start: 9, end: 10, text: 'jo.' },
+    { start: 10, end: 12, text: 'Tohle je docela dlouhá věta o ničem' },
+    { start: 12, end: 14, text: 'Tohle je docela dlouhá věta o ničem.' },
+    { start: 14, end: 15, text: 'Počkej chvilku' },
+    { start: 15, end: 16, text: 'počkej chvilku' },
+    { start: 16, end: NaN, text: 'bez času' },
+  ]);
+  // Smyčka ("Ne." třikrát, "Jo jo", dlouhá věta dvakrát) zmizí celá; středně dlouhá věc dvakrát za sebou zůstane (lidi to říkají).
+  assert.deepEqual(clean.map((s) => s.text), ['Hoď to sem. Jasně.', 'Tak jdeme dál.', 'Počkej chvilku', 'počkej chvilku']);
+  assert.deepEqual(cleanTimedSegments([{ start: 1, end: 2, text: 'Ne.' }]).map((s) => s.text), ['Ne.'], 'jedno "Ne." je normální řeč');
+  // Po zacyklení bývá konec useknutý: půlka věty na konci se zahodí (přepíše se znovu), celá věta zůstane.
+  const cutOff = [{ start: 0, end: 1, text: 'Aha.' }, { start: 1, end: 2, text: 'Ne.' }, { start: 2, end: 3, text: 'Ne.' }, { start: 3, end: 4, text: 'Ne.' }];
+  assert.deepEqual(cleanTimedSegments([...cutOff, { start: 4, end: 5, text: 'Počkej, já ti to uk' }]).map((s) => s.text), ['Aha.']);
+  assert.deepEqual(cleanTimedSegments([...cutOff, { start: 4, end: 5, text: 'Počkej, já ti to ukážu.' }]).map((s) => s.text), ['Aha.', 'Počkej, já ti to ukážu.']);
+  assert.deepEqual(cleanTimedSegments([{ start: 0, end: 1, text: 'Aha.' }, { start: 4, end: 5, text: 'Bez tečky na konci' }]).map((s) => s.text), ['Aha.', 'Bez tečky na konci'], 'bez smyčky se nic nezahazuje');
+  // Pomlčka uvnitř slova a věty zůstává.
+  assert.equal(cleanTimedSegments([{ start: 0, end: 1, text: 'To je tak-nějak divné - fakt.' }])[0].text, 'To je tak-nějak divné - fakt.');
+});
+
+test('věty s časem od modelu -> čas klipu: každá věta ve svém úseku řeči, ne o úsek vedle', () => {
+  // Tři úseky řeči v klipu (2-4 s, 10-10,5 s, 20-26 s); ve spojeném zvuku leží hned za sebou (okraj 0,15 + 0,2 s, mezera 0,35 s).
+  const pieces = [
+    { at: 0, length: 2.35, from: 1.85, t0: 2, t1: 4 },
+    { at: 2.7, length: 0.85, from: 9.85, t0: 10, t1: 10.5 },
+    { at: 3.9, length: 6.35, from: 19.85, t0: 20, t1: 26 },
+  ];
+  const placed = placeTimedSegments(
+    [
+      { start: 0, end: 2, text: 'Hoď to sem.' },
+      { start: 4, end: 6.5, text: 'Tohle nechám být.' },
+      { start: 6.5, end: 9.6, text: 'Jdu radši domů.' },
+    ],
+    pieces
+  );
+  // Krátký úsek uprostřed (zvuk hry) nedostane nic - dřív dostal větu, která zazněla o deset vteřin později.
+  assert.deepEqual(placed.empty, [1]);
+  assert.deepEqual(placed.lines.map((l) => [l.piece, l.text]), [[0, 'Hoď to sem.'], [2, 'Tohle nechám být.'], [2, 'Jdu radši domů.']]);
+  // První řádek se chytí začátku úseku, poslední jeho konce (čas od modelu bývá zaokrouhlený).
+  assert.equal(placed.lines[0].t0, 2);
+  assert.equal(placed.lines[0].t1, 4);
+  assert.equal(placed.lines[1].t0, 20);
+  assert.ok(Math.abs(placed.lines[1].t1 - 22.45) < 0.02, String(placed.lines[1].t1));
+  assert.equal(placed.lines[2].t0, placed.lines[1].t1);
+  assert.equal(placed.lines[2].t1, 26);
+  // Řádky v jedné stopě se nepřekrývají a žádný není mimo svůj úsek.
+  for (const l of placed.lines) assert.ok(l.t0 >= pieces[l.piece].t0 - 0.11 && l.t1 <= pieces[l.piece].t1 + 0.26 && l.t1 > l.t0, JSON.stringify(l));
+});
+
+test('věty s časem od modelu: věta přes dva úseky se rozdělí, čas na konci úseku se srovná', () => {
+  const pieces = [
+    { at: 0, length: 2.35, from: 0.85, t0: 1, t1: 3 },
+    { at: 2.7, length: 3.35, from: 7.85, t0: 8, t1: 11 },
+  ];
+  const across = placeTimedSegments([{ start: 0.2, end: 5.8, text: 'Tak to zkusíme znovu, a tentokrát pořádně a pomalu.' }], pieces);
+  assert.deepEqual(across.empty, []);
+  assert.deepEqual(across.lines.map((l) => l.piece), [0, 1]);
+  assert.equal(across.lines.map((l) => l.text).join(' '), 'Tak to zkusíme znovu, a tentokrát pořádně a pomalu.');
+  assert.match(across.lines[0].text, /,$/, 'dělí se za čárkou');
+  // Model dal větě čas až na samém konci úseku: řádek se vrátí tak, aby se dal stihnout přečíst.
+  const late = placeTimedSegments([{ start: 3.1, end: 3.3, text: 'Dlouhá věta, která se za dvě desetiny říct nedá.' }], [{ at: 0, length: 3.35, from: 19.85, t0: 20, t1: 23 }]);
+  assert.equal(late.lines.length, 1);
+  assert.ok(late.lines[0].t1 - late.lines[0].t0 >= 2.3 && late.lines[0].t0 >= 20 && late.lines[0].t1 <= 23.26, JSON.stringify(late.lines[0]));
+  // Věta, která celá padla do ticha mezi úseky, patří tomu bližšímu.
+  const gap = placeTimedSegments([{ start: 2.4, end: 2.6, text: 'Jo.' }], pieces);
+  assert.deepEqual(gap.lines.map((l) => l.piece), [0]);
+  assert.deepEqual(placeTimedSegments([], pieces).empty, [0, 1]);
+  assert.deepEqual(placeTimedSegments([{ start: 0, end: 1, text: 'x' }], []), { lines: [], empty: [] });
+});
+
+test('model na zvuky: řeč se přepisuje, smích a křik jsou zvuk, střelba se zahodí - mikrofon nikdy', () => {
+  const s = (o) => ({ speech: 0, laugh: 0, shout: 0, gunfire: 0, explosion: 0, ...o });
+  assert.deepEqual(soundScores([{ name: 'Speech', prob: 0.8 }, { name: 'Male speech, man speaking', prob: 0.3 }, { name: 'Snicker', prob: 0.4 }, { name: 'Laughter', prob: 0.2 }, { name: 'Machine gun', prob: 0.7 }, { name: 'Music', prob: 0.9 }, { name: 'Shout', prob: 'x' }]), s({ speech: 0.8, laugh: 0.4, gunfire: 0.7 }));
+  assert.equal(classifyVoiceRange(s({ speech: 0.6, laugh: 0.5 })), 'speech', 'slova se smíchem se přepisují');
+  assert.equal(classifyVoiceRange(s({ speech: 0.1, laugh: 0.35 })), 'laugh');
+  assert.equal(classifyVoiceRange(s({ shout: 0.5, laugh: 0.3 })), 'shout');
+  assert.equal(classifyVoiceRange(s({ gunfire: 0.8 })), 'drop', 'střelba není hlas');
+  assert.equal(classifyVoiceRange(s({ explosion: 0.4, speech: 0.2 })), 'drop');
+  assert.equal(classifyVoiceRange(s({})), 'drop', 'hudba, zvuky hry');
+  assert.equal(classifyVoiceRange(s({ speech: 0.12 })), 'speech', 'nejistý úsek se radši přepíše');
+  // V mikrofonu se nezahazuje nic: krátké slovo model na zvuky často nepozná a zahozenou řeč nic nevrátí.
+  assert.equal(classifyVoiceRange(s({}), true), 'speech');
+  assert.equal(classifyVoiceRange(s({ gunfire: 0.9 }), true), 'speech');
+  assert.equal(classifyVoiceRange(s({ laugh: 0.6 }), true), 'laugh');
+  // Model na zvuky je malý a navíc: bez něj přepis jede, stahuje se s ostatními.
+  assert.ok(SPEECH_MODEL_ORDER.includes('tag') && !SPEECH_REQUIRED.includes('tag'));
+  assert.ok(SPEECH_MODELS.tag.bytes < 40e6 && SPEECH_MODELS.tag.files.length === 2);
+});
+
+test('zvukové události z klouzavého okna: sousední okna splynou, smích a křik se nepletou', () => {
+  const s = (o) => ({ speech: 0, laugh: 0, shout: 0, gunfire: 0, explosion: 0, ...o });
+  const windows = [
+    { t0: 0, t1: 1.5, scores: s({ speech: 0.9 }) },
+    { t0: 5, t1: 6.5, scores: s({ laugh: 0.5 }) },
+    { t0: 5.5, t1: 7, scores: s({ laugh: 0.4, shout: 0.1 }) },
+    { t0: 6, t1: 7.5, scores: s({ laugh: 0.2 }) },
+    { t0: 10, t1: 11.5, scores: s({ shout: 0.6, laugh: 0.35 }) },
+    { t0: 20, t1: 21.5, scores: s({ gunfire: 0.7 }) },
+    { t0: 20.5, t1: 22, scores: s({ gunfire: 0.5, explosion: 0.4 }) },
+  ];
+  assert.deepEqual(soundEventsFrom(windows, ['laugh', 'shout']), [{ t0: 5.25, t1: 6.75, kind: 'laugh' }, { t0: 10.25, t1: 11.25, kind: 'shout' }]);
+  const all = soundEventsFrom(windows, ['laugh', 'shout', 'gunfire', 'explosion']);
+  assert.deepEqual(all.filter((e) => e.kind === 'gunfire'), [{ t0: 20.25, t1: 21.75, kind: 'gunfire' }]);
+  assert.deepEqual(all.filter((e) => e.kind === 'explosion'), [{ t0: 20.75, t1: 21.75, kind: 'explosion' }]);
+  assert.deepEqual(soundEventsFrom([], ['laugh']), []);
+});
+
+test('přeslech v mikrofonu: tichý úsek, který kopíruje druhou stopu, není hráčova řeč', () => {
+  // Obálky po 10 ms: druhá stopa "mluví" v 1-3 s a 6-8 s; mikrofon v 1-3 s jen potichu opakuje (přeslech, o 20 ms později), ve 4-5 s a 6-8 s mluví hráč sám.
+  const n = 1000;
+  const other = new Float32Array(n);
+  const mic = new Float32Array(n);
+  const wave = (i) => 0.06 + 0.05 * Math.sin(i / 7) + 0.03 * Math.sin(i / 2.3);
+  for (let i = 100; i < 300; i++) other[i] = wave(i);
+  for (let i = 600; i < 800; i++) other[i] = wave(i * 1.7);
+  for (let i = 102; i < 302; i++) mic[i] = other[i - 2] * 0.05;
+  for (let i = 400; i < 500; i++) mic[i] = 0.05 + 0.03 * Math.sin(i / 3.1);
+  for (let i = 600; i < 800; i++) mic[i] = 0.05 + 0.03 * Math.cos(i / 4.7);
+  const ranges = [[100, 300], [400, 500], [600, 800]];
+  const stats = ranges.map(([a, b]) => {
+    let sum = 0;
+    for (let i = a; i < b; i++) sum += mic[i] * mic[i];
+    return { rms: Math.sqrt(sum / (b - a)), match: envelopeMatch(mic, other, a, b) };
+  });
+  assert.ok(stats[0].match > 0.95 && stats[1].match < 0.5 && stats[2].match < 0.5, JSON.stringify(stats));
+  assert.deepEqual(bleedFlags(stats), [true, false, false]);
+  assert.ok(ownVoiceLevel(stats) > 0.04);
+  // Hlasitý úsek, který druhou stopu kopíruje (hráč mluví zároveň s někým), přeslech není.
+  assert.deepEqual(bleedFlags([{ rms: 0.05, match: 0.1 }, { rms: 0.045, match: 0.9 }]), [false, false]);
+  // Klip, kde hráč sám nemluví: rozhodne pevná mez hlasitosti.
+  assert.deepEqual(bleedFlags([{ rms: 0.004, match: 0.95 }, { rms: 0.05, match: 0.95 }]), [true, false]);
+  // Uvnitř úseku: ztlumí se jen tichá kopie druhé stopy, hráčova řeč zůstane celá.
+  const mask = bleedFrames(mic, other, ownVoiceLevel(stats));
+  const count = (a, b) => { let c = 0; for (let i = a; i < b; i++) c += mask[i]; return c; };
+  assert.ok(count(110, 290) >= 170, `přeslech ztlumen: ${count(110, 290)}`);
+  assert.equal(count(400, 500), 0);
+  assert.equal(count(600, 800), 0);
+  // Obálka: efektivní hodnota po 10 ms.
+  const env = loudnessEnvelope(new Float32Array(480).fill(0.5), 160);
+  assert.equal(env.length, 3);
+  assert.ok(Math.abs(env[1] - 0.5) < 1e-6);
+});
+
+test('hlasový povel na konci věty z mikrofonu do titulků nepatří', () => {
+  assert.equal(stripVoiceCommand('Kine clip that.'), '');
+  assert.equal(stripVoiceCommand('Pane klip det.'), '');
+  assert.equal(stripVoiceCommand('No nic, kino Clipnet.'), 'No nic');
+  assert.equal(stripVoiceCommand('Dobře, tak kineclip, dead'), 'Dobře, tak');
+  assert.equal(stripVoiceCommand('Paráda, tohle klip dát!'), 'Paráda');
+  // Slovo "klip" jinde ve větě zůstává.
+  assert.equal(stripVoiceCommand('Ten klip dám na Kine.'), 'Ten klip dám na Kine.');
+  assert.equal(stripVoiceCommand('Udělej z toho klip.'), 'Udělej z toho klip.');
+  assert.equal(stripVoiceCommand('Počkej, ještě ne'), 'Počkej, ještě ne');
+  const names = { me: 'Hráč', voice: (n) => `Hlas ${n}`, others: 'Ostatní' };
+  const tracks = [
+    { kind: 'mic', segments: [{ t0: 1, t1: 2, text: 'Tak jo.' }, { t0: 28, t1: 30, text: 'Kine clip that.' }, { t0: 20, t1: 22, text: 'Pěkný, kine klip det' }] },
+    { kind: 'game', segments: [{ t0: 5, t1: 7, text: 'Dej mi ten klip dát.' }] },
+  ];
+  const on = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [], names, voiceCommands: true, funny: true });
+  // Z mikrofonu povel zmizí (a nevznikne za něj hláška), cizí věta ze zvuku hry zůstává, jak je.
+  assert.deepEqual(on.doc.lines.map((l) => l.text), ['Tak jo.', 'Dej mi ten klip dát.', 'Pěkný']);
+  const off = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [], names });
+  assert.equal(off.doc.lines.length, 4, 'bez hlasových povelů se nic nevynechává');
+});
+
+test('zvuky v titulcích: smích má svoji hlášku, střelba žádnou, události jdou do dokumentu', () => {
+  const names = { me: 'Hráč', voice: (n) => `Hlas ${n}`, others: 'Ostatní' };
+  const tracks = [
+    { kind: 'mic', segments: [{ t0: 1, t1: 3, text: 'Hoď to tam.' }, { t0: 6.2, t1: 8, text: '', noise: true, sound: 'laugh' }] },
+    {
+      kind: 'game',
+      segments: [
+        { t0: 6, t1: 9, text: '', noise: true, sound: 'laugh' },
+        { t0: 12, t1: 15, text: '', noise: true, sound: 'gunfire' },
+        { t0: 14, t1: 15, text: '', noise: true, sound: 'explosion' },
+        { t0: 20, t1: 22, text: '', noise: true, sound: 'shout' },
+        { t0: 30, t1: 33, text: '' },
+      ],
+    },
+  ];
+  const on = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [], names, funny: true });
+  const fx = on.doc.lines.filter((l) => l.fx);
+  assert.deepEqual(fx.map((l) => l.t0), [6, 20, 30], 'smích jednou (ne za každou stopu), křik, řeč beze slov; střelba nic');
+  const bare = (l) => l.text.replace(/^\*|\*$/g, '');
+  assert.ok(FUNNY_SOUNDS.cs.laugh.includes(bare(fx[0])), fx[0].text);
+  assert.ok(FUNNY_SOUNDS.cs.shout.includes(bare(fx[1])), fx[1].text);
+  assert.ok(FUNNY_SOUNDS.cs.voices.includes(bare(fx[2])), fx[2].text);
+  // Události: stejný smích z obou stop je jeden; střelba a výbuch jsou tam taky (pro plán sestřihu).
+  assert.deepEqual(on.doc.events, [{ t0: 6, t1: 9, kind: 'laugh' }, { t0: 12, t1: 15, kind: 'gunfire' }, { t0: 14, t1: 15, kind: 'explosion' }, { t0: 20, t1: 22, kind: 'shout' }]);
+  // Bez hlášek: žádný řádek navíc, události zůstávají.
+  const off = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [], names });
+  assert.deepEqual(off.doc.lines.map((l) => l.text), ['Hoď to tam.']);
+  assert.equal(off.doc.events.length, 4);
+  // Události přežijí uložení a posunou se se zkrácením klipu; nesmysl se zahodí.
+  const saved = sanitizeSubtitleDoc({ ...on.doc, events: [...on.doc.events, { t0: 5, t1: 4, kind: 'laugh' }, { t0: 1, t1: 2, kind: 'neco' }] });
+  assert.equal(saved.events.length, 4);
+  const cut = shiftSubtitleDoc(saved, 5, 16, 1);
+  assert.deepEqual(cut.events, [{ t0: 1, t1: 4, kind: 'laugh' }, { t0: 7, t1: 10, kind: 'gunfire' }, { t0: 9, t1: 10, kind: 'explosion' }]);
+  assert.equal(shiftSubtitleDoc(saved, 40, 50, 1).events, undefined);
+  // Smích, který celý leží pod větou, hlášku nedostane.
+  const under = buildSubtitleDoc([{ kind: 'game', segments: [{ t0: 1, t1: 6, text: 'Tohle je dlouhá věta, u které se někdo směje.' }, { t0: 2, t1: 3.5, text: '', noise: true, sound: 'laugh' }] }], { language: 'cs', people: null, profiles: [], names, funny: true });
+  assert.equal(under.doc.lines.filter((l) => l.fx).length, 0);
+  assert.equal(under.doc.events.length, 1);
+});
+
+test('verze rozpoznávání: staré automatické titulky se vytvoří znovu, ručně upravené nikdy', () => {
+  const names = { me: 'Hráč', voice: (n) => `Hlas ${n}`, others: 'Ostatní' };
+  const tracks = [{ kind: 'mic', segments: [{ t0: 1, t1: 2, text: 'Tak jo.' }] }];
+  const fresh = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [], names }).doc;
+  assert.equal(fresh.engine, SUB_ENGINE);
+  assert.equal(buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [], names, engine: SUB_ENGINE_ACCURATE }).doc.engine, SUB_ENGINE_ACCURATE);
+  const old = { ...fresh };
+  delete old.engine;
+  assert.equal(subtitlesOutdated(old), true, 'titulky z 0.19-0.21 (věty i o několik vteřin vedle)');
+  assert.equal(subtitlesOutdated(fresh), false);
+  assert.equal(subtitlesOutdated({ ...old, edited: true }), false, 'co hráč opravil, se nepřepisuje');
+  assert.equal(subtitlesOutdated(null), false);
+  // Hráč zapnul přesnější přepis: titulky z rychlého modelu se vytvoří znovu; ty z přesnějšího zůstanou i po vypnutí.
+  assert.equal(subtitlesOutdated(fresh, SUB_ENGINE_ACCURATE), true);
+  assert.equal(subtitlesOutdated({ ...fresh, engine: SUB_ENGINE_ACCURATE }, SUB_ENGINE), false);
+  // Verze i značka "upraveno" přežijí uložení; nesmysl ne.
+  const saved = sanitizeSubtitleDoc({ ...fresh, edited: true });
+  assert.equal(saved.engine, SUB_ENGINE);
+  assert.equal(saved.edited, true);
+  assert.equal(sanitizeSubtitleDoc({ ...fresh, engine: 'x', edited: 'ano' }).engine, undefined);
+  assert.equal(sanitizeSubtitleDoc({ ...fresh, engine: 'x', edited: 'ano' }).edited, undefined);
 });

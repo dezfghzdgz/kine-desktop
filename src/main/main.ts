@@ -116,9 +116,9 @@ import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './ed
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
 import { SubtitleStore } from './subtitleStore';
-import { AI_MAX_CLIPS, AI_TARGETS, aiAnswerText, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
+import { AI_MAX_CLIPS, aiLinesFromDoc, aiTargetOf, aiAnswerText, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
-import { buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, type SubtitleDoc } from '../shared/subtitles';
+import { SUB_ENGINE, SUB_ENGINE_ACCURATE, buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subtitlesOutdated, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
 import { LIVE_QUALITIES, cleanLiveError, liveElapsed, liveErrorTextKey, looksLikeLiveThumbnail } from '../shared/live';
 import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, choiceSources, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type AudioChoice, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition, importPlan } from './editPlan';
@@ -746,7 +746,9 @@ class KineApp {
           .then(() => undefined)
           // Stopa v klipu není (klip bez zvuku, starší klip s jednou stopou) - přepíše se, co je.
           .catch((e: Error) => log(`řeč: zvuková stopa ${index} nejde vytáhnout (${String(e.message).split('\n').pop()?.slice(0, 160)})`)),
-      threads: () => Math.max(1, Math.min(6, cpus().length - 2)),
+      // Přesnější (větší) model potřebuje víc vláken, ať se na něj nečeká věčnost; hře pořád zůstávají dvě jádra.
+      threads: () => Math.max(1, Math.min(this.settings.get().speechAccurate ? 12 : 6, cpus().length - 2)),
+      accurate: () => this.settings.get().speechAccurate,
       log,
     });
 
@@ -2516,6 +2518,8 @@ class KineApp {
     const sourceKeys: (keyof Settings)[] = ['displayId', 'captureWindow', 'liveScenes', 'liveSceneId'];
     if (sourceKeys.some((k) => s[k] !== prev[k])) void this.applyCaptureSource();
     if (s.voiceCommands !== prev.voiceCommands || s.voiceSensitivity !== prev.voiceSensitivity || JSON.stringify(s.voiceCustom) !== JSON.stringify(prev.voiceCustom)) this.voice.sync();
+    // Jiný model řeči: proces s tím starým pryč (drží přes 1 GB paměti), další přepis si načte nový.
+    if (s.speechAccurate !== prev.speechAccurate) this.speech.stop();
     if (s.clipPip !== prev.clipPip || JSON.stringify(s.clipPipSource) !== JSON.stringify(prev.clipPipSource)) void this.applyPip();
     if (s.startWithSystem !== prev.startWithSystem) this.applyLoginItem();
     if (s.desktopShortcut !== prev.desktopShortcut) this.ensureShortcuts(true);
@@ -3639,26 +3643,19 @@ class KineApp {
     for (let i = 0; i < clips.length; i++) {
       const c = clips[i];
       let doc = this.subs.get(c.id);
-      if (!doc && transcribe) {
+      // Titulky ze starší verze měly věty i o několik vteřin vedle - vytvoří se znovu (ručně upravené nikdy).
+      if ((!doc || subtitlesOutdated(doc, this.settings.get().speechAccurate ? SUB_ENGINE_ACCURATE : SUB_ENGINE)) && transcribe) {
         this.broadcast('ai:progress', { stage: 'speech', index: i + 1, total: clips.length });
-        doc = await this.generateSubtitles(c.id, {}).catch((e: Error) => {
-          // Bez modelů nebo po zrušení nemá smysl pokračovat; jiná chyba = tenhle klip bez přepisu.
+        const made = await this.generateSubtitles(c.id, {}).catch((e: Error) => {
+          // Bez modelů nebo po zrušení nemá smysl pokračovat; jiná chyba = tenhle klip bez (nového) přepisu.
           if (/models-missing|cancelled/.test(e.message)) throw e;
           log(`AI sestřih: přepis ${basename(c.file)} se nepovedl (${e.message})`);
           return null;
         });
+        if (made) doc = made;
       }
-      const names = new Map((doc?.speakers ?? []).map((sp) => [sp.id, sp.name || sp.id]));
-      infos.push({
-        id: c.id,
-        title: c.title,
-        game: c.game ?? null,
-        durationSeconds: c.durationSeconds,
-        // Vtipná hláška ("*řev opic*") by AI mátla - dostane věcný popis: hlasitý hlas beze slov (smích, řev).
-        lines: (doc?.lines ?? [])
-          .filter((l) => l.text.trim() !== '')
-          .map((l) => (l.fx ? { t0: l.t0, t1: l.t1, who: 'sound', text: '(loud voices without clear words - laughing or shouting)' } : { t0: l.t0, t1: l.t1, who: names.get(l.speaker) ?? l.speaker, text: l.text })),
-      });
+      // Řeč se jmény mluvčích a zvuky (smích, křik, střelba) věcně popsané - vtipná hláška z titulků by AI mátla.
+      infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc) });
     }
     return infos;
   }
@@ -3677,7 +3674,7 @@ class KineApp {
   async aiPreview(ids: string[]): Promise<string> {
     const infos = await this.aiClipInfos(ids, false);
     const s = this.settings.get();
-    const prompt = aiPrompt(infos, s.aiTargetSeconds, this.aiLanguageName());
+    const prompt = aiPrompt(infos, aiTargetOf(s.aiTargetSeconds), this.aiLanguageName());
     return `${prompt.system}\n\n${prompt.user}`;
   }
 
@@ -3689,7 +3686,7 @@ class KineApp {
     const o = (opts && typeof opts === 'object' ? opts : {}) as { skipSpeech?: unknown };
     const s = this.settings.get();
     const infos = await this.aiClipInfos(ids, o.skipSpeech !== true);
-    const target = (AI_TARGETS as readonly number[]).includes(s.aiTargetSeconds) ? s.aiTargetSeconds : 60;
+    const target = aiTargetOf(s.aiTargetSeconds);
     const title = this.aiDefaultTitle(infos);
     const clips = infos.map((c) => ({ id: c.id, title: c.title, durationSeconds: c.durationSeconds }));
     if (s.aiProvider === 'kine') {
@@ -4046,6 +4043,8 @@ class KineApp {
       profiles: this.subs.voices(),
       style: prev?.style ?? sanitizeSubStyle(s.subsStyle),
       funny: s.subsFunny,
+      voiceCommands: s.voiceCommands,
+      engine: s.speechAccurate ? SUB_ENGINE_ACCURATE : SUB_ENGINE,
       names: { me: this.auth.current()?.username || this.t('subsMe'), voice: (n) => this.t('subsVoiceN', { n }), others: this.t('subsOthers') },
     });
     log(`titulky: ${basename(clip.file)} - ${built.doc.lines.length} řádků, mluvčí ${built.doc.speakers.length} (${language})`);

@@ -83,3 +83,24 @@ test('úklid titulků smazaných klipů a poškozený soubor', () => {
   writeFileSync(join(dir, 'voices.json'), 'nesmysl');
   assert.deepEqual(s.voices(), []);
 });
+
+test('uložení z okna: zvuky pro plán sestřihu a verze zůstanou, sáhnutí na řádky = ručně upraveno', () => {
+  const { s } = store();
+  const made = { ...doc(), engine: 2, events: [{ t0: 6, t1: 8, kind: 'laugh' }] };
+  s.put(ID, made, { s1: print(0) });
+  assert.equal(s.get(ID).edited, undefined);
+  // Okno pošle dokument bez událostí a verze (starší okno je nezná) a změní jen vzhled.
+  const styled = doc();
+  styled.style.size = 7;
+  const afterStyle = s.save(ID, styled);
+  assert.deepEqual(afterStyle.events, [{ t0: 6, t1: 8, kind: 'laugh' }]);
+  assert.equal(afterStyle.engine, 2);
+  assert.equal(afterStyle.edited, undefined, 'změna vzhledu není úprava textu');
+  // Oprava textu: od teď jsou titulky "ručně upravené" a samy se už nepřepíšou; značka drží i po dalším uložení.
+  const fixed = doc();
+  fixed.lines[0].text = 'ahoj všem';
+  assert.equal(s.save(ID, fixed).edited, true);
+  assert.equal(s.save(ID, fixed).edited, true);
+  assert.equal(s.get(ID).lines[0].text, 'ahoj všem');
+  assert.equal(s.get(ID).events.length, 1);
+});

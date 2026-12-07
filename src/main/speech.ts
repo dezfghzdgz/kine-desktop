@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import {
   SPEECH_CHUNK_SECONDS,
   SPEECH_MODELS,
-  SPEECH_MODEL_ORDER,
+  speechModelSet,
   type SpeechModelId,
   type SpeechOutMessage,
   type SpeechSegment,
@@ -44,6 +44,8 @@ export type SpeechDeps = {
   log: (line: string) => void;
   /** Po jak dlouhé nečinnosti se proces s modelem ukončí (uvolní přes 1 GB paměti). */
   idleMs?: number;
+  /** Přesnější přepis (větší model řeči) - nastavení hráče; bez funkce platí rychlý model. */
+  accurate?: () => boolean;
   /** Jiné adresy modelů (testy). */
   urls?: Partial<Record<SpeechModelId, string>>;
 };
@@ -92,8 +94,20 @@ export class SpeechEngine {
     return join(this.deps.modelsDir, ...SPEECH_MODELS[id].files[index].split('/'));
   }
 
+  /** Co stáhnout: nic, dokud nechybí žádný povinný model (malý model na zvuky se pak dotahuje sám - fetchOptional). */
+  private missing(): SpeechModelId[] {
+    const set = this.models();
+    if (set.required.every((id) => this.installed(id))) return [];
+    return set.order.filter((id) => !this.installed(id));
+  }
+
+  /** Modely pro zvolenou přesnost (rychlý / přesnější model řeči). */
+  private models(): ReturnType<typeof speechModelSet> {
+    return speechModelSet(this.deps.accurate?.() === true);
+  }
+
   status(): SpeechStatus {
-    const missing = SPEECH_MODEL_ORDER.filter((id) => !this.installed(id));
+    const missing = this.missing();
     const missingBytes = missing.reduce((sum, id) => sum + SPEECH_MODELS[id].bytes, 0);
     if (this.download) return { state: 'downloading', missingBytes, percent: this.download.percent };
     if (missing.length === 0) return { state: 'ready', missingBytes: 0 };
@@ -103,7 +117,7 @@ export class SpeechEngine {
   /** Stáhne, co chybí. Druhé volání během stahování se připojí k prvnímu. */
   ensureModels(onProgress?: (percent: number) => void): Promise<void> {
     if (this.download) return this.download.promise;
-    const missing = SPEECH_MODEL_ORDER.filter((id) => !this.installed(id));
+    const missing = this.missing();
     if (missing.length === 0) return Promise.resolve();
     const abort = new AbortController();
     const total = missing.reduce((sum, id) => sum + SPEECH_MODELS[id].bytes, 0);
@@ -139,6 +153,25 @@ export class SpeechEngine {
 
   cancelDownload(): void {
     this.download?.abort.abort();
+  }
+
+  private optional: Promise<void> | null = null;
+  private optionalTried = false;
+
+  /**
+   * Model na zvuky pro toho, kdo má ostatní modely stažené ze starší verze: dotáhne se sám na
+   * pozadí (28 MB ze stejného místa jako ostatní), jednou za běh appky; do té doby se přepisuje
+   * bez něj. Nikdy nepřekáží - chyba se jen zapíše do deníku.
+   */
+  fetchOptional(): void {
+    if (this.optional || this.optionalTried || this.download || this.installed('tag') || !this.models().required.every((id) => this.installed(id))) return;
+    this.optionalTried = true;
+    const abort = new AbortController();
+    this.optional = this.downloadModel('tag', abort.signal, () => undefined, () => undefined)
+      .catch((e: Error) => this.deps.log(`řeč: model na zvuky se nestáhl (${String(e?.message ?? e).slice(0, 200)}) - přepis jede bez něj`))
+      .finally(() => {
+        this.optional = null;
+      });
   }
 
   private async downloadModel(id: SpeechModelId, signal: AbortSignal, onBytes: (bytes: number) => void, onExtract: (percent: number) => void): Promise<void> {
@@ -290,8 +323,10 @@ export class SpeechEngine {
    * každý kus zvlášť), časy úseků jsou vždy od začátku klipu.
    */
   async transcribe(job: SpeechJob, onProgress?: (percent: number) => void): Promise<{ tracks: SpeechTrackResult[]; language: string }> {
-    const missing = SPEECH_MODEL_ORDER.filter((id) => !this.installed(id));
-    if (missing.length > 0) throw new Error('models-missing');
+    const set = this.models();
+    if (!set.required.every((id) => this.installed(id))) throw new Error('models-missing');
+    const sounds = this.installed('tag');
+    if (!sounds) this.fetchOptional();
     const duration = Math.max(0.1, job.durationSeconds);
     const chunks = Math.max(1, Math.ceil(duration / SPEECH_CHUNK_SECONDS));
     const merged = new Map<SpeechTrackKind, SpeechSegment[]>();
@@ -313,7 +348,15 @@ export class SpeechEngine {
           {
             type: 'run',
             id,
-            models: { encoder: this.modelFile('asr', 0), decoder: this.modelFile('asr', 1), tokens: this.modelFile('asr', 2), vad: this.modelFile('vad'), speaker: this.modelFile('speaker') },
+            models: {
+              encoder: this.modelFile(set.asr, 0),
+              decoder: this.modelFile(set.asr, 1),
+              tokens: this.modelFile(set.asr, 2),
+              vad: this.modelFile('vad'),
+              speaker: this.modelFile('speaker'),
+              tag: sounds ? this.modelFile('tag', 0) : null,
+              tagLabels: sounds ? this.modelFile('tag', 1) : null,
+            },
             tracks: usable.map((t) => ({ kind: t.kind, wav: t.wav, voices: t.voices })),
             offset,
             language,

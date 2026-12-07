@@ -1,15 +1,21 @@
 /**
- * AI sestřih - okno: nastavení (kdo navrhuje střihy, délka, titulky), návrh plánu, jeho úprava
- * a vyrenderování. Plán navrhne appka sama (bez AI), vlastní AI hráče (dostane jen text - přepis
- * řeči s časy), nebo Kine AI na serveru Kine, která vidí i obraz (přepis a zmenšené snímky; jen
- * s potvrzeným věkem a buď se sdílením dat, nebo s Klipy Plus). Video se vždy stříhá v počítači.
- * Po hotovém videu jde sestřih ohodnotit - odešle se jen tomu, kdo má sdílení dat zapnuté.
+ * AI sestřih - okno: výběr klipů (když se otevře bez výběru), nastavení (kdo navrhuje střihy,
+ * délka, titulky), návrh plánu, jeho úprava a vyrenderování. Plán navrhne appka sama (bez AI),
+ * vlastní AI hráče (dostane jen text - přepis řeči s časy), nebo Kine AI na serveru Kine, která
+ * vidí i obraz (přepis a zmenšené snímky; jen s potvrzeným věkem a buď se sdílením dat, nebo
+ * s Klipy Plus). Video se vždy stříhá v počítači.
+ *
+ * Plán není jen seznam čísel: u každého střihu je náhled, jde přehrát (i celý sestřih za sebou,
+ * s titulky tak, jak ve videu budou) a titulky v něm jdou rovnou opravit. Po hotovém videu jde
+ * plán otevřít znovu, upravit a video vyrobit znovu. Sestřih jde ohodnotit - hodnocení se odešle
+ * jen tomu, kdo má sdílení dat zapnuté.
  */
 import type { Clip, Settings } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import type { SpeechStatus } from '../shared/speech';
-import { AI_FEEDBACK_REASONS, AI_TARGETS, planSeconds, type AiCut, type AiFeedback, type AiFeedbackReason, type AiPlan } from '../shared/aiEdit';
-import { clear, errorText, h } from './ui';
+import { AI_FEEDBACK_REASONS, AI_MAX_CLIPS, AI_TARGETS, AI_TARGET_MAX, AI_TARGET_MIN, aiTargetOf, planSeconds, type AiCut, type AiFeedback, type AiFeedbackReason, type AiPlan } from '../shared/aiEdit';
+import { SUB_MAX_TEXT, activeLines, displayText, type SubtitleDoc } from '../shared/subtitles';
+import { clear, errorText, fileUrl, formatDate, formatDuration, h } from './ui';
 import { icon } from './icons';
 import { createKineAiBox, type KineAiApi, type KineAiInfo } from './kineAiPanel';
 
@@ -30,6 +36,10 @@ export type AiEditApi = {
   kine?: KineAiApi;
   /** Hodnocení a vzorek po hotovém sestřihu; hlavní proces ho pošle jen se zapnutým sdílením dat. */
   feedback?: (feedback: AiFeedback) => Promise<void>;
+  /** Titulky klipů: náhled ve střihu a oprava textu přímo v plánu (uloží se ke klipu). */
+  subs?: { get: (id: string) => Promise<SubtitleDoc | null>; save: (id: string, doc: SubtitleDoc) => Promise<SubtitleDoc | null> };
+  /** Dřívější verze sestřihu do koše, když ho hráč po úpravě vyrobí znovu. */
+  discard?: (id: string) => Promise<void>;
   onRenderProgress: (cb: (p: { id: string; percent: number }) => void) => () => void;
   speechStatus: () => Promise<SpeechStatus>;
   speechDownload: () => Promise<SpeechStatus>;
@@ -37,9 +47,20 @@ export type AiEditApi = {
   cancelSpeech: () => Promise<unknown>;
 };
 
+/** Které klipy nabídnout předvybrané: poslední hraní (stejné sezení jako nejnovější klip), nejvýš `max`. */
+export function lastSessionClips<C extends Pick<Clip, 'id' | 'createdAt' | 'sessionId'>>(clips: readonly C[], max = AI_MAX_CLIPS): C[] {
+  const sorted = [...clips].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const newest = sorted[0];
+  if (!newest) return [];
+  return sorted.filter((c) => (newest.sessionId ? c.sessionId === newest.sessionId : c.id === newest.id)).slice(0, max);
+}
+
 export function openAiEdit(deps: {
   t: T;
+  /** Vybrané klipy; prázdné = okno se nejdřív zeptá, z čeho stříhat. */
   ids: string[];
+  /** Klipy v knihovně (výběr v okně, náhledy střihů). */
+  clips?: () => Clip[];
   settings: () => Settings;
   saveSettings: (patch: Partial<Settings>) => void;
   api: AiEditApi;
@@ -50,8 +71,11 @@ export function openAiEdit(deps: {
   /** Hráč chce hotové video rovnou otevřít. */
   onDone: (clip: Clip) => void;
 }): void {
-  const { t, ids, api } = deps;
-  let state: 'options' | 'working' | 'needModels' | 'plan' | 'rendering' | 'done' = deps.options ? 'options' : 'working';
+  const { t, api } = deps;
+  let ids = [...deps.ids];
+  const library = (): Clip[] => deps.clips?.() ?? [];
+  const clipOf = (id: string): Clip | undefined => library().find((c) => c.id === id);
+  let state: 'pick' | 'options' | 'working' | 'needModels' | 'plan' | 'rendering' | 'done' = ids.length === 0 ? 'pick' : deps.options ? 'options' : 'working';
   let result: PlanResult | null = null;
   let workText = '';
   let percent = 0;
@@ -59,8 +83,14 @@ export function openAiEdit(deps: {
   let keyStatus: KeyStatus = { hasKey: false, canStore: true };
   let previewText = '';
   let made: Clip | null = null;
+  /** Hotové video, které hráč otevřel k úpravě - po novém vyrenderování půjde do koše. */
+  let replaced: Clip | null = null;
   let closed = false;
   let missingMb = 0;
+  // Titulky klipů v plánu (náhled a oprava textu) a který střih má rozbalené řádky.
+  const docs = new Map<string, SubtitleDoc | null>();
+  const openSubs = new Set<AiCut>();
+  let stopPreview: (() => void) | null = null;
   // Kine AI: co o ní appka ví (přihlášení, jestli běží, souhlas) a kartička se souhlasem.
   let kine: KineAiInfo | null = null;
   const kineBox = api.kine
@@ -121,6 +151,7 @@ export function openAiEdit(deps: {
   function close(): void {
     if (closed) return;
     closed = true;
+    stopPreview?.();
     offProgress();
     offRender();
     offSpeech();
@@ -163,7 +194,19 @@ export function openAiEdit(deps: {
     return errorText(e, t);
   };
 
+  /** Titulky klipů, které jsou v plánu - pro náhled a opravy (klip s titulky už v obraze je nepotřebuje). */
+  async function loadDocs(): Promise<void> {
+    if (!api.subs || !result) return;
+    const wanted = [...new Set(result.plan.cuts.map((c) => c.clip))];
+    await Promise.all(
+      wanted.map(async (id) => {
+        docs.set(id, clipOf(id)?.subsBurned ? null : await api.subs!.get(id).catch(() => null));
+      })
+    );
+  }
+
   async function makePlan(skipSpeech = false): Promise<void> {
+    stopPreview?.();
     state = 'working';
     error = '';
     workText = t('aiWorkStart');
@@ -177,6 +220,9 @@ export function openAiEdit(deps: {
       rating = 0;
       reasons.clear();
       feedbackSent = false;
+      openSubs.clear();
+      await loadDocs();
+      if (closed) return;
       state = 'plan';
     } catch (e) {
       if (closed) return;
@@ -213,6 +259,7 @@ export function openAiEdit(deps: {
   }
   async function renderVideo(): Promise<void> {
     if (!result) return;
+    stopPreview?.();
     state = 'rendering';
     percent = 0;
     error = '';
@@ -220,6 +267,9 @@ export function openAiEdit(deps: {
     try {
       const watermark = keyStatus.watermark ? await api.watermark?.().catch(() => null) : null;
       made = await api.render(result.plan, { subtitles: deps.settings().aiSubtitles, watermark: watermark ?? null });
+      // Upravená verze nahrazuje tu předchozí: ta jde do koše (dá se z něj vrátit).
+      if (replaced && replaced.id !== made.id) void api.discard?.(replaced.id).catch(() => undefined);
+      replaced = null;
       deps.onMade?.(made);
       if (closed) return;
       state = 'done';
@@ -230,8 +280,123 @@ export function openAiEdit(deps: {
     }
     render();
   }
+  /** Začít navrhovat: Kine AI jen když ji server opravdu dovolí; jinak nejdřív nastavení s kartičkou. */
+  function start(): void {
+    if (deps.settings().aiProvider === 'kine' && kineBox) {
+      state = 'options';
+      render();
+      void kineBox.refresh().then(() => {
+        if (closed || state !== 'options') return;
+        if (kine?.state?.kineAi.allowed) void makePlan();
+        else render();
+      });
+    } else void makePlan();
+  }
 
   // ---- části okna ------------------------------------------------------------------------------
+
+  /** Z čeho stříhat: seznam klipů s náhledy; předvybrané je poslední hraní. */
+  function pickView(): HTMLElement[] {
+    const all = library()
+      .filter((c) => c.durationSeconds > 0)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 300);
+    const chosen = new Set(ids.filter((id) => all.some((c) => c.id === id)));
+    const count = h('b', { class: 'ai-pick-count' });
+    const go = h('button', { class: 'small primary ai-pick-go', onclick: () => start() }, icon('sparkle', 14), t('aiPickGo')) as HTMLButtonElement;
+    const list = h('div', { class: 'ai-pick-list' });
+    const boxes = new Map<string, HTMLInputElement>();
+    const sync = () => {
+      ids = all.filter((c) => chosen.has(c.id)).map((c) => c.id);
+      const seconds = all.filter((c) => chosen.has(c.id)).reduce((sum, c) => sum + c.durationSeconds, 0);
+      count.textContent = t('selectionCount', { count: ids.length, duration: formatDuration(seconds) });
+      go.disabled = ids.length === 0;
+      const full = chosen.size >= AI_MAX_CLIPS;
+      for (const [id, input] of boxes) {
+        input.checked = chosen.has(id);
+        input.disabled = full && !chosen.has(id);
+        input.closest('.ai-pick-row')?.classList.toggle('picked', chosen.has(id));
+      }
+      const head = box.querySelector('.ai-head-count');
+      if (head) head.textContent = t('aiClipCount', { count: ids.length });
+    };
+    const choose = (clips: Clip[]) => {
+      chosen.clear();
+      for (const c of clips.slice(0, AI_MAX_CLIPS)) chosen.add(c.id);
+      sync();
+    };
+    for (const clip of all) {
+      const input = h('input', { type: 'checkbox' }) as HTMLInputElement;
+      input.addEventListener('change', () => {
+        if (input.checked) chosen.add(clip.id);
+        else chosen.delete(clip.id);
+        sync();
+      });
+      boxes.set(clip.id, input);
+      list.append(
+        h('label', { class: 'ai-pick-row', 'data-id': clip.id },
+          input,
+          clip.thumb ? h('img', { class: 'ai-pick-thumb', src: fileUrl(clip.thumb), alt: '', loading: 'lazy', decoding: 'async' }) : h('span', { class: 'ai-pick-thumb' }),
+          h('span', { class: 'ai-pick-text' }, h('span', { class: 'ai-pick-title' }, clip.title), h('span', { class: 'faint ai-pick-meta' }, [clip.game, formatDuration(clip.durationSeconds), formatDate(clip.createdAt, deps.settings().lang)].filter(Boolean).join(' · ')))
+        )
+      );
+    }
+    if (chosen.size === 0) for (const c of lastSessionClips(all)) chosen.add(c.id);
+    const today = new Date().toDateString();
+    const out: HTMLElement[] = [
+      h('div', { class: 'ai-pick-top' },
+        h('b', {}, t('aiPickTitle')),
+        h('span', { class: 'grow' }),
+        h('button', { class: 'small quiet ai-pick-session', onclick: () => choose(lastSessionClips(all)) }, t('aiPickSession')),
+        h('button', { class: 'small quiet ai-pick-today', onclick: () => choose(all.filter((c) => new Date(c.createdAt).toDateString() === today)) }, t('aiPickToday')),
+        h('button', { class: 'small quiet ai-pick-none', onclick: () => choose([]) }, t('aiPickNone'))
+      ),
+      all.length > 0 ? list : h('div', { class: 'hint' }, t('clipsNoMatch')),
+      h('div', { class: 'hint', style: 'margin:0' }, t('aiPickHint', { max: AI_MAX_CLIPS })),
+      h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end;align-items:center' },
+        count,
+        h('span', { class: 'grow' }),
+        h('button', { class: 'small quiet', onclick: close }, t('close')),
+        h('button', { class: 'small quiet ai-pick-options', onclick: () => { if (ids.length === 0) return; state = 'options'; render(); } }, icon('sliders', 12), t('aiSettings')),
+        go
+      ),
+    ];
+    sync();
+    return out;
+  }
+
+  /** Délka výsledku: nabídka + vlastní hodnota ve vteřinách. Vrací prvky a čtení aktuální hodnoty. */
+  function targetControl(onChange: () => void): HTMLElement {
+    const current = aiTargetOf(deps.settings().aiTargetSeconds);
+    const presets = AI_TARGETS as readonly number[];
+    const select = h('select', { class: 'ai-target' }) as HTMLSelectElement;
+    for (const seconds of presets) select.append(h('option', { value: String(seconds) }, seconds < 60 ? t('aiTargetSeconds', { seconds }) : seconds % 60 === 0 ? t('aiTargetMinutes', { minutes: seconds / 60 }) : t('aiTargetSeconds', { seconds })));
+    select.append(h('option', { value: 'custom' }, t('aiTargetCustom')));
+    const custom = h('input', { type: 'number', class: 'ai-target-custom', min: String(AI_TARGET_MIN), max: String(AI_TARGET_MAX), step: '5', value: String(current), 'aria-label': t('aiTarget') }) as HTMLInputElement;
+    const unit = h('span', { class: 'faint ai-target-unit' }, 's');
+    const isPreset = presets.includes(current);
+    select.value = isPreset ? String(current) : 'custom';
+    custom.classList.toggle('hidden', isPreset);
+    unit.classList.toggle('hidden', isPreset);
+    const save = (seconds: number) => {
+      deps.saveSettings({ aiTargetSeconds: aiTargetOf(seconds) });
+      onChange();
+    };
+    select.addEventListener('change', () => {
+      const own = select.value === 'custom';
+      custom.classList.toggle('hidden', !own);
+      unit.classList.toggle('hidden', !own);
+      if (own) custom.focus();
+      else save(Number(select.value));
+    });
+    custom.addEventListener('change', () => {
+      const v = Math.max(AI_TARGET_MIN, Math.min(AI_TARGET_MAX, Math.round(Number(custom.value) || 60)));
+      custom.value = String(v);
+      save(v);
+    });
+    return h('label', { class: 'row ai-target-box', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiTarget')), select, custom, unit);
+  }
+
   function optionsView(): HTMLElement[] {
     const s = deps.settings();
     const provider = h('select', { class: 'ai-provider' }) as HTMLSelectElement;
@@ -242,17 +407,13 @@ export function openAiEdit(deps: {
       deps.saveSettings({ aiProvider: provider.value as Settings['aiProvider'] });
       render();
     });
-    const target = h('select', { class: 'ai-target' }) as HTMLSelectElement;
-    for (const seconds of AI_TARGETS) target.append(h('option', { value: String(seconds) }, seconds < 60 ? t('aiTargetSeconds', { seconds }) : t('aiTargetMinutes', { minutes: seconds / 60 })));
-    target.value = String(s.aiTargetSeconds);
-    target.addEventListener('change', () => deps.saveSettings({ aiTargetSeconds: Number(target.value) }));
     const subs = h('input', { type: 'checkbox', class: 'ai-subs' }) as HTMLInputElement;
     subs.checked = s.aiSubtitles;
     subs.addEventListener('change', () => deps.saveSettings({ aiSubtitles: subs.checked }));
     const out: HTMLElement[] = [
       h('div', { class: 'row', style: 'gap:16px;align-items:center;flex-wrap:wrap' },
         h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiProvider')), provider),
-        h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiTarget')), target),
+        targetControl(() => undefined),
         h('label', { class: 'check', style: 'align-items:center' }, subs, t('aiSubtitles'))
       ),
     ];
@@ -293,6 +454,7 @@ export function openAiEdit(deps: {
       ...(error ? [h('div', { class: 'hint ai-error', style: 'color:var(--danger)' }, error)] : []),
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
         h('button', { class: 'small quiet', onclick: close }, t('close')),
+        ...(deps.clips ? [h('button', { class: 'small quiet ai-repick', onclick: () => { state = 'pick'; render(); } }, icon('film', 12), t('aiPickChange'))] : []),
         h('button', { class: 'small primary ai-go', disabled: provider.value === 'kine' && !kine?.state?.kineAi.allowed, onclick: () => void makePlan() }, icon('sparkle', 14), t('aiMakePlan'))
       )
     );
@@ -302,16 +464,130 @@ export function openAiEdit(deps: {
   function planView(): HTMLElement[] {
     const r = result!;
     const titles = new Map(r.clips.map((c) => [c.id, c]));
+    const withSubs = deps.settings().aiSubtitles && !!api.subs;
     const title = h('input', { type: 'text', class: 'ai-title', value: r.plan.title, maxlength: '100' }) as HTMLInputElement;
     title.addEventListener('input', () => (r.plan.title = title.value));
     const total = h('b', { class: 'ai-total' });
     const refreshTotal = () => (total.textContent = t('aiTotal', { count: r.plan.cuts.length, seconds: planSeconds(r.plan) }));
     const list = h('div', { class: 'ai-cuts' });
+
+    // ---- přehrání střihu / celého sestřihu ze zdrojových klipů (nic se nerenderuje) ----
+    const video = h('video', { class: 'ai-preview-video', preload: 'metadata', playsinline: 'true', disablepictureinpicture: 'true' }) as HTMLVideoElement;
+    const subsLayer = h('div', { class: 'ai-preview-subs' });
+    const stage = h('div', { class: 'ai-preview-stage hidden' }, video, subsLayer);
+    const playAll = h('button', { class: 'small quiet ai-play-all' }) as HTMLButtonElement;
+    let playing: { index: number; all: boolean } | null = null;
+    let frame = 0;
+    const setPlayAll = () => {
+      clear(playAll);
+      playAll.append(icon(playing ? 'close' : 'play', 12), playing ? t('aiStop') : t('aiPlayAll'));
+    };
+    const mark = () => {
+      list.querySelectorAll('.ai-cut').forEach((el, i) => el.classList.toggle('playing', playing?.index === i));
+      setPlayAll();
+    };
+    const drawSubs = (clipId: string, at: number) => {
+      const doc = withSubs ? docs.get(clipId) ?? null : null;
+      const lines = doc ? activeLines(doc, at) : [];
+      const key = lines.map((l) => l.id + l.text).join('|');
+      if (subsLayer.dataset.key === key) return;
+      subsLayer.dataset.key = key;
+      clear(subsLayer);
+      if (!doc) return;
+      subsLayer.style.top = doc.style.y < 50 ? `${doc.style.y}%` : '';
+      subsLayer.style.bottom = doc.style.y < 50 ? '' : `${100 - doc.style.y}%`;
+      for (const l of lines) subsLayer.append(h('div', { class: `ai-preview-line ${l.fx ? 'fx' : ''}`, style: `color:${doc.speakers.find((sp) => sp.id === l.speaker)?.color ?? '#ffffff'}` }, displayText(doc, l)));
+    };
+    const stop = () => {
+      playing = null;
+      cancelAnimationFrame(frame);
+      video.pause();
+      mark();
+    };
+    stopPreview = () => {
+      stop();
+      video.removeAttribute('src');
+      video.load();
+    };
+    const tick = () => {
+      if (closed || !playing) return;
+      const cut = r.plan.cuts[playing.index];
+      if (!cut) return stop();
+      drawSubs(cut.clip, video.currentTime);
+      if (video.currentTime >= cut.end - 0.04 || video.ended) {
+        if (playing.all && playing.index + 1 < r.plan.cuts.length) return play(playing.index + 1, true);
+        return stop();
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    const play = (index: number, all = false) => {
+      const cut = r.plan.cuts[index];
+      const clip = cut ? clipOf(cut.clip) : undefined;
+      if (!cut || !clip) return;
+      cancelAnimationFrame(frame);
+      playing = { index, all };
+      stage.classList.remove('hidden');
+      const go = () => {
+        if (closed || playing?.index !== index) return;
+        video.currentTime = cut.start;
+        void video.play().catch(() => undefined);
+        frame = requestAnimationFrame(tick);
+      };
+      if (video.dataset.clip !== clip.id) {
+        video.dataset.clip = clip.id;
+        video.src = fileUrl(clip.file);
+        video.addEventListener('loadedmetadata', go, { once: true });
+      } else go();
+      mark();
+    };
+    playAll.addEventListener('click', () => (playing ? stop() : play(0, true)));
+    setPlayAll();
+
+    // ---- titulky uvnitř střihu: oprava textu, smazání řádku (ukládá se ke klipu) ----
+    const saveTimers = new Map<string, number>();
+    const saveDoc = (clipId: string) => {
+      window.clearTimeout(saveTimers.get(clipId));
+      saveTimers.set(
+        clipId,
+        window.setTimeout(() => {
+          const doc = docs.get(clipId);
+          if (doc && api.subs) void api.subs.save(clipId, doc).catch(() => undefined);
+        }, 350)
+      );
+    };
+    const linesIn = (cut: AiCut) => (docs.get(cut.clip)?.lines ?? []).filter((l) => l.text.trim() !== '' && l.t1 > cut.start && l.t0 < cut.end);
+    const subsEditor = (cut: AiCut, redraw: () => void): HTMLElement => {
+      const doc = docs.get(cut.clip)!;
+      const rows = linesIn(cut).map((line) => {
+        const speaker = doc.speakers.find((sp) => sp.id === line.speaker);
+        const input = h('input', { type: 'text', class: 'ai-sub-text', value: line.text, maxlength: String(SUB_MAX_TEXT), spellcheck: 'false' }) as HTMLInputElement;
+        input.addEventListener('input', () => {
+          line.text = input.value;
+          subsLayer.dataset.key = '';
+          saveDoc(cut.clip);
+        });
+        return h('div', { class: 'ai-sub-row' },
+          h('span', { class: 'faint ai-sub-time' }, formatDuration(Math.max(0, line.t0 - cut.start))),
+          h('span', { class: 'ai-sub-who', style: `color:${speaker?.color ?? '#ffffff'}`, title: speaker?.name ?? '' }, line.fx ? '♪' : speaker?.name || '•'),
+          input,
+          h('button', { class: 'small quiet ai-sub-del', title: t('aiSubDelete'), 'aria-label': t('aiSubDelete'), onclick: () => { doc.lines = doc.lines.filter((l) => l !== line); subsLayer.dataset.key = ''; saveDoc(cut.clip); redraw(); } }, icon('close', 12))
+        );
+      });
+      return h('div', { class: 'ai-subs-edit' }, ...(rows.length > 0 ? rows : [h('div', { class: 'hint', style: 'margin:0' }, t('aiCutSubsNone'))]));
+    };
+
     const drawCuts = () => {
       clear(list);
       r.plan.cuts.forEach((cut: AiCut, i: number) => {
         const info = titles.get(cut.clip);
+        const clip = clipOf(cut.clip);
         const max = info?.durationSeconds ?? cut.end;
+        // Náhled: snímek ze začátku úseku přímo ze zdrojového klipu (adresa s časem - nic se nerenderuje).
+        const thumbAt = () => Math.round((cut.start + Math.min(1, (cut.end - cut.start) / 3)) * 10) / 10;
+        const thumb = clip
+          ? (h('video', { class: 'ai-cut-thumb', preload: 'metadata', muted: 'true', playsinline: 'true', tabindex: '-1', src: `${fileUrl(clip.file)}#t=${thumbAt()}` }) as HTMLVideoElement)
+          : null;
+        if (thumb) thumb.muted = true;
         const num = (field: 'start' | 'end') => {
           const input = h('input', { type: 'number', class: `ai-${field}`, value: String(cut[field]), min: '0', max: String(max), step: '0.5' }) as HTMLInputElement;
           input.addEventListener('change', () => {
@@ -320,41 +596,71 @@ export function openAiEdit(deps: {
             else v = Math.max(v, cut.start + 1.5);
             cut[field] = Math.round(v * 10) / 10;
             input.value = String(cut[field]);
+            if (thumb && clip) thumb.src = `${fileUrl(clip.file)}#t=${thumbAt()}`;
+            if (playing?.index === i) stop();
             refreshTotal();
+            if (openSubs.has(cut)) drawCuts();
+            else subsCount();
           });
           return input;
         };
         const move = (dir: -1 | 1) => {
           const j = i + dir;
           if (j < 0 || j >= r.plan.cuts.length) return;
+          stop();
           [r.plan.cuts[i], r.plan.cuts[j]] = [r.plan.cuts[j], r.plan.cuts[i]];
           drawCuts();
         };
-        list.append(
-          h('div', { class: 'ai-cut' },
-            h('span', { class: 'ai-cut-n faint' }, String(i + 1)),
-            h('span', { class: 'ai-cut-title', title: info?.title ?? '' }, info?.title ?? cut.clip, cut.note ? h('span', { class: 'faint ai-cut-note' }, ` · ${cut.note}`) : null),
-            num('start'), h('span', { class: 'faint' }, '–'), num('end'), h('span', { class: 'faint' }, 's'),
-            h('button', { class: 'small quiet', title: t('aiMoveUp'), 'aria-label': t('aiMoveUp'), disabled: i === 0, onclick: () => move(-1) }, '↑'),
-            h('button', { class: 'small quiet', title: t('aiMoveDown'), 'aria-label': t('aiMoveDown'), disabled: i === r.plan.cuts.length - 1, onclick: () => move(1) }, '↓'),
-            h('button', { class: 'small quiet ai-cut-del', title: t('aiCutRemove'), 'aria-label': t('aiCutRemove'), disabled: r.plan.cuts.length <= 1, onclick: () => { r.plan.cuts.splice(i, 1); drawCuts(); } }, icon('close', 12))
+        const hasDoc = withSubs && !!docs.get(cut.clip);
+        const subsBtn = hasDoc ? (h('button', { class: `small quiet ai-cut-subs ${openSubs.has(cut) ? 'active' : ''}`, 'aria-expanded': String(openSubs.has(cut)), onclick: () => { if (openSubs.has(cut)) openSubs.delete(cut); else openSubs.add(cut); drawCuts(); } }) as HTMLButtonElement) : null;
+        const subsCount = () => {
+          if (subsBtn) subsBtn.textContent = t('aiCutSubs', { count: linesIn(cut).length });
+        };
+        subsCount();
+        const row = h('div', { class: `ai-cut ${playing?.index === i ? 'playing' : ''}` },
+          h('button', { class: 'ai-cut-play', title: t('aiPlayCut'), 'aria-label': t('aiPlayCut'), disabled: !clip, onclick: () => (playing?.index === i && !playing.all ? stop() : play(i)) }, ...(thumb ? [thumb] : []), h('span', { class: 'ai-cut-play-icon' }, icon('play', 14))),
+          h('div', { class: 'ai-cut-main' },
+            h('div', { class: 'ai-cut-head' },
+              h('span', { class: 'ai-cut-n faint' }, String(i + 1)),
+              h('span', { class: 'ai-cut-title', title: info?.title ?? '' }, info?.title ?? cut.clip),
+              h('button', { class: 'small quiet', title: t('aiMoveUp'), 'aria-label': t('aiMoveUp'), disabled: i === 0, onclick: () => move(-1) }, '↑'),
+              h('button', { class: 'small quiet', title: t('aiMoveDown'), 'aria-label': t('aiMoveDown'), disabled: i === r.plan.cuts.length - 1, onclick: () => move(1) }, '↓'),
+              h('button', { class: 'small quiet ai-cut-del', title: t('aiCutRemove'), 'aria-label': t('aiCutRemove'), disabled: r.plan.cuts.length <= 1, onclick: () => { stop(); openSubs.delete(cut); r.plan.cuts.splice(i, 1); drawCuts(); } }, icon('close', 12))
+            ),
+            ...(cut.note ? [h('div', { class: 'faint ai-cut-note' }, cut.note)] : []),
+            h('div', { class: 'ai-cut-times' }, num('start'), h('span', { class: 'faint' }, '–'), num('end'), h('span', { class: 'faint' }, 's'), h('span', { class: 'grow' }), ...(subsBtn ? [subsBtn] : []))
           )
         );
+        list.append(row);
+        if (hasDoc && openSubs.has(cut)) list.append(subsEditor(cut, drawCuts));
       });
       refreshTotal();
+      setPlayAll();
     };
     drawCuts();
+    const local = r.plan.source === 'local';
+    const replan = h('button', { class: 'small quiet ai-replan', title: local ? '' : t('aiReplanHint'), onclick: () => void makePlan() }, icon('sparkle', 12), t('aiReplan'));
     return [
       h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiTitle')), title),
-      h('div', { class: 'row', style: 'gap:10px;align-items:center' }, total, h('span', { class: 'faint' }, r.plan.source === 'own' ? t('aiSourceOwn') : r.plan.source === 'kine' ? t('aiSourceKine') : t('aiSourceLocal'))),
+      h('div', { class: 'row ai-plan-bar', style: 'gap:10px;align-items:center;flex-wrap:wrap' },
+        total,
+        h('span', { class: 'faint' }, r.plan.source === 'own' ? t('aiSourceOwn') : r.plan.source === 'kine' ? t('aiSourceKine') : t('aiSourceLocal')),
+        h('span', { class: 'grow' }),
+        // Bez AI je nový návrh hned a zadarmo - délka se projeví rovnou; AI se zeptá až na tlačítko.
+        targetControl(() => { if (local) void makePlan(); }),
+        replan
+      ),
+      stage,
+      h('div', { class: 'row', style: 'gap:8px;align-items:center' }, playAll, h('span', { class: 'hint', style: 'margin:0' }, withSubs ? t('aiPlanHintSubs') : t('aiPlanHint'))),
       list,
       // Verze zdarma: říct předem, že ve videu bude malý vodoznak.
       ...(keyStatus.watermark ? [h('div', { class: 'hint ai-watermark' }, t('aiWatermarkNote', { plan: t('planClips') }))] : []),
+      ...(replaced ? [h('div', { class: 'hint ai-redo-note' }, t('aiRedoHint'))] : []),
       ...(error ? [h('div', { class: 'hint ai-error', style: 'color:var(--danger)' }, error)] : []),
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
-        h('button', { class: 'small quiet', onclick: () => { state = 'options'; render(); } }, icon('sliders', 12), t('aiSettings')),
+        h('button', { class: 'small quiet', onclick: () => { stopPreview?.(); state = 'options'; render(); } }, icon('sliders', 12), t('aiSettings')),
         h('button', { class: 'small quiet', onclick: close }, t('cancel')),
-        h('button', { class: 'small primary ai-render', onclick: () => void renderVideo() }, icon('film', 14), t('aiRender'))
+        h('button', { class: 'small primary ai-render', onclick: () => void renderVideo() }, icon('film', 14), t(replaced ? 'aiRenderAgain' : 'aiRender'))
       ),
     ];
   }
@@ -375,6 +681,8 @@ export function openAiEdit(deps: {
       ...(kine?.state?.share && api.feedback ? [feedbackView()] : []),
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
         h('button', { class: 'small quiet', onclick: close }, t('close')),
+        // Není to ono? Zpátky do plánu: střihy i titulky jdou upravit a video vyrobit znovu.
+        h('button', { class: 'small quiet ai-redo', title: t('aiRedoHint'), onclick: () => { replaced = made; state = 'plan'; void loadDocs().then(() => { if (!closed && state === 'plan') render(); }); render(); } }, icon('sliders', 12), t('aiRedo')),
         h('button', { class: 'small primary ai-open', onclick: () => { const clip = made; close(); if (clip) deps.onDone(clip); } }, icon('play', 14), t('aiOpen'))
       ),
     ];
@@ -409,9 +717,14 @@ export function openAiEdit(deps: {
   }
 
   function render(): void {
+    // Překreslení zakládá přehrávač náhledu znovu - ten starý se musí zastavit a pustit soubor.
+    stopPreview?.();
+    stopPreview = null;
     clear(box);
-    box.append(h('div', { class: 'row ai-head', style: 'gap:8px;align-items:center' }, icon('sparkle', 16), h('b', {}, t('aiEdit')), h('span', { class: 'faint' }, t('aiClipCount', { count: ids.length })), h('span', { class: 'grow' }), h('button', { class: 'small quiet', 'aria-label': t('close'), disabled: state === 'rendering', onclick: close }, icon('close', 14))));
-    if (state === 'options') box.append(...optionsView());
+    box.classList.toggle('ai-wide', state === 'plan' || state === 'pick');
+    box.append(h('div', { class: 'row ai-head', style: 'gap:8px;align-items:center' }, icon('sparkle', 16), h('b', {}, t('aiEdit')), h('span', { class: 'faint ai-head-count' }, t('aiClipCount', { count: ids.length })), h('span', { class: 'grow' }), h('button', { class: 'small quiet', 'aria-label': t('close'), disabled: state === 'rendering', onclick: close }, icon('close', 14))));
+    if (state === 'pick') box.append(...pickView());
+    else if (state === 'options') box.append(...optionsView());
     else if (state === 'plan') box.append(...planView());
     else if (state === 'done') box.append(...doneView());
     else if (state === 'needModels')
@@ -436,16 +749,6 @@ export function openAiEdit(deps: {
     keyStatus = k;
     if (state === 'options' || state === 'plan') render();
   });
-  // Bez tří teček se rovnou navrhuje - Kine AI ale jen když ji server opravdu dovolí; jinak nejdřív nastavení s kartičkou.
-  if (!deps.options) {
-    if (deps.settings().aiProvider === 'kine' && kineBox) {
-      state = 'options';
-      render();
-      void kineBox.refresh().then(() => {
-        if (closed || state !== 'options') return;
-        if (kine?.state?.kineAi.allowed) void makePlan();
-        else render();
-      });
-    } else void makePlan();
-  }
+  // S výběrem a bez tří teček se rovnou navrhuje; bez výběru okno nejdřív ukáže klipy.
+  if (state === 'working') start();
 }

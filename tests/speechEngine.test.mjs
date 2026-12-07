@@ -213,3 +213,76 @@ test('skutečný model: stažení, rozbalení a přepis klipu', { skip: !realDir
   engine.stop();
   server.close();
 });
+
+// ---- 0.22.0: model na zvuky je navíc, přesnější přepis je volba ---------------------------------
+
+/** Jen vybrané modely "nainstalované". */
+function install(dir, ids) {
+  for (const id of ids) {
+    const spec = SPEECH_MODELS[id];
+    for (const f of spec.files) {
+      const file = join(dir, 'models', ...f.split('/'));
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, 'x');
+    }
+    writeFileSync(join(dir, 'models', `${spec.id}.ok`), spec.sha256);
+  }
+}
+
+test('model na zvuky je navíc: bez něj se přepisuje a dotahuje se sám, jednou', async () => {
+  const fetched = [];
+  const { engine, dir, sent } = engineWith({
+    fetch: async (url) => {
+      fetched.push(url);
+      return { ok: false, status: 503, body: null };
+    },
+  });
+  install(dir, ['vad', 'speaker', 'asr']);
+  // Kdo má modely ze starší verze, nic stahovat nemusí - appka je "připravená".
+  assert.deepEqual(engine.status(), { state: 'ready', missingBytes: 0 });
+  await engine.ensureModels();
+  assert.deepEqual(fetched, [], 'ruční stažení se kvůli malému modelu nespouští');
+  const job = { input: 'x.mp4', durationSeconds: 10, tracks: speechTracksFor(['mix', 'game', 'mic']), language: 'cs' };
+  await engine.transcribe(job);
+  await engine.transcribe(job);
+  await new Promise((r) => setTimeout(r, 30));
+  const runs = sent.filter((m) => m.type === 'run');
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0].models.tag, null);
+  assert.equal(runs[0].models.tagLabels, null);
+  // Na pozadí se zkusil stáhnout (a nepovedlo se to) - přepis tím nespadl a podruhé už se nezkouší.
+  assert.deepEqual(fetched, [SPEECH_MODELS.tag.url]);
+  assert.equal(engine.status().state, 'ready');
+  // Se staženým modelem ho přepis dostane (model i seznam tříd).
+  install(dir, ['tag']);
+  await engine.transcribe(job);
+  const last = sent.filter((m) => m.type === 'run').at(-1);
+  assert.match(last.models.tag, /model\.int8\.onnx$/);
+  assert.match(last.models.tagLabels, /class_labels_indices\.csv$/);
+});
+
+test('přesnější přepis: jiný model řeči - stav, stažení i přepis se řídí nastavením', async () => {
+  let accurate = false;
+  const { engine, dir, sent } = engineWith({ accurate: () => accurate });
+  install(dir, ['vad', 'speaker', 'tag', 'asr']);
+  assert.equal(engine.status().state, 'ready');
+  const job = { input: 'x.mp4', durationSeconds: 10, tracks: speechTracksFor(['mix', 'game', 'mic']), language: 'cs' };
+  await engine.transcribe(job);
+  assert.match(sent.filter((m) => m.type === 'run').at(-1).models.encoder, /turbo-encoder/);
+  // Zapnuto: chybí jen větší model (nic jiného se znovu nestahuje) a bez něj se nepřepisuje potichu tím rychlým.
+  accurate = true;
+  assert.deepEqual(engine.status(), { state: 'missing', missingBytes: SPEECH_MODELS.asrBig.bytes });
+  await assert.rejects(engine.transcribe(job), /models-missing/);
+  install(dir, ['asrBig']);
+  assert.deepEqual(engine.status(), { state: 'ready', missingBytes: 0 });
+  await engine.transcribe(job);
+  const run = sent.filter((m) => m.type === 'run').at(-1);
+  assert.match(run.models.encoder, /large-v3-encoder\.int8\.onnx$/);
+  assert.match(run.models.decoder, /large-v3-decoder\.int8\.onnx$/);
+  assert.match(run.models.tokens, /large-v3-tokens\.txt$/);
+  // Vypnuto: zpátky rychlý model, větší zůstává na disku pro příště.
+  accurate = false;
+  await engine.transcribe(job);
+  assert.match(sent.filter((m) => m.type === 'run').at(-1).models.encoder, /turbo-encoder/);
+  assert.ok(SPEECH_MODELS.asrBig.bytes > SPEECH_MODELS.asr.bytes);
+});

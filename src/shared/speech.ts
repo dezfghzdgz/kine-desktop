@@ -8,7 +8,7 @@
  *
  * Čistá logika - má test (tests/speech.test.mjs).
  */
-import { DEFAULT_SUB_STYLE, SUB_FX, SUB_ME, SUB_OTHERS, centroid, clusterVoices, matchVoices, speakerColor, type SubLine, type SubSpeaker, type SubStyle, type SubtitleDoc, type VoiceProfile } from './subtitles';
+import { DEFAULT_SUB_STYLE, SUB_ENGINE, SUB_FX, SUB_ME, SUB_OTHERS, centroid, clusterVoices, matchVoices, speakerColor, type SubEvent, type SubEventKind, type SubLine, type SubSpeaker, type SubStyle, type SubtitleDoc, type VoiceProfile } from './subtitles';
 
 export const SPEECH_SAMPLE_RATE = 16000;
 /** Dlouhý záznam se zpracovává po kusech (paměť) - sekundy. */
@@ -16,7 +16,7 @@ export const SPEECH_CHUNK_SECONDS = 300;
 /** Úsek kratší než tohle nemá otisk hlasu (je nespolehlivý). */
 export const SPEECH_VOICE_MIN_SECONDS = 1.0;
 
-export type SpeechModelId = 'asr' | 'vad' | 'speaker';
+export type SpeechModelId = 'asr' | 'asrBig' | 'vad' | 'speaker' | 'tag';
 export type SpeechModelSpec = {
   id: SpeechModelId;
   url: string;
@@ -39,6 +39,17 @@ export const SPEECH_MODELS: Record<SpeechModelId, SpeechModelSpec> = {
     archive: true,
     files: ['sherpa-onnx-whisper-turbo/turbo-encoder.int8.onnx', 'sherpa-onnx-whisper-turbo/turbo-decoder.int8.onnx', 'sherpa-onnx-whisper-turbo/turbo-tokens.txt'],
   },
+  // Whisper large-v3 (8bit) - volba "Přesnější přepis". Na nahrávkách z her zkomolí znatelně míň
+  // slov (hlavně u čistého hlasu z mikrofonu), ale je asi desetkrát pomalejší a dvakrát větší.
+  // Stahuje se, jen když si ho hráč zapne.
+  asrBig: {
+    id: 'asrBig',
+    url: `${RELEASES}/asr-models/sherpa-onnx-whisper-large-v3.tar.bz2`,
+    bytes: 1068482488,
+    sha256: '2d0e134b3b5fc4a0533baf24a0c9d473b629aa47f030af0a165a05f461df7a03',
+    archive: true,
+    files: ['sherpa-onnx-whisper-large-v3/large-v3-encoder.int8.onnx', 'sherpa-onnx-whisper-large-v3/large-v3-decoder.int8.onnx', 'sherpa-onnx-whisper-large-v3/large-v3-tokens.txt'],
+  },
   vad: {
     id: 'vad',
     url: `${RELEASES}/asr-models/silero_vad.onnx`,
@@ -56,8 +67,32 @@ export const SPEECH_MODELS: Record<SpeechModelId, SpeechModelSpec> = {
     archive: false,
     files: ['3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx'],
   },
+  // Model na zvuky (CED tiny, AudioSet): pozná řeč, smích, křik, střelbu, hudbu. Díky němu se
+  // nepřepisuje zvuk hry, který hlídání řeči splete s hlasem, a hlášky sedí na to, co je slyšet.
+  tag: {
+    id: 'tag',
+    url: `${RELEASES}/audio-tagging-models/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19.tar.bz2`,
+    bytes: 28531989,
+    sha256: '84baf315b57d61aa69480c4fee878dab54cbc7be3e877db334e65d8b087e23c3',
+    archive: true,
+    files: ['sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/model.int8.onnx', 'sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/class_labels_indices.csv'],
+  },
 };
-export const SPEECH_MODEL_ORDER: SpeechModelId[] = ['vad', 'speaker', 'asr'];
+/** Všechno, co se stahuje (v tomhle pořadí). */
+export const SPEECH_MODEL_ORDER: SpeechModelId[] = ['vad', 'speaker', 'tag', 'asr'];
+/**
+ * Bez těchhle přepis nejde. Model na zvuky ('tag') je navíc: kdo má modely stažené ze starší
+ * verze, přepisuje dál a malý model se mu dotáhne sám na pozadí (SpeechEngine.fetchOptional).
+ */
+export const SPEECH_REQUIRED: SpeechModelId[] = ['vad', 'speaker', 'asr'];
+/**
+ * Které modely platí pro zvolenou přesnost: `asr` = model, který přepisuje, `required` = bez čeho
+ * přepis nejde, `order` = co se stahuje (v tomhle pořadí). Přesnější přepis mění jen model řeči.
+ */
+export function speechModelSet(accurate: boolean): { asr: SpeechModelId; required: SpeechModelId[]; order: SpeechModelId[] } {
+  const asr: SpeechModelId = accurate ? 'asrBig' : 'asr';
+  return { asr, required: SPEECH_REQUIRED.map((id) => (id === 'asr' ? asr : id)), order: SPEECH_MODEL_ORDER.map((id) => (id === 'asr' ? asr : id)) };
+}
 export const SPEECH_DOWNLOAD_BYTES = SPEECH_MODEL_ORDER.reduce((sum, id) => sum + SPEECH_MODELS[id].bytes, 0);
 
 /** Jazyky, které jdou vybrat ručně (kód Whisperu). Výchozí je 'auto' - jazyk se pozná z řeči. */
@@ -83,14 +118,19 @@ export type SpeechStatus = {
 // ---- zprávy pro proces s modelem ---------------------------------------------------------------
 
 export type SpeechTrackKind = 'mic' | 'game' | 'mix';
-/** `noise` = je tam slyšet hlas, ale řeč to není (smích, řev) - text je prázdný; hodí se jen pro hlášky. */
-export type SpeechSegment = { t0: number; t1: number; text: string; emb?: number[] | null; noise?: boolean };
+/**
+ * `noise` = není to přepsaná řeč, ale zvuk (text je prázdný): `sound` říká jaký - smích a křik se
+ * hodí pro hlášky v titulcích, všechny druhy pro plán sestřihu. Bez `sound` (starší postup bez
+ * modelu na zvuky) je to "hlasitý hlas beze slov".
+ */
+export type SpeechSegment = { t0: number; t1: number; text: string; emb?: number[] | null; noise?: boolean; sound?: SubEventKind };
 export type SpeechTrackResult = { kind: SpeechTrackKind; segments: SpeechSegment[] };
 
 export type SpeechRunMessage = {
   type: 'run';
   id: string;
-  models: { encoder: string; decoder: string; tokens: string; vad: string; speaker: string | null };
+  /** `tag` + `tagLabels` = model na zvuky a jeho seznam tříd; null, když (ještě) není stažený. */
+  models: { encoder: string; decoder: string; tokens: string; vad: string; speaker: string | null; tag?: string | null; tagLabels?: string | null };
   /** Soubory WAV 16 kHz mono; `offset` = kde kus v klipu začíná (sekundy). */
   tracks: { kind: SpeechTrackKind; wav: string; voices: boolean }[];
   offset: number;
@@ -156,22 +196,246 @@ export function splitLongSegment(seg: { t0: number; t1: number; text: string }, 
 }
 
 /**
- * Hlášky místo titulků tam, kde se mluví, ale není rozumět (lidi přes sebe, řev, smích).
- * Podle jazyka řeči; co tu není, vezme angličtinu.
+ * Hlášky místo titulků tam, kde je slyšet hlas, ale není mu rozumět. Podle toho, co to je:
+ * `laugh` smích, `shout` křik a řev, `voices` řeč, ze které nevyšlo ani slovo (lidi přes sebe,
+ * mumlání). Podle jazyka řeči; co tu není, vezme angličtinu.
  */
-export const FUNNY_SOUNDS: Record<string, readonly string[]> = {
-  cs: ['řev opic', 'všichni naráz', 'nesrozumitelný řev', 'chaos', 'zvuky džungle', 'hádka slepic', 'bojový pokřik', 'tohle nikdo nerozluští', 'kolektivní zmatek', 'někdo něco řekl'],
-  sk: ['rev opíc', 'všetci naraz', 'nezrozumiteľný rev', 'chaos', 'zvuky džungle', 'hádka sliepok', 'bojový pokrik', 'toto nikto nerozlúšti', 'kolektívny zmätok', 'niekto niečo povedal'],
-  en: ['monkey noises', 'everyone at once', 'unintelligible screaming', 'chaos', 'jungle sounds', 'chicken argument', 'battle cry', 'nobody will ever decode this', 'collective confusion', 'someone said something'],
-  de: ['Affengebrüll', 'alle gleichzeitig', 'unverständliches Geschrei', 'Chaos', 'Dschungelgeräusche', 'Hühnerstreit', 'Schlachtruf', 'das entziffert niemand', 'kollektive Verwirrung', 'jemand hat etwas gesagt'],
-  pl: ['ryk małp', 'wszyscy naraz', 'niezrozumiały wrzask', 'chaos', 'odgłosy dżungli', 'kłótnia kur', 'okrzyk bojowy', 'tego nikt nie rozszyfruje', 'zbiorowe zamieszanie', 'ktoś coś powiedział'],
-  es: ['gritos de monos', 'todos a la vez', 'gritos incomprensibles', 'caos', 'sonidos de la selva', 'pelea de gallinas', 'grito de guerra', 'esto no lo descifra nadie', 'confusión colectiva', 'alguien dijo algo'],
-  fr: ['cris de singes', 'tout le monde en même temps', 'hurlements incompréhensibles', 'chaos', 'bruits de jungle', 'dispute de poules', 'cri de guerre', 'personne ne déchiffrera ça', 'confusion collective', 'quelqu’un a dit quelque chose'],
-  uk: ['рев мавп', 'усі одночасно', 'нерозбірливий крик', 'хаос', 'звуки джунглів', 'сварка курей', 'бойовий клич', 'цього ніхто не розшифрує', 'колективне сум’яття', 'хтось щось сказав'],
+export type FunnyKind = 'laugh' | 'shout' | 'voices';
+export const FUNNY_SOUNDS: Record<string, Record<FunnyKind, readonly string[]>> = {
+  cs: {
+    laugh: ['smích', 'výbuch smíchu', 'chechot', 'záchvat smíchu', 'smích až k slzám'],
+    shout: ['řev opic', 'bojový pokřik', 'nesrozumitelný řev', 'zvuky džungle', 'chaos'],
+    voices: ['všichni naráz', 'hádka slepic', 'tohle nikdo nerozluští', 'kolektivní zmatek', 'někdo něco řekl'],
+  },
+  sk: {
+    laugh: ['smiech', 'výbuch smiechu', 'rehot', 'záchvat smiechu', 'smiech až k slzám'],
+    shout: ['rev opíc', 'bojový pokrik', 'nezrozumiteľný rev', 'zvuky džungle', 'chaos'],
+    voices: ['všetci naraz', 'hádka sliepok', 'toto nikto nerozlúšti', 'kolektívny zmätok', 'niekto niečo povedal'],
+  },
+  en: {
+    laugh: ['laughter', 'burst of laughter', 'cackling', 'laughing fit', 'crying with laughter'],
+    shout: ['monkey noises', 'battle cry', 'unintelligible screaming', 'jungle sounds', 'chaos'],
+    voices: ['everyone at once', 'chicken argument', 'nobody will ever decode this', 'collective confusion', 'someone said something'],
+  },
+  de: {
+    laugh: ['Gelächter', 'Lachanfall', 'Gekicher', 'schallendes Lachen', 'Tränen vor Lachen'],
+    shout: ['Affengebrüll', 'Schlachtruf', 'unverständliches Geschrei', 'Dschungelgeräusche', 'Chaos'],
+    voices: ['alle gleichzeitig', 'Hühnerstreit', 'das entziffert niemand', 'kollektive Verwirrung', 'jemand hat etwas gesagt'],
+  },
+  pl: {
+    laugh: ['śmiech', 'wybuch śmiechu', 'rechot', 'atak śmiechu', 'śmiech do łez'],
+    shout: ['ryk małp', 'okrzyk bojowy', 'niezrozumiały wrzask', 'odgłosy dżungli', 'chaos'],
+    voices: ['wszyscy naraz', 'kłótnia kur', 'tego nikt nie rozszyfruje', 'zbiorowe zamieszanie', 'ktoś coś powiedział'],
+  },
+  es: {
+    laugh: ['risas', 'carcajadas', 'ataque de risa', 'risa floja', 'llorando de risa'],
+    shout: ['gritos de monos', 'grito de guerra', 'gritos incomprensibles', 'sonidos de la selva', 'caos'],
+    voices: ['todos a la vez', 'pelea de gallinas', 'esto no lo descifra nadie', 'confusión colectiva', 'alguien dijo algo'],
+  },
+  fr: {
+    laugh: ['rires', 'éclat de rire', 'fou rire', 'gloussements', 'mort de rire'],
+    shout: ['cris de singes', 'cri de guerre', 'hurlements incompréhensibles', 'bruits de jungle', 'chaos'],
+    voices: ['tout le monde en même temps', 'dispute de poules', 'personne ne déchiffrera ça', 'confusion collective', 'quelqu’un a dit quelque chose'],
+  },
+  uk: {
+    laugh: ['сміх', 'вибух сміху', 'регіт', 'напад сміху', 'сміх до сліз'],
+    shout: ['рев мавп', 'бойовий клич', 'нерозбірливий крик', 'звуки джунглів', 'хаос'],
+    voices: ['усі одночасно', 'сварка курей', 'цього ніхто не розшифрує', 'колективне сум’яття', 'хтось щось сказав'],
+  },
 };
-export function funnySound(language: string, n: number): string {
-  const list = FUNNY_SOUNDS[language] ?? FUNNY_SOUNDS.en;
+export function funnySound(language: string, kind: FunnyKind, n: number): string {
+  const list = (FUNNY_SOUNDS[language] ?? FUNNY_SOUNDS.en)[kind];
   return list[((n % list.length) + list.length) % list.length];
+}
+
+// ---- zvuky mimo řeč (model na zvuky) -----------------------------------------------------------
+
+/**
+ * Rodiny zvuků podle názvů tříd AudioSet, jak je vrací model na zvuky. `speech` je cokoli, kde
+ * někdo mluví (i hovor víc lidí), `laugh` smích, `shout` křik a jásot.
+ */
+export const SOUND_FAMILIES = {
+  speech: ['Speech', 'Male speech, man speaking', 'Female speech, woman speaking', 'Child speech, kid speaking', 'Conversation', 'Narration, monologue', 'Hubbub, speech noise, speech babble', 'Chatter'],
+  laugh: ['Laughter', 'Baby laughter', 'Giggle', 'Snicker', 'Belly laugh', 'Chuckle, chortle'],
+  shout: ['Shout', 'Bellow', 'Whoop', 'Yell', 'Children shouting', 'Screaming', 'Cheering'],
+  gunfire: ['Gunshot, gunfire', 'Machine gun', 'Fusillade', 'Artillery fire', 'Cap gun'],
+  explosion: ['Explosion', 'Boom', 'Eruption'],
+} as const;
+export type SoundFamily = keyof typeof SOUND_FAMILIES;
+export type SoundScores = Record<SoundFamily, number>;
+
+const FAMILY_OF = new Map<string, SoundFamily>();
+for (const [family, names] of Object.entries(SOUND_FAMILIES) as [SoundFamily, readonly string[]][]) for (const name of names) FAMILY_OF.set(name, family);
+
+/** Z pravděpodobností tříd nejvyšší hodnota v každé rodině (0-1). */
+export function soundScores(events: readonly { name?: unknown; prob?: unknown }[]): SoundScores {
+  const out: SoundScores = { speech: 0, laugh: 0, shout: 0, gunfire: 0, explosion: 0 };
+  for (const e of events) {
+    const family = FAMILY_OF.get(String(e?.name ?? ''));
+    const prob = Number(e?.prob);
+    if (family && Number.isFinite(prob) && prob > out[family]) out[family] = Math.min(1, prob);
+  }
+  return out;
+}
+
+/**
+ * Co s úsekem, který hlídání řeči označilo za hlas: 'speech' = přepsat, 'laugh' / 'shout' = hlas
+ * beze slov (nepřepisuje se - vyšel by nesmysl), 'drop' = hlas to není (střelba, výbuchy, hudba,
+ * zvuky hry). Zahazuje se jen s jistotou a jen mimo mikrofon: krátké slovo model na zvuky často
+ * nepozná ("Aha" mu zní jako nástroj) a zahozenou řeč už nic nevrátí - nejistý úsek se radši přepíše.
+ * Úsek kratší než SOUND_WINDOW_SECONDS se proto posuzuje i s okolím (viz speechWorker).
+ */
+export function classifyVoiceRange(scores: SoundScores, mic = false): 'speech' | 'laugh' | 'shout' | 'drop' {
+  if (scores.speech >= 0.25) return 'speech';
+  if (scores.laugh >= 0.3 && scores.laugh >= scores.shout) return 'laugh';
+  if (scores.shout >= 0.3) return 'shout';
+  if (mic) return 'speech';
+  if (scores.gunfire >= 0.3 || scores.explosion >= 0.3) return 'drop';
+  return scores.speech < 0.1 && scores.laugh < 0.15 && scores.shout < 0.15 ? 'drop' : 'speech';
+}
+
+/** Úsek, ze kterého nevyšel text, se hlásí jako "řeč beze slov" jen když v něm model na zvuky řeč opravdu slyší. */
+export const SOUND_UNCLEAR_SPEECH = 0.4;
+
+/** Okno klouzající po stopě: délka a krok ve vteřinách. */
+export const SOUND_WINDOW_SECONDS = 1.5;
+export const SOUND_HOP_SECONDS = 0.5;
+
+/**
+ * Zvukové události z oken klouzajících po stopě: okno, kde rodina přesáhne práh, se bere jako
+ * výskyt; okna se překrývají, takže sousední výskyty splynou v jednu událost (a kraje se o kousek
+ * stáhnou - okno je širší než zvuk sám). `kinds` = které druhy hledat.
+ */
+export function soundEventsFrom(windows: readonly { t0: number; t1: number; scores: SoundScores }[], kinds: readonly SubEventKind[], threshold = 0.3): SubEvent[] {
+  const out: SubEvent[] = [];
+  for (const kind of kinds) {
+    let cur: SubEvent | null = null;
+    for (const w of [...windows].sort((a, b) => a.t0 - b.t0)) {
+      // Smích se od křiku liší málo - okno patří tomu, co je silnější.
+      const rival = kind === 'laugh' ? w.scores.shout : kind === 'shout' ? w.scores.laugh : 0;
+      const hit = w.scores[kind] >= threshold && w.scores[kind] >= rival;
+      if (!hit) continue;
+      const edge = Math.min(0.25, (w.t1 - w.t0) / 4);
+      const t0 = w.t0 + edge;
+      const t1 = w.t1 - edge;
+      if (cur && t0 <= cur.t1 + 0.75) cur.t1 = Math.max(cur.t1, t1);
+      else {
+        cur = { t0, t1, kind };
+        out.push(cur);
+      }
+    }
+  }
+  for (const e of out) {
+    e.t0 = Math.round(e.t0 * 100) / 100;
+    e.t1 = Math.round(e.t1 * 100) / 100;
+  }
+  return out.sort((a, b) => a.t0 - b.t0);
+}
+
+// ---- přeslech v mikrofonu ----------------------------------------------------------------------
+
+/** Kolik vzorků má jeden krok obálky hlasitosti (10 ms při 16 kHz). */
+export const ENVELOPE_HOP = 160;
+
+/** Obálka hlasitosti stopy: efektivní hodnota po `hop` vzorcích. */
+export function loudnessEnvelope(samples: Float32Array, hop = ENVELOPE_HOP): Float32Array {
+  const n = Math.floor(samples.length / hop);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    const base = i * hop;
+    for (let k = 0; k < hop; k++) sum += samples[base + k] * samples[base + k];
+    out[i] = Math.sqrt(sum / hop);
+  }
+  return out;
+}
+
+/**
+ * Jak moc obálka mikrofonu v úseku [a, b) kopíruje obálku druhé stopy (korelace -1..1, nejlepší
+ * při posunu druhé stopy o -80 až +300 ms - zvuk z reproduktorů dorazí do mikrofonu se zpožděním).
+ * Vlastní řeč s druhou stopou nesouvisí (kolem 0), přeslech z reproduktorů ji kopíruje (přes 0,9).
+ */
+export function envelopeMatch(mic: Float32Array, other: Float32Array, a: number, b: number): number {
+  const from = Math.max(0, Math.floor(a));
+  const to = Math.min(mic.length, Math.floor(b));
+  const n = to - from;
+  if (n < 20) return 0;
+  let best = -1;
+  for (let lag = -8; lag <= 30; lag += 1) {
+    const start = from - lag;
+    if (start < 0 || start + n > other.length) continue;
+    let mp = 0;
+    let mq = 0;
+    for (let i = 0; i < n; i++) {
+      mp += mic[from + i];
+      mq += other[start + i];
+    }
+    mp /= n;
+    mq /= n;
+    let pq = 0;
+    let pp = 0;
+    let qq = 0;
+    for (let i = 0; i < n; i++) {
+      const p = mic[from + i] - mp;
+      const q = other[start + i] - mq;
+      pq += p * q;
+      pp += p * p;
+      qq += q * q;
+    }
+    const r = pp > 0 && qq > 0 ? pq / Math.sqrt(pp * qq) : 0;
+    if (r > best) best = r;
+  }
+  return Math.max(0, best);
+}
+
+/**
+ * Které úseky mikrofonu jsou jen přeslech (kamarád z reproduktorů, zvuk hry): kopírují druhou
+ * stopu (`match` aspoň 0,8) a jsou výrazně tišší než hráčova vlastní řeč v tom klipu (`rms` nejvýš
+ * 35 % její běžné hlasitosti). Když v klipu žádná vlastní řeč není, rozhodne pevná mez hlasitosti.
+ * Takové úseky se nepřepisují - jinak by titulky hráči připsaly cizí věty.
+ */
+export function bleedFlags(stats: readonly { rms: number; match: number }[]): boolean[] {
+  const reference = ownVoiceLevel(stats);
+  return stats.map((s) => s.match >= 0.8 && (reference > 0 ? s.rms <= reference * 0.35 : s.rms < BLEED_QUIET));
+}
+
+/** Pevná mez hlasitosti přeslechu pro klip, kde hráč sám nemluví (není s čím srovnat). */
+const BLEED_QUIET = 0.012;
+
+/** Běžná hlasitost hráčovy vlastní řeči: horní čtvrtina úseků, které druhou stopu nekopírují (0 = žádný takový není). */
+export function ownVoiceLevel(stats: readonly { rms: number; match: number }[]): number {
+  const own = stats.filter((s) => s.match < 0.8).map((s) => s.rms).sort((a, b) => a - b);
+  return own.length > 0 ? own[Math.min(own.length - 1, Math.floor(own.length * 0.75))] : 0;
+}
+
+/**
+ * Přeslech uvnitř úseku: kamarád domluví z reproduktorů a hráč hned odpoví - hlídání řeči to vezme
+ * jako jeden úsek a model by hráči připsal i tu cizí větu. Vrací kroky obálky (1 = přeslech), kde
+ * mikrofon v okně 0,6 s jen potichu kopíruje druhou stopu; ty se před přepisem ztlumí. Hlasitá
+ * místa (hráč mluví) zůstávají vždy. `level` = běžná hlasitost hráčovy řeči (ownVoiceLevel).
+ */
+export function bleedFrames(mic: Float32Array, other: Float32Array, level: number, window = 60, hop = 10): Uint8Array {
+  const out = new Uint8Array(mic.length);
+  const limit = level > 0 ? level * 0.35 : BLEED_QUIET;
+  for (let start = 0; start + window <= mic.length; start += hop) {
+    let sum = 0;
+    for (let i = start; i < start + window; i++) sum += mic[i] * mic[i];
+    const rms = Math.sqrt(sum / window);
+    // Ticho není co tlumit; okno, kde mluví hráč, se nechává celé.
+    if (rms < 0.0008 || rms > limit) continue;
+    if (envelopeMatch(mic, other, start, start + window) < 0.75) continue;
+    for (let i = start; i < start + window; i++) if (mic[i] <= limit) out[i] = 1;
+  }
+  return out;
+}
+
+/**
+ * Hlasový povel na konci věty z mikrofonu ("Kine, clip that") do titulků nepatří - a rozpoznávání
+ * z něj umí udělat i slova, která nikdo neřekl. Pozná se podle stavby: (slovo) + "clip/klip" +
+ * that / det / dát... na konci řádku. Jen pro mikrofon a jen se zapnutými hlasovými povely.
+ */
+export function stripVoiceCommand(text: string): string {
+  return text.replace(/(?:(?<=^|[\s,.!?])[^\s,.!?]+[\s,]+[ck]lip|[^\s,.!?]*[ck]lip)[\s,]*(?:that|dead|det|dát|dat|net|it)[.!?…]*\s*$/iu, '').replace(/[\s,]+$/u, '').trim();
 }
 
 /**
@@ -239,8 +503,12 @@ export type BuildDocOptions = {
   style?: SubStyle;
   /** Jména: já, "Hlas 2", ostatní. */
   names: { me: string; voice: (n: number) => string; others: string };
-  /** Kde se mluví, ale není rozumět, dát hlášku ("řev opic") místo ničeho. */
+  /** Kde je slyšet hlas, ale není mu rozumět (smích, křik, lidi přes sebe), dát hlášku místo ničeho. */
   funny?: boolean;
+  /** Hlasové povely jsou zapnuté: vyslovený povel se z vět z mikrofonu vynechá (stripVoiceCommand). */
+  voiceCommands?: boolean;
+  /** Verze rozpoznávání, kterou titulky vznikly (SUB_ENGINE, s přesnějším modelem SUB_ENGINE_ACCURATE). */
+  engine?: number;
 };
 
 /** Práh podobnosti, nad kterým se dva úseky berou za stejný hlas (herní zvuk je zašuměný - nízko). */
@@ -258,14 +526,16 @@ export function buildSubtitleDoc(tracks: readonly SpeechTrackResult[], o: BuildD
   const lines: SubLine[] = [];
   const voiceprints: Record<string, number[]> = {};
   let counter = 0;
-  let fxCount = 0;
+  const fxCount: Record<FunnyKind, number> = { laugh: 0, shout: 0, voices: 0 };
   let lastFxEnd = -10;
-  /** Úsek, kde se mluví, ale titulek z něj není: popis zvuku od modelu se nechá, jinak hláška. */
+  /** Úsek, kde je slyšet hlas, ale titulek z něj není: popis zvuku od modelu se nechá, jinak hláška podle druhu zvuku. */
   const addFx = (seg: SpeechSegment) => {
     if (!o.funny || seg.t1 - seg.t0 < 0.7 || seg.t0 < lastFxEnd + 2.5) return;
     const raw = seg.text.trim();
     const described = /^[*([♪]/.test(raw) ? raw.replace(/^[*([♪\s]+|[*)\]♪\s.]+$/g, '') : '';
-    const text = described.length >= 2 && described.length <= 40 ? described.toLocaleLowerCase() : funnySound(o.language, fxCount++ + Math.floor(seg.t0));
+    // Smích a křik pozná model na zvuky; úsek řeči beze slov = "všichni naráz"; starší přepis bez druhu zvuku = řev.
+    const kind: FunnyKind = seg.sound === 'laugh' ? 'laugh' : seg.sound === 'shout' ? 'shout' : seg.noise ? 'shout' : 'voices';
+    const text = described.length >= 2 && described.length <= 40 ? described.toLocaleLowerCase() : funnySound(o.language, kind, fxCount[kind]++ + Math.floor(seg.t0));
     lines.push({ id: `l${counter++}`, t0: seg.t0, t1: Math.min(seg.t1, seg.t0 + 4), text: `*${text}*`, speaker: SUB_FX, fx: true });
     lastFxEnd = seg.t1;
   };
@@ -274,6 +544,32 @@ export function buildSubtitleDoc(tracks: readonly SpeechTrackResult[], o: BuildD
     if (unclear(seg)) return;
     for (const part of splitLongSegment(seg)) lines.push({ id: `l${counter++}`, t0: part.t0, t1: part.t1, text: part.text, speaker });
   };
+  // Zvuky, které hlas nejsou (střelba, výbuch), do titulků nepatří vůbec - jen do událostí pro plán sestřihu.
+  const events: SubEvent[] = [];
+  for (const t of tracks) for (const seg of t.segments) if (seg.noise && seg.sound) events.push({ t0: seg.t0, t1: seg.t1, kind: seg.sound });
+  events.sort((a, b) => a.t0 - b.t0);
+  // Stejný zvuk dvakrát (mikrofon i zvuk hry, úsek i klouzavé okno) je jedna událost.
+  for (let i = 0; i < events.length; i++) {
+    for (let j = i + 1; j < events.length; ) {
+      if (events[j].kind === events[i].kind && events[j].t0 <= events[i].t1 + 0.5) {
+        events[i].t1 = Math.max(events[i].t1, events[j].t1);
+        events.splice(j, 1);
+      } else j++;
+    }
+  }
+  tracks = tracks.map((t) => {
+    const segments: SpeechSegment[] = [];
+    for (const seg of t.segments) {
+      if (seg.noise && (seg.sound === 'gunfire' || seg.sound === 'explosion')) continue;
+      if (o.voiceCommands && t.kind === 'mic' && !seg.noise && seg.text.trim() !== '') {
+        // Vyslovený hlasový povel se z věty vynechá; věta, ze které nic nezbylo, zmizí celá.
+        const text = stripVoiceCommand(seg.text);
+        if (text === '') continue;
+        segments.push(text === seg.text ? seg : { ...seg, text });
+      } else segments.push(seg);
+    }
+    return { kind: t.kind, segments };
+  });
   const mic = tracks.filter((t) => t.kind === 'mic').flatMap((t) => t.segments);
   if (mic.some((s) => !isNotSpeech(s.text))) {
     speakers.push({ id: SUB_ME, name: o.names.me, color: speakerColor(0), voice: null });
@@ -328,13 +624,15 @@ export function buildSubtitleDoc(tracks: readonly SpeechTrackResult[], o: BuildD
   for (const seg of allUnclear) {
     // Hlasitý smích nebo řev (noise) dostane hlášku, i když zrovna mluví někdo jiný - ty dva řádky se
     // v obraze snesou. Úsek "řeči" bez textu pod cizím titulkem bývá jen přeslech do mikrofonu.
-    const covered = !seg.noise && spoken.some(([a, b]) => Math.min(b, seg.t1) - Math.max(a, seg.t0) > (seg.t1 - seg.t0) * 0.5);
+    // Smích, který celý leží pod větou (model na zvuky ho slyší i v obyčejné řeči), hlášku nedostane.
+    const under = spoken.reduce((sum, [a, b]) => sum + Math.max(0, Math.min(b, seg.t1) - Math.max(a, seg.t0)), 0);
+    const covered = seg.noise ? !!seg.sound && under > (seg.t1 - seg.t0) * 0.7 : spoken.some(([a, b]) => Math.min(b, seg.t1) - Math.max(a, seg.t0) > (seg.t1 - seg.t0) * 0.5);
     if (!covered) addFx(seg);
   }
   if (usedOthers || speakers.length === 0) speakers.push({ id: SUB_OTHERS, name: o.names.others, color: speakerColor(9), voice: null });
   if (lines.some((l) => l.fx)) speakers.push({ id: SUB_FX, name: '', color: speakerColor(8), voice: null });
   lines.sort((a, b) => a.t0 - b.t0 || a.t1 - b.t1);
-  return { doc: { version: 1, language: o.language, lines, speakers, style: o.style ?? { ...DEFAULT_SUB_STYLE }, burn: true }, voiceprints };
+  return { doc: { version: 1, language: o.language, lines, speakers, style: o.style ?? { ...DEFAULT_SUB_STYLE }, burn: true, ...(events.length > 0 ? { events } : {}), engine: o.engine ?? SUB_ENGINE }, voiceprints };
 }
 
 /**
@@ -352,6 +650,184 @@ export function speechTracksFor(audioTracks: readonly string[] | null | undefine
   else if (game >= 0) out.push({ kind: 'game', index: game, voices: true });
   if (out.length === 0) out.push({ kind: 'mix', index: Math.max(0, tracks.indexOf('mix')), voices: true });
   return out;
+}
+
+// ---- časy od modelu -> čas v klipu --------------------------------------------------------------
+
+/**
+ * Kus zvuku ve spojeném zvuku skupiny (úseky řeči za sebou s krátkým tichem mezi nimi): kde ve
+ * spojeném zvuku leží (`at`, `length` - vteřiny, včetně přidaného okraje), kterému času klipu
+ * odpovídá jeho začátek (`from`) a úsek řeči v klipu, ze kterého je (`t0`-`t1`).
+ */
+export type SpeechPiece = { at: number; length: number; from: number; t0: number; t1: number };
+/** Úsek textu od modelu s časem ve spojeném zvuku (vteřiny). */
+export type TimedText = { start: number; end: number; text: string };
+export type PlacedLine = { t0: number; t1: number; text: string; piece: number };
+
+const sameText = (text: string) => text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/**
+ * Úseky od modelu vyčistí: pryč se značkami střídání mluvčích na začátku vět ("- Ahoj. - Čau."),
+ * s prázdnými úseky a se smyčkami. Smyčka = model se zasekl a opakuje totéž ("Ne." "Ne." "Ne."...);
+ * pozná se podle stejného textu několikrát těsně za sebou a zahazuje se celá - co se v tom místě
+ * opravdu říkalo, se zkusí přepsat znovu zvlášť. Slova se jinak nemění.
+ *
+ * Když se model zacyklil, bývá přepis useknutý (smyčka vyčerpá povolenou délku odpovědi): úplně
+ * poslední úsek hned za smyčkou, který nekončí jako věta, je pak nejspíš půlka věty - zahodí se
+ * taky a jeho místo se přepíše znovu ("Počkej, já ti to uk" -> podruhé celá věta).
+ */
+export function cleanTimedSegments(segments: readonly TimedText[]): TimedText[] {
+  const list: TimedText[] = [];
+  for (const seg of segments) {
+    const text = String(seg.text ?? '')
+      .replace(/(^|[.!?…]\s)\s*[-–—]\s*(?=\p{L})/gu, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const start = Number(seg.start);
+    const end = Number(seg.end);
+    if (!text || !Number.isFinite(start) || !Number.isFinite(end)) continue;
+    list.push({ start: Math.max(0, start), end: Math.max(start + 0.05, end), text });
+  }
+  list.sort((a, b) => a.start - b.start);
+  const out: TimedText[] = [];
+  // Byl úsek těsně před posledním ponechaným součástí smyčky?
+  let afterLoop = false;
+  for (let i = 0; i < list.length; ) {
+    const key = sameText(list[i].text);
+    let j = i + 1;
+    while (j < list.length && sameText(list[j].text) === key) j++;
+    const run = j - i;
+    // Krátká věc dvakrát za sebou může být i doopravdy ("Ne. Ne."), ale model ji takhle vyrábí
+    // mnohem častěji, než ji lidi říkají; delší věta dvakrát je skoro vždycky smyčka taky.
+    const loop = run >= 3 || (run === 2 && (key.length <= 12 || key.length >= 24));
+    if (!loop) {
+      // Jediný úsek za smyčkou na samém konci: kandidát na useknutou větu.
+      const cutOff = afterLoop && j === list.length && run === 1 && !/[.!?…]["”)]?$/.test(list[i].text);
+      if (!cutOff) for (let k = i; k < j; k++) out.push(list[k]);
+    }
+    afterLoop = loop;
+    i = j;
+  }
+  return out;
+}
+
+/** Text rozdělí na `weights.length` částí v poměru vah; dělí radši za interpunkcí poblíž. Slova se nemění. */
+function splitByWeight(text: string, weights: readonly number[]): string[] {
+  const words = text.split(' ').filter(Boolean);
+  const n = weights.length;
+  if (n <= 1) return [words.join(' ')];
+  const total = weights.reduce((a, b) => a + Math.max(0, b), 0) || 1;
+  const out: string[] = [];
+  let at = 0;
+  let acc = 0;
+  for (let i = 0; i < n; i++) {
+    acc += Math.max(0, weights[i]);
+    let cut = i === n - 1 ? words.length : Math.round((acc / total) * words.length);
+    cut = Math.max(at, Math.min(words.length, cut));
+    if (i < n - 1) {
+      // Konec věty nebo čárka do dvou slov od spočítaného místa má přednost.
+      let best = -1;
+      for (let k = Math.max(at + 1, cut - 2); k <= Math.min(words.length - 1, cut + 2); k++) {
+        if (/[.!?…,;:]$/.test(words[k - 1]) && (best < 0 || Math.abs(k - cut) < Math.abs(best - cut))) best = k;
+      }
+      if (best > 0) cut = best;
+    }
+    out.push(words.slice(at, cut).join(' '));
+    at = cut;
+  }
+  return out;
+}
+
+/**
+ * Úseky textu s časy od modelu umístí do času klipu. Model měří čas ve spojeném zvuku (úseky řeči
+ * bez ticha mezi nimi) - každý text se proto přiřadí kusu, přes který leží, a přepočte na čas
+ * klipu. Čas od modelu bývá zaokrouhlený (často na celé vteřiny), hranice úseku řeči jsou přesné:
+ * první řádek v úseku se proto přichytí k jeho začátku a poslední ke konci, když jsou blízko.
+ * Text přes víc kusů (věta s nádechem uprostřed) se rozdělí podle toho, kolik ho na který kus vyjde.
+ * Vrací i kusy, na které žádný text nevyšel (`empty`) - ty se přepíšou znovu zvlášť.
+ */
+export function placeTimedSegments(segments: readonly TimedText[], pieces: readonly SpeechPiece[]): { lines: PlacedLine[]; empty: number[] } {
+  const lines: PlacedLine[] = [];
+  if (pieces.length === 0) return { lines, empty: [] };
+  const toClip = (p: SpeechPiece, x: number) => p.from + Math.max(0, Math.min(p.length, x - p.at));
+  for (const seg of segments) {
+    const length = Math.max(0.05, seg.end - seg.start);
+    const need = Math.min(0.25, length * 0.3);
+    let hit: { index: number; overlap: number }[] = [];
+    pieces.forEach((p, index) => {
+      const overlap = Math.min(seg.end, p.at + p.length) - Math.max(seg.start, p.at);
+      if (overlap >= need) hit.push({ index, overlap });
+    });
+    if (hit.length === 0) {
+      // Celý v tichu mezi kusy (nebo za koncem): patří nejbližšímu kusu.
+      const mid = (seg.start + seg.end) / 2;
+      let best = 0;
+      let bestGap = Number.POSITIVE_INFINITY;
+      pieces.forEach((p, index) => {
+        const gap = mid < p.at ? p.at - mid : mid > p.at + p.length ? mid - (p.at + p.length) : 0;
+        if (gap < bestGap) {
+          bestGap = gap;
+          best = index;
+        }
+      });
+      hit = [{ index: best, overlap: 1 }];
+    }
+    // Na kus, kam z věty vychází jen zlomek, se text nedělí (zbytek slova přes hranu).
+    const main = Math.max(...hit.map((x) => x.overlap));
+    hit = hit.filter((x) => x.overlap >= Math.min(0.6, main * 0.25));
+    const words = seg.text.split(' ').filter(Boolean).length;
+    if (hit.length > words) hit = [...hit].sort((a, b) => b.overlap - a.overlap).slice(0, Math.max(1, words)).sort((a, b) => a.index - b.index);
+    const texts = splitByWeight(seg.text, hit.map((x) => x.overlap));
+    hit.forEach((x, k) => {
+      const p = pieces[x.index];
+      const text = texts[k];
+      if (!text) return;
+      const t0 = k === 0 ? Math.max(p.t0 - 0.1, toClip(p, seg.start)) : p.t0;
+      const t1 = k === hit.length - 1 ? Math.min(p.t1 + 0.25, Math.max(t0 + 0.2, toClip(p, seg.end))) : p.t1;
+      lines.push({ t0, t1, text, piece: x.index });
+    });
+  }
+  lines.sort((a, b) => a.piece - b.piece || a.t0 - b.t0);
+  const empty: number[] = [];
+  pieces.forEach((p, index) => {
+    const mine = lines.filter((l) => l.piece === index);
+    if (mine.length === 0) {
+      empty.push(index);
+      return;
+    }
+    const length = Math.max(0.2, p.t1 - p.t0);
+    for (const line of mine) {
+      line.t0 = Math.max(p.t0, Math.min(p.t1 - Math.min(0.2, length / 2), line.t0));
+      line.t1 = Math.max(line.t0 + 0.2, Math.min(p.t1 + 0.25, line.t1));
+    }
+    const first = mine[0];
+    const last = mine[mine.length - 1];
+    if (first.t0 - p.t0 < 0.8) first.t0 = p.t0;
+    if (p.t1 - last.t1 < 1.2 || last.t1 > p.t1) last.t1 = Math.max(last.t0 + 0.2, p.t1);
+    for (let i = 0; i < mine.length; i++) {
+      const line = mine[i];
+      const next = mine[i + 1];
+      if (next && next.t0 < line.t0 + 0.2) next.t0 = Math.min(p.t1, line.t0 + 0.2);
+      if (next && line.t1 > next.t0) line.t1 = next.t0;
+    }
+    // Řádek musí trvat aspoň tak dlouho, jak dlouho se dá říct (asi 20 znaků za vteřinu, nejmíň půl
+    // vteřiny): čas od modelu občas ujede až na konec úseku. Natahuje se dozadu k dalšímu řádku
+    // (konci úseku), a když to nestačí, začátek se vrátí k předchozímu řádku (začátku úseku).
+    for (let i = 0; i < mine.length; i++) {
+      const line = mine[i];
+      const need = Math.min(length, Math.max(0.5, line.text.length / 20));
+      const after = mine[i + 1] ? mine[i + 1].t0 : Math.max(p.t1, line.t1);
+      if (line.t1 - line.t0 < need) line.t1 = Math.min(after, line.t0 + need);
+      const before = mine[i - 1] ? mine[i - 1].t1 : p.t0;
+      if (line.t1 - line.t0 < need) line.t0 = Math.max(before, line.t1 - need);
+      if (line.t1 <= line.t0) line.t1 = line.t0 + 0.2;
+    }
+  });
+  for (const l of lines) {
+    l.t0 = Math.round(l.t0 * 100) / 100;
+    l.t1 = Math.round(l.t1 * 100) / 100;
+  }
+  return { lines, empty };
 }
 
 /** Kolik vteřin řeči se přepisuje najednou (model bere nejvýš 30 s; víc slov pohromadě = lepší porozumění). */
@@ -384,7 +860,10 @@ export function groupRanges<T extends { start: number; end: number }>(ranges: re
  * otazníkem..., nebo před slovem s velkým písmenem) a celé věty se pak přidělí úsekům tak, aby
  * množství textu co nejlíp sedělo na délku úseku. Každý úsek dostane aspoň jednu větu, když
  * jich je dost; když ne, dělí se věty na čárkách a nakonec mezi slovy. Slova se nemění ani
- * nepřehazují.
+ * nepřehazují. Do úseku se nevejde víc, než se za tu dobu dá říct (asi 24 znaků za vteřinu) -
+ * úsek pod půl vteřiny (cvaknutí, nádech) proto radši zůstane prázdný, než aby dostal celou větu odjinud.
+ *
+ * Nouzová cesta: běžně text umisťují časy od modelu (placeTimedSegments).
  */
 export function distributeText(text: string, durations: readonly number[]): string[] {
   const words = text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
@@ -421,6 +900,7 @@ export function distributeText(text: string, durations: readonly number[]): stri
   const prefix = [0];
   for (const l of len) prefix.push(prefix[prefix.length - 1] + l);
   const mustFill = U >= n;
+  const capacity = durations.map((d) => 6 + 24 * Math.max(0.05, d));
   // dp[i][j] = nejmenší chyba, když prvních i úseků dostalo prvních j vět.
   const INF = Number.POSITIVE_INFINITY;
   const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(U + 1).fill(INF));
@@ -430,9 +910,10 @@ export function distributeText(text: string, durations: readonly number[]): stri
     for (let j = 0; j <= U; j++) {
       for (let k = 0; k <= j; k++) {
         if (dp[i - 1][k] === INF) continue;
-        if (mustFill && k === j) continue;
+        if (mustFill && k === j && durations[i - 1] >= 0.5) continue;
         const chars = prefix[j] - prefix[k];
-        const cost = dp[i - 1][k] + (chars - expected[i - 1]) ** 2;
+        const over = Math.max(0, chars - capacity[i - 1]);
+        const cost = dp[i - 1][k] + (chars - expected[i - 1]) ** 2 + over * over * 40;
         if (cost <= dp[i][j]) {
           dp[i][j] = cost;
           from[i][j] = k;

@@ -7,16 +7,52 @@
  * tenhle proces spadne (nativní knihovna), appka jede dál a jen řekne, že se přepis nepovedl.
  *
  * Postup pro každou zvukovou stopu (WAV 16 kHz mono, připraví ho hlavní proces přes ffmpeg):
- *   1. hlídání řeči (Silero VAD) najde úseky, kde někdo mluví - z nich jsou časy titulků,
- *   2. úseky přepíše Whisper - několik za sebou najednou (víc slov pohromadě = lepší porozumění),
- *      text se pak rozdělí zpátky mezi úseky podle jejich délky,
- *   3. u stop, kde mluví víc lidí, se z delších úseků spočítá otisk hlasu (kdo mluví).
+ *   1. hlídání řeči (Silero VAD) najde úseky, kde je slyšet hlas,
+ *   2. z mikrofonu se vyřadí přeslech (kamarád z reproduktorů - kopíruje druhou stopu a je tichý),
+ *   3. model na zvuky (když je stažený) vyřadí, co hlas není (střelba, hudba), a smích / křik beze
+ *      slov označí jako zvuk; po celé stopě navíc najde smích, křik, střelbu a výbuchy,
+ *   4. řeč přepíše Whisper - několik úseků za sebou najednou (víc slov pohromadě = lepší
+ *      porozumění) a ke každé větě vrátí čas; podle něj se věta umístí do času klipu. Úseky, na
+ *      které text nevyšel (model se zacyklil nebo skončil dřív), se přepíšou ještě jednou zvlášť,
+ *   5. u stop, kde mluví víc lidí, se z delších vět spočítá otisk hlasu (kdo mluví).
  * Text se nijak neupravuje. Nic se nikam neposílá a nic se neukládá.
  */
 import { join } from 'node:path';
 import { createReadStream, createWriteStream, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { SPEECH_GROUP_GAP, SPEECH_SAMPLE_RATE, SPEECH_VOICE_MIN_SECONDS, distributeText, groupRanges, voiceNoiseRanges, type SpeechExtractMessage, type SpeechInMessage, type SpeechOutMessage, type SpeechRunMessage, type SpeechSegment, type SpeechTrackResult } from '../shared/speech';
+import {
+  ENVELOPE_HOP,
+  SOUND_HOP_SECONDS,
+  SOUND_UNCLEAR_SPEECH,
+  SOUND_WINDOW_SECONDS,
+  SPEECH_GROUP_GAP,
+  SPEECH_SAMPLE_RATE,
+  SPEECH_VOICE_MIN_SECONDS,
+  bleedFlags,
+  bleedFrames,
+  classifyVoiceRange,
+  cleanTimedSegments,
+  distributeText,
+  envelopeMatch,
+  groupRanges,
+  loudnessEnvelope,
+  ownVoiceLevel,
+  placeTimedSegments,
+  soundEventsFrom,
+  soundScores,
+  voiceNoiseRanges,
+  type PlacedLine,
+  type SoundScores,
+  type SpeechExtractMessage,
+  type SpeechInMessage,
+  type SpeechOutMessage,
+  type SpeechPiece,
+  type SpeechRunMessage,
+  type SpeechSegment,
+  type SpeechTrackResult,
+  type TimedText,
+} from '../shared/speech';
+import type { SubEvent, SubEventKind } from '../shared/subtitles';
 
 type RunMessage = SpeechRunMessage & {
   /** Složka balíčku sherpa-onnx-node mimo archiv asar (nativní knihovna se z archivu načíst nedá). */
@@ -27,12 +63,14 @@ type InMessage = RunMessage | ExtractMessage | Exclude<SpeechInMessage, SpeechRu
 
 type Stream = { acceptWaveform(o: { sampleRate: number; samples: Float32Array }): void; setOption?(key: string, value: string): void; inputFinished?(): void };
 type Recognizer = { createStream(): Stream; decode(s: Stream): void; getResult(s: Stream): { text?: string } };
+type Tagger = { createStream(): Stream; compute(s: Stream, topK?: number): { name: string; prob: number }[] };
 type Vad = { acceptWaveform(s: Float32Array): void; isEmpty(): boolean; front(external?: boolean): { start: number; samples: Float32Array }; pop(): void; flush(): void };
 type Extractor = { createStream(): Stream; isReady(s: Stream): boolean; compute(s: Stream, external?: boolean): Float32Array };
 type Sherpa = {
   OfflineRecognizer: new (config: unknown) => Recognizer;
   Vad: new (config: unknown, bufferSeconds: number) => Vad;
   SpeakerEmbeddingExtractor: new (config: unknown) => Extractor;
+  AudioTagging: new (config: unknown) => Tagger;
 };
 
 const parent = (process as unknown as { parentPort?: { on(ev: 'message', cb: (e: { data: InMessage }) => void): void; postMessage(m: SpeechOutMessage): void } }).parentPort;
@@ -46,6 +84,7 @@ const breathe = () => new Promise<void>((r) => setImmediate(r));
 let sherpa: Sherpa | null = null;
 let recognizer: { key: string; rec: Recognizer } | null = null;
 let extractor: { key: string; ext: Extractor } | null = null;
+let tagger: { key: string; tag: Tagger | null } | null = null;
 
 function load(nativeDir: string): Sherpa {
   if (!sherpa) sherpa = require(join(nativeDir, 'sherpa-onnx.js')) as Sherpa;
@@ -89,7 +128,8 @@ function getRecognizer(so: Sherpa, m: RunMessage): Recognizer {
   const rec = new so.OfflineRecognizer({
     featConfig: { sampleRate: SPEECH_SAMPLE_RATE, featureDim: 80 },
     modelConfig: {
-      whisper: { encoder: m.models.encoder, decoder: m.models.decoder, language: '', task: 'transcribe' },
+      // Časy vět: číslo 1, ne true - knihovna volbu čte jako číslo. Bez ní se text nedá spolehlivě umístit do času.
+      whisper: { encoder: m.models.encoder, decoder: m.models.decoder, language: '', task: 'transcribe', enableSegmentTimestamps: 1 },
       tokens: m.models.tokens,
       numThreads: m.threads,
       provider: 'cpu',
@@ -151,10 +191,37 @@ function voiceprint(ext: Extractor, samples: Float32Array): number[] | null {
   return Array.from(e, (v) => Math.round((v / norm) * 1e4) / 1e4);
 }
 
-type Group = { track: number; ranges: { start: number; end: number }[]; samples: Float32Array; seconds: number; text?: string; lang?: string };
+/** Model na zvuky - null, když není stažený nebo se nepovedl načíst (přepis se bez něj obejde). */
+function getTagger(so: Sherpa, m: RunMessage): Tagger | null {
+  if (!m.models.tag || !m.models.tagLabels) return null;
+  const key = `${m.models.tag}|${m.models.tagLabels}`;
+  if (tagger?.key === key) return tagger.tag;
+  let tag: Tagger | null = null;
+  try {
+    tag = new so.AudioTagging({ model: { ced: m.models.tag, numThreads: 1, debug: 0, provider: 'cpu' }, labels: m.models.tagLabels, topK: 40 });
+  } catch {
+    tag = null;
+  }
+  tagger = { key, tag };
+  return tag;
+}
 
-/** Jeden průchod modelem: `language` null = ať jazyk pozná model sám (vrátí ho v `lang`). */
-function decode(rec: Recognizer, samples: Float32Array, language: string | null): { text: string; lang: string } {
+function tagScores(tag: Tagger, samples: Float32Array): SoundScores {
+  const st = tag.createStream();
+  st.acceptWaveform({ sampleRate: SPEECH_SAMPLE_RATE, samples });
+  return soundScores(tag.compute(st, 40));
+}
+
+/** `speech` = jak moc v úseku slyší řeč model na zvuky (0-1; bez modelu chybí). */
+type Range = { start: number; end: number; speech?: number };
+type Decoded = { text: string; lang: string; segments: TimedText[] };
+type Group = { track: number; ranges: Range[]; pieces: SpeechPiece[]; samples: Float32Array; seconds: number; decoded?: Decoded };
+
+/**
+ * Jeden průchod modelem: `language` null = ať jazyk pozná model sám (vrátí ho v `lang`). Vedle
+ * celého textu vrací věty s časem (vteřiny od začátku předaného zvuku).
+ */
+function decode(rec: Recognizer, samples: Float32Array, language: string | null): Decoded {
   const st = rec.createStream();
   try {
     // Výchozích 6 slovních dílků za vteřinu rychlou řeč usekne uprostřed věty.
@@ -165,9 +232,18 @@ function decode(rec: Recognizer, samples: Float32Array, language: string | null)
   }
   st.acceptWaveform({ sampleRate: SPEECH_SAMPLE_RATE, samples });
   rec.decode(st);
-  const r = rec.getResult(st) as { text?: string; lang?: string };
+  const r = rec.getResult(st) as { text?: string; lang?: string; segment_texts?: unknown; segment_timestamps?: unknown; segment_durations?: unknown };
   const lang = String(r.lang ?? '').replace(/[^a-z]/gi, '').toLowerCase();
-  return { text: String(r.text ?? '').trim(), lang: /^[a-z]{2,3}$/.test(lang) ? lang : '' };
+  const texts = Array.isArray(r.segment_texts) ? r.segment_texts : [];
+  const starts = Array.isArray(r.segment_timestamps) ? r.segment_timestamps : [];
+  const lengths = Array.isArray(r.segment_durations) ? r.segment_durations : [];
+  const segments: TimedText[] = [];
+  texts.forEach((text, i) => {
+    const start = Number(starts[i]);
+    const length = Number(lengths[i]);
+    if (Number.isFinite(start) && start >= 0) segments.push({ start, end: start + (Number.isFinite(length) && length > 0 ? length : 1), text: String(text ?? '') });
+  });
+  return { text: String(r.text ?? '').trim(), lang: /^[a-z]{2,3}$/.test(lang) ? lang : '', segments };
 }
 
 /**
@@ -180,8 +256,7 @@ function detectLanguage(rec: Recognizer, groups: Group[], kinds: string[], hint:
   let total = 0;
   for (const g of candidates) {
     const r = decode(rec, g.samples, null);
-    g.text = r.text;
-    g.lang = r.lang;
+    g.decoded = r;
     if (!r.lang) continue;
     votes.set(r.lang, (votes.get(r.lang) ?? 0) + g.seconds);
     total += g.seconds;
@@ -193,58 +268,162 @@ function detectLanguage(rec: Recognizer, groups: Group[], kinds: string[], hint:
   return best;
 }
 
+/**
+ * Úseky řeči spojí do jednoho zvuku (s krátkým tichem mezi nimi) a zapíše, kde který leží - model
+ * tak slyší víc slov pohromadě a rozumí líp, než když dostane každý výkřik zvlášť.
+ */
+function joinRanges(samples: Float32Array, ranges: readonly Range[]): { joined: Float32Array; pieces: SpeechPiece[] } {
+  const sr = SPEECH_SAMPLE_RATE;
+  const gap = Math.round(SPEECH_GROUP_GAP * sr);
+  const parts: { from: number; to: number }[] = [];
+  const pieces: SpeechPiece[] = [];
+  let at = 0;
+  for (const r of ranges) {
+    // Kousek zvuku před a za úsekem: hlídání řeči ořezává těsně a model by spolkl krajní slova.
+    const from = Math.max(0, r.start - Math.round(0.15 * sr));
+    const to = Math.min(samples.length, r.end + Math.round(0.2 * sr));
+    parts.push({ from, to });
+    pieces.push({ at: at / sr, length: (to - from) / sr, from: from / sr, t0: r.start / sr, t1: r.end / sr });
+    at += to - from + gap;
+  }
+  const joined = new Float32Array(at);
+  let pos = 0;
+  for (const p of parts) {
+    joined.set(samples.subarray(p.from, p.to), pos);
+    pos += p.to - p.from + gap;
+  }
+  return { joined, pieces };
+}
+
+/** Text bez časů (model je nevrátil) rozdělí mezi kusy podle jejich délky - nouzová cesta. */
+function spread(text: string, pieces: readonly SpeechPiece[]): PlacedLine[] {
+  const texts = distributeText(text, pieces.map((p) => p.t1 - p.t0));
+  const out: PlacedLine[] = [];
+  pieces.forEach((p, piece) => {
+    if (texts[piece]) out.push({ t0: Math.round(p.t0 * 100) / 100, t1: Math.round(p.t1 * 100) / 100, text: texts[piece], piece });
+  });
+  return out;
+}
+
+/**
+ * Přepis jedné skupiny úseků: věty s časy od modelu se umístí do času stopy; na které úseky text
+ * nevyšel (model se zacyklil nebo skončil dřív), ty se přepíšou ještě jednou samostatně.
+ */
+function transcribeGroup(rec: Recognizer, samples: Float32Array, g: Group, language: string): { lines: PlacedLine[]; empty: number[] } {
+  const first = g.decoded && g.decoded.lang === language ? g.decoded : decode(rec, g.samples, language);
+  const timed = cleanTimedSegments(first.segments);
+  if (first.segments.length === 0 && first.text) return { lines: spread(first.text, g.pieces), empty: [] };
+  const placed = placeTimedSegments(timed, g.pieces);
+  const again = placed.empty.filter((i) => g.pieces[i].t1 - g.pieces[i].t0 >= 0.35);
+  const seconds = again.reduce((sum, i) => sum + (g.pieces[i].t1 - g.pieces[i].t0), 0);
+  // Stejný zvuk podruhé by dopadl stejně - znovu se zkouší jen menší díl skupiny.
+  if (again.length === 0 || again.length === g.pieces.length || seconds < 0.8) return placed;
+  const sr = SPEECH_SAMPLE_RATE;
+  const retry = joinRanges(samples, again.map((i) => ({ start: Math.round(g.pieces[i].t0 * sr), end: Math.round(g.pieces[i].t1 * sr) })));
+  const second = decode(rec, retry.joined, language);
+  const more = second.segments.length === 0 && second.text ? spread(second.text, retry.pieces) : placeTimedSegments(cleanTimedSegments(second.segments), retry.pieces).lines;
+  const lines = [...placed.lines, ...more.map((l) => ({ ...l, piece: again[l.piece] }))];
+  const filled = new Set(lines.map((l) => l.piece));
+  return { lines, empty: g.pieces.map((_, i) => i).filter((i) => !filled.has(i)) };
+}
+
 async function run(m: RunMessage): Promise<{ tracks: SpeechTrackResult[]; language: string }> {
   const so = load(m.nativeDir);
   const rec = getRecognizer(so, m);
+  const tag = getTagger(so, m);
   const sr = SPEECH_SAMPLE_RATE;
-  const plan: { kind: SpeechTrackResult['kind']; samples: Float32Array; ranges: { start: number; end: number }[]; noise: { start: number; end: number }[]; voices: boolean }[] = [];
-  for (const track of m.tracks) {
+  const round = (v: number) => Math.round((m.offset + v) * 100) / 100;
+  const loaded = m.tracks.map((track) => {
     const wav = readWav(track.wav);
     if (wav.sampleRate !== sr) throw new Error(`wav must be ${sr} Hz (got ${wav.sampleRate})`);
-    const samples = wav.samples;
-    const ranges = speechRanges(so, m.models.vad, samples);
-    // Hlas, který není řeč (smích, řev): citlivější průchod hlídáním hlasu, jen hlasitá místa mimo řeč.
-    // Přepisovat se nedají - poslouží titulkům jako místa pro hlášku místo ničeho.
-    let noise: { start: number; end: number }[] = [];
-    try {
-      const rms = (start: number, end: number) => {
-        const a = Math.max(0, start);
-        const b = Math.min(samples.length, end);
+    return { kind: track.kind, voices: track.voices, samples: wav.samples };
+  });
+  // Přeslech v mikrofonu se pozná proti stopě, ze které hrají reproduktory (hlasy ostatních / zvuk hry).
+  const reference = loaded.find((t) => t.kind === 'game');
+  const referenceEnvelope = reference ? loudnessEnvelope(reference.samples) : null;
+  const plan: { kind: SpeechTrackResult['kind']; samples: Float32Array; ranges: Range[]; sounds: SubEvent[]; unclear: boolean; voices: boolean }[] = [];
+  for (const track of loaded) {
+    let samples = track.samples;
+    let ranges: Range[] = speechRanges(so, m.models.vad, samples);
+    if (track.kind === 'mic' && referenceEnvelope && ranges.length > 0) {
+      const envelope = loudnessEnvelope(samples);
+      const stats = ranges.map((r) => {
+        const a = Math.floor(r.start / ENVELOPE_HOP);
+        const b = Math.min(envelope.length, Math.floor(r.end / ENVELOPE_HOP));
         let sum = 0;
-        for (let i = a; i < b; i++) sum += samples[i] * samples[i];
-        return b > a ? Math.sqrt(sum / (b - a)) : 0;
-      };
-      noise = voiceNoiseRanges(speechRanges(so, m.models.vad, samples, 0.3), ranges, sr, rms);
-    } catch {
-      // bez hlášek se titulky obejdou
+        for (let i = a; i < b; i++) sum += envelope[i] * envelope[i];
+        return { rms: b > a ? Math.sqrt(sum / (b - a)) : 0, match: envelopeMatch(envelope, referenceEnvelope, a, b) };
+      });
+      // Celé úseky, které jsou jen přeslech, pryč; uvnitř zbylých se přeslech ztlumí (kopie stopy -
+      // hlídání řeči na ní pak úsek začne až tam, kde mluví hráč sám).
+      const flags = bleedFlags(stats);
+      const mask = bleedFrames(envelope, referenceEnvelope, ownVoiceLevel(stats));
+      if (mask.some((v) => v === 1)) {
+        samples = samples.slice();
+        for (let i = 0; i < mask.length; i++) if (mask[i]) samples.fill(0, i * ENVELOPE_HOP, (i + 1) * ENVELOPE_HOP);
+        const kept = ranges.filter((_, i) => !flags[i]);
+        // Po ztlumení se úseky hledají znovu, ale jen tam, kde byly předtím a nebyly celé přeslech.
+        ranges = speechRanges(so, m.models.vad, samples).filter((r) => kept.some((k) => Math.min(k.end, r.end) - Math.max(k.start, r.start) > (r.end - r.start) * 0.5));
+      } else ranges = ranges.filter((_, i) => !flags[i]);
     }
-    plan.push({ kind: track.kind, samples, ranges, noise, voices: track.voices });
+    const strict = ranges;
+    let sounds: SubEvent[] = [];
+    if (tag) {
+      // Co hlídání řeči označilo, ale hlas to není (střelba, hudba, zvuky hry), se nepřepisuje vůbec;
+      // smích a křik beze slov taky ne - vyšel by z nich nesmysl - a jdou dál jako zvuk.
+      const kept: Range[] = [];
+      const least = Math.round(SOUND_WINDOW_SECONDS * sr);
+      for (const r of ranges) {
+        // Krátký úsek se posuzuje i s okolím - na půl vteřině zvuku se model plete.
+        const extra = Math.max(0, Math.ceil((least - (r.end - r.start)) / 2));
+        const scores = tagScores(tag, samples.subarray(Math.max(0, r.start - extra), Math.min(samples.length, r.end + extra)));
+        const what = classifyVoiceRange(scores, track.kind === 'mic');
+        if (what === 'speech') kept.push({ start: r.start, end: r.end, speech: scores.speech });
+        else if (what !== 'drop') sounds.push({ t0: r.start / sr, t1: r.end / sr, kind: what });
+      }
+      ranges = kept;
+      // Po celé stopě: smích a křik (pro hlášky i plán sestřihu), ve zvuku hry i střelba a výbuchy (jen pro plán).
+      const windows: { t0: number; t1: number; scores: SoundScores }[] = [];
+      const size = Math.round(SOUND_WINDOW_SECONDS * sr);
+      const hop = Math.round(SOUND_HOP_SECONDS * sr);
+      for (let at = 0; at + size <= samples.length; at += hop) {
+        let sum = 0;
+        for (let i = at; i < at + size; i += 4) sum += samples[i] * samples[i];
+        // Skoro ticho se neposlouchá (šetří čas a model si v šumu nic nevymyslí).
+        if (Math.sqrt(sum / (size / 4)) < 0.004) continue;
+        windows.push({ t0: at / sr, t1: (at + size) / sr, scores: tagScores(tag, samples.subarray(at, at + size)) });
+        if (windows.length % 40 === 0) await breathe();
+      }
+      const kinds: SubEventKind[] = track.kind === 'mic' ? ['laugh', 'shout'] : ['laugh', 'shout', 'gunfire', 'explosion'];
+      sounds = [...sounds, ...soundEventsFrom(windows, kinds)];
+    } else if (track.kind === 'mic') {
+      // Bez modelu na zvuky: hlasitý hlas mimo řeč podle citlivějšího hlídání - jen v mikrofonu
+      // (ve zvuku hry by se takhle za "řev" vydávala střelba).
+      try {
+        const rms = (start: number, end: number) => {
+          const a = Math.max(0, start);
+          const b = Math.min(samples.length, end);
+          let sum = 0;
+          for (let i = a; i < b; i++) sum += samples[i] * samples[i];
+          return b > a ? Math.sqrt(sum / (b - a)) : 0;
+        };
+        sounds = voiceNoiseRanges(speechRanges(so, m.models.vad, samples, 0.3), strict, sr, rms).map((r) => ({ t0: r.start / sr, t1: r.end / sr, kind: 'shout' as const }));
+      } catch {
+        // bez hlášek se titulky obejdou
+      }
+    }
+    // Úsek řeči, ze kterého nevyšel text ("všichni naráz"), se hlásí jen tam, kde víme, že to řeč je:
+    // s modelem na zvuky podle něj (u každého úseku zvlášť), bez něj jen v mikrofonu.
+    plan.push({ kind: track.kind, samples, ranges, sounds, unclear: !!tag || track.kind === 'mic', voices: track.voices });
   }
   const total = plan.reduce((sum, p) => sum + p.ranges.length, 0);
   let done = 0;
   post({ type: 'progress', id: m.id, done, total });
-  // Několik úseků řeči za sebou se přepisuje najednou (s krátkým tichem mezi nimi): model
-  // tak slyší víc slov pohromadě a rozumí líp, než když dostane každý výkřik zvlášť.
-  const gap = new Float32Array(Math.round(SPEECH_GROUP_GAP * sr));
   const groups: Group[] = [];
   plan.forEach((p, track) => {
     for (const ranges of groupRanges(p.ranges, sr)) {
-      const pieces: Float32Array[] = [];
-      let seconds = 0;
-      for (const r of ranges) {
-        // Kousek zvuku před a za úsekem: hlídání řeči ořezává těsně a model by spolkl krajní slova.
-        const from = Math.max(0, r.start - Math.round(0.15 * sr));
-        const to = Math.min(p.samples.length, r.end + Math.round(0.2 * sr));
-        pieces.push(p.samples.subarray(from, to), gap);
-        seconds += (r.end - r.start) / sr;
-      }
-      const joined = new Float32Array(pieces.reduce((sum, x) => sum + x.length, 0));
-      let at = 0;
-      for (const piece of pieces) {
-        joined.set(piece, at);
-        at += piece.length;
-      }
-      groups.push({ track, ranges, samples: joined, seconds });
+      const { joined, pieces } = joinRanges(p.samples, ranges);
+      groups.push({ track, ranges, pieces, samples: joined, seconds: ranges.reduce((sum, r) => sum + (r.end - r.start) / sr, 0) });
     }
   });
   const language = m.language && m.language !== 'auto' ? m.language : detectLanguage(rec, groups, plan.map((p) => p.kind), m.hint ?? '');
@@ -253,23 +432,34 @@ async function run(m: RunMessage): Promise<{ tracks: SpeechTrackResult[]; langua
   for (const g of groups) {
     const p = plan[g.track];
     const ext = p.voices ? getExtractor(so, m) : null;
-    // Kus přepsaný už při zjišťování jazyka (a ve správném jazyce) se podruhé nepřepisuje.
-    const text = g.text !== undefined && g.lang === language ? g.text : decode(rec, g.samples, language).text;
-    const texts = distributeText(text, g.ranges.map((r) => (r.end - r.start) / sr));
-    g.ranges.forEach((r, i) => {
-      const part = texts[i] ?? '';
-      const seconds = (r.end - r.start) / sr;
-      const seg: SpeechSegment = { t0: Math.round((m.offset + r.start / sr) * 100) / 100, t1: Math.round((m.offset + r.end / sr) * 100) / 100, text: part };
-      if (ext && part && seconds >= SPEECH_VOICE_MIN_SECONDS) seg.emb = voiceprint(ext, p.samples.subarray(r.start, r.end));
-      // I úsek, ze kterého text nevyšel: že se tam mluvilo, se hodí vědět (hlášky místo ničeho).
+    const { lines, empty } = transcribeGroup(rec, p.samples, g, language);
+    const pieceVoice = new Map<number, number[] | null>();
+    for (const line of lines) {
+      const seg: SpeechSegment = { t0: round(line.t0), t1: round(line.t1), text: line.text };
+      if (ext) {
+        // Otisk hlasu z věty samotné, když je dost dlouhá; jinak z celého úseku řeči (stejný mluvčí bez nádechu).
+        const piece = g.pieces[line.piece];
+        if (line.t1 - line.t0 >= SPEECH_VOICE_MIN_SECONDS) seg.emb = voiceprint(ext, p.samples.subarray(Math.round(line.t0 * sr), Math.round(line.t1 * sr)));
+        else if (piece.t1 - piece.t0 >= SPEECH_VOICE_MIN_SECONDS) {
+          if (!pieceVoice.has(line.piece)) pieceVoice.set(line.piece, voiceprint(ext, p.samples.subarray(Math.round(piece.t0 * sr), Math.round(piece.t1 * sr))));
+          seg.emb = pieceVoice.get(line.piece) ?? null;
+        }
+      }
       out[g.track].segments.push(seg);
-    });
+    }
+    // I úsek řeči, ze kterého text nevyšel: že se tam mluvilo, se hodí vědět (hlášky místo ničeho).
+    if (p.unclear) {
+      for (const i of empty) {
+        const speech = g.ranges[i]?.speech;
+        if (speech === undefined || speech >= SOUND_UNCLEAR_SPEECH) out[g.track].segments.push({ t0: round(g.pieces[i].t0), t1: round(g.pieces[i].t1), text: '' });
+      }
+    }
     done += g.ranges.length;
     post({ type: 'progress', id: m.id, done, total });
     await breathe();
   }
   plan.forEach((p, track) => {
-    for (const r of p.noise) out[track].segments.push({ t0: Math.round((m.offset + r.start / sr) * 100) / 100, t1: Math.round((m.offset + r.end / sr) * 100) / 100, text: '', noise: true });
+    for (const e of p.sounds) out[track].segments.push({ t0: round(e.t0), t1: round(e.t1), text: '', noise: true, sound: e.kind });
     out[track].segments.sort((a, b) => a.t0 - b.t0);
   });
   return { tracks: out, language };

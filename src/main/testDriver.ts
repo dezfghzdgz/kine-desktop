@@ -495,14 +495,20 @@ export async function runTestDriver(kine: {
         text.dispatchEvent(new Event('input', { bubbles: true }));
         await wait(1000);
         const layer2 = [...document.querySelectorAll('.player-stage .subs-line')].map((e) => e.textContent);
-        return { rows, chips, layer, layer2, inside: box.width > 100 && box.bottom <= video.bottom + 2 && box.top >= video.top - 2, dot: !q('.trim-tab[data-tab="subs"] .trim-tab-dot').classList.contains('hidden'), canSave: !document.querySelector('.player-box.editing .trim-actions button').disabled, status: (await window.kine.speechStatus()).state };
+        // Poloha posuvníkem: nahoře drží titulky horní okraj obrazu, dole spodní.
+        const layerEl = document.querySelector('.player-stage .subs-layer');
+        const slide = async (value) => { const y = q('.subs-y'); y.value = String(value); y.dispatchEvent(new Event('input', { bubbles: true })); await wait(150); const line = document.querySelector('.player-stage .subs-line').getBoundingClientRect(); const b = layerEl.getBoundingClientRect(); return { anchor: layerEl.dataset.anchor, rel: Math.round(((line.top + line.bottom) / 2 - b.top) / b.height * 100) }; };
+        const up = await slide(15);
+        const down = await slide(94);
+        return { rows, chips, layer, layer2, up, down, language: !!q('.subs-language') || !!document.querySelector('.player-box.editing .subs-y'), inside: box.width > 100 && box.bottom <= video.bottom + 2 && box.top >= video.top - 2, dot: !q('.trim-tab[data-tab="subs"] .trim-tab-dot').classList.contains('hidden'), canSave: !document.querySelector('.player-box.editing .trim-actions button').disabled, status: (await window.kine.speechStatus()).state };
       })()`);
       await shot(win, 'settings-clips-subs');
       const subsSaved = kine.library.list().some((c) => subsStore.get(c.id)?.lines[0]?.text === 'edited by test');
       result.subs = { ...subsUi, saved: subsSaved };
       result.subsOk =
         subsUi.rows === 2 && subsUi.chips === 2 && subsUi.layer.length === 2 && /^E2E SUBS ONE\|rgb\(255, 255, 255\)$/.test(subsUi.layer[0]) && /^second line\|rgb\(255, 216, 74\)$/.test(subsUi.layer[1]) &&
-        subsUi.layer2[0] === 'edited by test' && subsUi.inside && subsUi.dot && subsUi.canSave && subsSaved && subsUi.status === (process.env.KINE_TEST_SPEECH_MODELS ? 'ready' : 'missing');
+        subsUi.layer2[0] === 'edited by test' && subsUi.inside && subsUi.dot && subsUi.canSave && subsSaved &&
+        subsUi.up.anchor === 'top' && subsUi.up.rel < 40 && subsUi.down.anchor === 'bottom' && subsUi.down.rel > 70 && subsUi.status === (process.env.KINE_TEST_SPEECH_MODELS ? 'ready' : 'missing');
       await win.webContents.executeJavaScript(`(() => { document.querySelector('.player-box.editing .trim-tab[data-tab="format"]').click(); return true; })()`);
       // Formát na výšku: přepínač ukáže stínování mimo výřez 9:16 a zakáže "Nahradit původní".
       await win.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('.trim button.seg')].find((x) => /9:16/.test(x.textContent)); if (b) b.click(); return !!b; })()`);
@@ -511,6 +517,16 @@ export async function runTestDriver(kine: {
         `(() => { const shades = [...document.querySelectorAll('.crop-shade:not(.hidden)')]; const replace = [...document.querySelectorAll('.trim-actions button')][1]; return shades.length === 2 && shades.every((s) => s.getBoundingClientRect().width > 50) && !!replace && replace.disabled; })()`
       );
       await shot(win, 'settings-clips-vertical');
+      // Na výšku (9:16) leží náhled titulků ve výřezu a písmo je menší - řádek se musí vejít do úzkého obrazu.
+      const subsVertical = await win.webContents.executeJavaScript(`(() => {
+        const layer = document.querySelector('.player-stage .subs-layer');
+        const l = layer.getBoundingClientRect();
+        const c = document.querySelector('.crop-window').getBoundingClientRect();
+        const v = document.querySelector('.overlay video').getBoundingClientRect();
+        return { layerW: Math.round(l.width), cropW: Math.round(c.width), layerLeft: Math.round(l.left), cropLeft: Math.round(c.left), videoW: Math.round(v.width), font: parseFloat(layer.style.fontSize) };
+      })()`);
+      result.subsVertical = subsVertical;
+      result.subsVerticalOk = Math.abs(subsVertical.layerW - subsVertical.cropW) <= 2 && Math.abs(subsVertical.layerLeft - subsVertical.cropLeft) <= 2 && subsVertical.layerW < subsVertical.videoW * 0.6 && subsVertical.font > 4 && subsVertical.font < subsVertical.layerW * 0.12;
       await win.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('.trim button.seg')][0]; if (b) b.click(); return true; })()`);
       await sleep(200);
       await win.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('.trim-actions button')][0]; if (b && !b.disabled) b.click(); return !!b && !b.disabled; })()`);
@@ -1474,19 +1490,18 @@ export async function runTestDriver(kine: {
         const file = joinPath((kine as any).settings.clipsDir(), 'Kine speech test.mp4');
         copyFileSync(process.env.KINE_TEST_SPEECH_CLIP, file);
         const id = uuid();
-        (kine as any).settings.update({ speechLanguage: 'cs' });
+        // Jazyk se nenastavuje: appka je tu anglicky, v klipu se mluví česky - musí to poznat sama.
         (kine as any).library.add({ id, file, thumb: null, title: 'Speech test', game: null, createdAt: new Date().toISOString(), durationSeconds: 30, sizeBytes: 1, width: 1920, height: 1080, audioTracks: ['mix', 'game', 'mic'], upload: null } as any);
         const started = Date.now();
         try {
           const doc = await (kine as any).generateSubtitles(id, {});
-          result.speechReal = { seconds: Math.round((Date.now() - started) / 100) / 10, lines: doc.lines.length, speakers: doc.speakers.map((sp: any) => sp.id), first: doc.lines.slice(0, 3).map((l: any) => `${l.speaker}: ${l.text}`) };
-          result.speechRealOk = doc.lines.length >= 4 && doc.speakers.some((sp: any) => sp.id === 'me') && !!(kine as any).subs.get(id);
+          result.speechReal = { language: doc.language, seconds: Math.round((Date.now() - started) / 100) / 10, lines: doc.lines.length, speakers: doc.speakers.map((sp: any) => sp.id), first: doc.lines.slice(0, 3).map((l: any) => `${l.speaker}: ${l.text}`) };
+          result.speechRealOk = doc.language === (process.env.KINE_TEST_SPEECH_LANG || 'cs') && doc.lines.length >= 4 && doc.speakers.some((sp: any) => sp.id === 'me') && !!(kine as any).subs.get(id);
         } catch (e) {
           result.speechReal = { error: String((e as Error).message) };
           result.speechRealOk = false;
         }
         (kine as any).speech.stop();
-        (kine as any).settings.update({ speechLanguage: 'app' });
         // Zkušební klip pryč nadobro (knihovna zkoušek přežívá mezi běhy - v koši by mátl zkoušku koše).
         (kine as any).library.remove(id);
         (kine as any).library.purge(id);
@@ -2973,7 +2988,7 @@ export async function runTestDriver(kine: {
       await shot(wiz, 'wizard-mode');
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsBurned', 'aiEditOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

@@ -28,7 +28,8 @@ function fakeWorker(log) {
       log.push(m);
       if (m.type === 'run') {
         emit('message', { type: 'progress', id: m.id, done: 1, total: 2 });
-        emit('message', { type: 'result', id: m.id, tracks: m.tracks.map((t) => ({ kind: t.kind, segments: [{ t0: m.offset + 1, t1: m.offset + 2, text: `${t.kind} ${m.offset}` }] })) });
+        // Jazyk 'auto' pozná proces s modelem sám a vrátí ho.
+        emit('message', { type: 'result', id: m.id, language: m.language === 'auto' ? 'cs' : m.language, tracks: m.tracks.map((t) => ({ kind: t.kind, segments: [{ t0: m.offset + 1, t1: m.offset + 2, text: `${t.kind} ${m.offset}` }] })) });
       } else if (m.type === 'extract') emit('message', { type: 'error', id: m.id, message: 'no archive in this test' });
     },
     on(ev, cb) {
@@ -116,12 +117,15 @@ test('přepis: dlouhý záznam po kusech, časy od začátku klipu, průběh ros
   const { engine, dir, sent, workers } = engineWith();
   installAll(dir);
   const seen = [];
-  const tracks = await engine.transcribe({ input: 'x.mp4', durationSeconds: 620, tracks: speechTracksFor(['mix', 'game', 'mic']), language: 'cs' }, (p) => seen.push(p));
+  const { tracks, language } = await engine.transcribe({ input: 'x.mp4', durationSeconds: 620, tracks: speechTracksFor(['mix', 'game', 'mic']), language: 'auto', hint: 'en' }, (p) => seen.push(p));
   const runs = sent.filter((m) => m.type === 'run');
   assert.deepEqual(runs.map((m) => m.offset), [0, 300, 600]);
+  // Jazyk poznaný v prvním kusu platí pro zbytek klipu (v půlce se nezmění) a vrátí se s výsledkem.
+  assert.deepEqual(runs.map((m) => m.language), ['auto', 'cs', 'cs']);
+  assert.equal(runs[0].hint, 'en');
+  assert.equal(language, 'cs');
   assert.equal(runs[0].nativeDir, '/nowhere');
   assert.deepEqual(runs[0].tracks.map((t) => [t.kind, t.voices]), [['mic', false], ['game', true]]);
-  assert.equal(runs[0].language, 'cs');
   const mic = tracks.find((t) => t.kind === 'mic');
   assert.deepEqual(mic.segments.map((s) => s.t0), [1, 301, 601]);
   assert.deepEqual([...seen].sort((x, y) => x - y), seen, 'průběh jen roste');
@@ -197,8 +201,10 @@ test('skutečný model: stažení, rozbalení a přepis klipu', { skip: !realDir
   assert.equal(engine.status().state, 'ready');
   if (fresh) assert.ok(percents.length > 5 && percents.at(-1) >= 90, `průběh stahování: ${percents.slice(-3)}`);
   const started = Date.now();
-  const tracks = await engine.transcribe({ input: realClip, durationSeconds: 31, tracks: speechTracksFor(['mix', 'game', 'mic']), language: 'cs' });
-  const { doc, voiceprints } = buildSubtitleDoc(tracks, { language: 'cs', people: null, profiles: [], names: { me: 'Já', voice: (n) => `Hlas ${n}`, others: 'Ostatní' } });
+  // Jazyk se nezadává - appka je třeba anglicky, mluví se česky; musí to poznat sama.
+  const { tracks, language } = await engine.transcribe({ input: realClip, durationSeconds: 31, tracks: speechTracksFor(['mix', 'game', 'mic']), language: 'auto', hint: 'en' });
+  assert.equal(language, process.env.KINE_TEST_SPEECH_LANG || 'cs');
+  const { doc, voiceprints } = buildSubtitleDoc(tracks, { language, people: null, profiles: [], names: { me: 'Já', voice: (n) => `Hlas ${n}`, others: 'Ostatní' } });
   console.log(`přepis za ${((Date.now() - started) / 1000).toFixed(1)} s, ${doc.lines.length} řádků, mluvčí: ${doc.speakers.map((s) => s.id).join(',')}, otisky: ${Object.keys(voiceprints).length}`);
   for (const l of doc.lines) console.log(`  ${l.t0.toFixed(1)}-${l.t1.toFixed(1)} ${l.speaker.padEnd(6)} ${l.text}`);
   assert.ok(doc.lines.length >= 4);

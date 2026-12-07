@@ -886,6 +886,28 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.19.1
+
+Opravy titulků po prvním vyzkoušení na Windows:
+
+- **OPRAVA: jazyk titulků.** Appka v angličtině přepisovala česky mluvené klipy anglicky (jazyk
+  řeči se bral z jazyka appky). Teď se jazyk **pozná z řeči**: model si poslechne nejdelší kusy
+  (mikrofon má přednost), hlasuje se podle délky a výsledek platí pro celý klip
+  (src/main/speechWorker.ts -> detectLanguage). Jazyk jde i vybrat ručně - v záložce Titulky
+  hned vedle tlačítka a v Nastavení -> Titulky a řeč. Starší nastavení "podle appky" se bere
+  jako "poznat z řeči". Kvůli tomu se nic nestahuje znovu a model je v paměti pořád jen jednou.
+- **Poloha titulků posuvníkem** (4-96 % výšky obrazu) místo tří poloh; pod polovinou drží titulky
+  horní okraj a rostou dolů, od poloviny spodní okraj a rostou nahoru. Starší titulky
+  (dole / uprostřed / nahoře) se převedou samy.
+- **Titulky na výšku (9:16)**: velikost písma se bere z menšího rozměru obrazu (subFontPx),
+  takže se v úzkém obraze zmenší a zalomí, místo aby vyjely ven. Náhled v přehrávači je při
+  formátu 9:16 přímo ve výřezu - ukazuje to, co bude ve výsledku.
+- **Víc lidí naráz**: řádky, které se v čase překrývají, se skládají nad sebe ve stejném pořadí
+  v náhledu i ve vypáleném klipu. (Když přes sebe mluví víc lidí v jedné zvukové stopě - třeba
+  kamarádi v hovoru - je to pro rozpoznávání jeden úsek a jeden řádek; rozdělit se dá ručně.)
+- **Titulky se nepálí dvakrát**: klip, který už titulky v obraze má (`subsBurned`), je při
+  AI sestřihu podruhé nedostane a záložka Titulky na to upozorní.
+
 ## Novinky 0.19.0
 
 Titulky z řeči, rozpoznání hlasů a AI sestřih - všechno běží v počítači hráče:

@@ -4895,6 +4895,15 @@ function showClip(clip: Clip, edit = false) {
         generate: (id, opts) => kine.subsGenerate(id, opts),
         cancel: () => kine.subsCancel(),
         onProgress: (cb) => kine.onSubsProgress(cb),
+        // Jazyk řeči jde přepnout přímo v záložce (bez překreslení knihovny pod přehrávačem).
+        language: {
+          get: () => settings.speechLanguage,
+          set: (value) => {
+            settings = { ...settings, speechLanguage: value };
+            void kine.updateSettings({ speechLanguage: value });
+          },
+          options: () => [{ value: 'auto', label: t('speechLanguageAuto') }, ...SPEECH_LANGUAGES.map((code) => ({ value: code as string, label: LANG_NAMES[code] }))],
+        },
       },
       // Obrázek / GIF do klipu (dialog hlavního procesu).
       pickImage: () => kine.pickOverlayImage(),
@@ -5045,15 +5054,13 @@ function subtitlesPanel(): HTMLElement {
       });
   }
   const lang = h('select', { class: 'speech-language', onchange: (e: Event) => update({ speechLanguage: (e.target as HTMLSelectElement).value }) }) as HTMLSelectElement;
-  lang.append(h('option', { value: 'app' }, t('speechLanguageApp')));
+  lang.append(h('option', { value: 'auto' }, t('speechLanguageAuto')));
   for (const code of SPEECH_LANGUAGES) lang.append(h('option', { value: code }, LANG_NAMES[code]));
   lang.value = settings.speechLanguage;
   const style = settings.subsStyle;
   const setStyle = (patch: Partial<typeof style>) => update({ subsStyle: { ...settings.subsStyle, ...patch } });
   const size = h('input', { type: 'range', min: '3', max: '10', step: '0.5', value: String(style.size), style: 'width:140px', onchange: (e: Event) => setStyle({ size: Number((e.target as HTMLInputElement).value) }) });
-  const position = h('select', { onchange: (e: Event) => setStyle({ position: (e.target as HTMLSelectElement).value as typeof style.position }) }) as HTMLSelectElement;
-  position.append(h('option', { value: 'bottom' }, t('subsPosBottom')), h('option', { value: 'middle' }, t('subsPosMiddle')), h('option', { value: 'top' }, t('subsPosTop')));
-  position.value = style.position;
+  const position = h('input', { type: 'range', min: '4', max: '96', step: '1', value: String(style.y), style: 'width:140px', onchange: (e: Event) => setStyle({ y: Number((e.target as HTMLInputElement).value) }) });
   const flag = (key: 'outline' | 'box' | 'uppercase' | 'names', label: string) => {
     const box = h('input', { type: 'checkbox', onchange: (e: Event) => setStyle({ [key]: (e.target as HTMLInputElement).checked }) }) as HTMLInputElement;
     box.checked = style[key];

@@ -3679,6 +3679,7 @@ class KineApp {
     const progress = (percent: number) => this.broadcast('clips:trimProgress', { id: 'ai', percent: Math.max(0, Math.min(100, Math.round(percent))) });
     try {
       const parts: { file: string; durationSeconds: number }[] = [];
+      let burnedAny = sources.some((c) => c.subsBurned === true);
       let result: Awaited<ReturnType<typeof trimClip>> | null = null;
       for (let i = 0; i < plan.cuts.length; i++) {
         const cut = plan.cuts[i];
@@ -3686,11 +3687,13 @@ class KineApp {
         const single = plan.cuts.length === 1;
         const target = single ? out : join(tmp, `cut-${i}.mp4`);
         let subtitles: { dir: string; file: string } | null = null;
-        const doc = o.subtitles !== false ? this.subs.get(clip.id) : null;
+        // Klip, který už titulky v obraze má, je podruhé nedostane.
+        const doc = o.subtitles !== false && !clip.subsBurned ? this.subs.get(clip.id) : null;
         const shifted = doc ? shiftSubtitleDoc(doc, cut.start, cut.end, 1) : null;
         if (shifted && shifted.lines.some((l) => l.text.trim() !== '') && (await ffmpegHasFilter('ass'))) {
           writeFileSync(join(tmp, `cut-${i}.ass`), buildAss(shifted, { width: clip.width || 1920, height: clip.height || 1080, font: subtitleFont() }));
           subtitles = { dir: tmp, file: `cut-${i}.ass` };
+          burnedAny = true;
         }
         result = await trimClip(
           clip.file,
@@ -3732,6 +3735,7 @@ class KineApp {
         width: result.width,
         height: result.height,
         sessionId: sources[sources.length - 1].sessionId,
+        subsBurned: burnedAny || undefined,
         upload: null,
       };
       this.library.add(clip);
@@ -3756,11 +3760,11 @@ class KineApp {
     const s = this.settings.get();
     const o = (opts && typeof opts === 'object' ? opts : {}) as { people?: unknown };
     const people = Number.isFinite(Number(o.people)) && Number(o.people) > 0 ? Math.min(10, Math.floor(Number(o.people))) : null;
-    const language = speechLanguageOf(s.speechLanguage, s.lang);
+    const wanted = speechLanguageOf(s.speechLanguage);
     let duration = clip.durationSeconds;
     if (!(duration > 0)) duration = (await probe(clip.file).catch(() => null))?.durationSeconds ?? 0;
     if (!(duration > 0)) throw new Error('unknown length');
-    const tracks = await this.speech.transcribe({ input: clip.file, durationSeconds: duration, tracks: speechTracksFor(clip.audioTracks), language }, (percent) =>
+    const { tracks, language } = await this.speech.transcribe({ input: clip.file, durationSeconds: duration, tracks: speechTracksFor(clip.audioTracks), language: wanted, hint: s.lang }, (percent) =>
       this.broadcast('subs:progress', { id, percent: Math.round(percent) })
     );
     const prev = this.subs.get(id);
@@ -3920,6 +3924,7 @@ class KineApp {
           markers,
           camera: options.camera ? null : clip.camera,
           pip: options.pip ? null : clip.pip,
+          subsBurned: options.subtitles ? true : clip.subsBurned,
           // Obsah je jiný než ten na Kine - nahrání začíná znovu.
           upload: null,
         });
@@ -3954,6 +3959,7 @@ class KineApp {
         markers,
         // Kamera zvlášť je v novém klipu zapečená (původní klip ji má dál zvlášť).
         camera: undefined,
+        subsBurned: options.subtitles ? true : clip.subsBurned,
         upload: null,
         uploadOptions: undefined,
       };

@@ -96,7 +96,7 @@ export const DEFAULT_SETTINGS: Settings = {
   videoLanguage: 'en',
   startWithSystem: true,
   remindBufferOff: true,
-  speechLanguage: 'app',
+  speechLanguage: 'auto',
   subsStyle: { ...DEFAULT_SUB_STYLE },
   aiProvider: 'local',
   aiOwnUrl: '',
@@ -287,7 +287,8 @@ export function sanitizeSettings(input: unknown): Settings {
     videoLanguage: text(raw.videoLanguage, d.videoLanguage, 10) || d.videoLanguage,
     startWithSystem: bool(raw.startWithSystem, d.startWithSystem),
     remindBufferOff: bool(raw.remindBufferOff, d.remindBufferOff),
-    speechLanguage: oneOf(raw.speechLanguage, ['app', ...SPEECH_LANGUAGES] as const, d.speechLanguage as 'app'),
+    // 'app' (jazyk appky) z 0.19.0 se bere jako 'auto' - jazyk se pozná z řeči.
+    speechLanguage: oneOf(raw.speechLanguage, ['auto', ...SPEECH_LANGUAGES] as const, 'auto'),
     subsStyle: sanitizeSubStyle(raw.subsStyle ?? d.subsStyle),
     aiProvider: oneOf(raw.aiProvider, ['local', 'kine', 'own'] as const, d.aiProvider),
     aiOwnUrl: /^https?:\/\/[^\s]{4,300}$/i.test(String(raw.aiOwnUrl ?? '')) ? String(raw.aiOwnUrl) : '',

@@ -52,7 +52,10 @@ export type SpeechJob = {
   input: string;
   durationSeconds: number;
   tracks: { kind: SpeechTrackKind; index: number; voices: boolean }[];
+  /** Kód jazyka, nebo 'auto' = poznat z řeči (pozná se z prvního kusu a platí pro celý klip). */
   language: string;
+  /** Jazyk appky - rozhodne při nerozhodném rozpoznání. */
+  hint?: string;
 };
 
 type Pending = { resolve: (m: SpeechOutMessage) => void; reject: (e: Error) => void; onProgress?: (done: number, total: number) => void };
@@ -286,7 +289,7 @@ export class SpeechEngine {
    * Přepíše klip. Dlouhý záznam jde po kusech (zvuk se vytáhne do dočasných souborů WAV,
    * každý kus zvlášť), časy úseků jsou vždy od začátku klipu.
    */
-  async transcribe(job: SpeechJob, onProgress?: (percent: number) => void): Promise<SpeechTrackResult[]> {
+  async transcribe(job: SpeechJob, onProgress?: (percent: number) => void): Promise<{ tracks: SpeechTrackResult[]; language: string }> {
     const missing = SPEECH_MODEL_ORDER.filter((id) => !this.installed(id));
     if (missing.length > 0) throw new Error('models-missing');
     const duration = Math.max(0.1, job.durationSeconds);
@@ -295,6 +298,7 @@ export class SpeechEngine {
     mkdirSync(this.deps.tempDir, { recursive: true });
     const started = Date.now();
     this.cancelled = false;
+    let language = job.language || 'auto';
     for (let c = 0; c < chunks; c++) {
       if (this.cancelled) throw new Error('cancelled');
       const offset = c * SPEECH_CHUNK_SECONDS;
@@ -312,12 +316,15 @@ export class SpeechEngine {
             models: { encoder: this.modelFile('asr', 0), decoder: this.modelFile('asr', 1), tokens: this.modelFile('asr', 2), vad: this.modelFile('vad'), speaker: this.modelFile('speaker') },
             tracks: usable.map((t) => ({ kind: t.kind, wav: t.wav, voices: t.voices })),
             offset,
-            language: job.language,
+            language,
+            hint: job.hint,
             threads: this.deps.threads(),
           },
           (done, total) => onProgress?.(Math.min(99, ((c + (total > 0 ? done / total : 0)) / chunks) * 100))
         );
         if (result.type !== 'result') throw new Error('unexpected answer from the speech process');
+        // Jazyk poznaný v prvním kusu s řečí platí pro zbytek klipu (ať se v půlce nezmění).
+        if (language === 'auto' && result.language && result.tracks.some((t) => t.segments.length > 0)) language = result.language;
         for (const track of result.tracks) merged.set(track.kind, [...(merged.get(track.kind) ?? []), ...track.segments]);
       } finally {
         for (const t of wavs) rmSync(t.wav, { force: true });
@@ -325,8 +332,9 @@ export class SpeechEngine {
     }
     const out = [...merged.entries()].map(([kind, segments]) => ({ kind, segments }));
     const count = out.reduce((sum, t) => sum + t.segments.length, 0);
-    this.deps.log(`řeč: přepis ${Math.round(duration)} s zvuku za ${((Date.now() - started) / 1000).toFixed(1)} s, ${count} úseků`);
+    if (language === 'auto') language = job.hint || 'en';
+    this.deps.log(`řeč: přepis ${Math.round(duration)} s zvuku za ${((Date.now() - started) / 1000).toFixed(1)} s, ${count} úseků, jazyk ${language}${job.language === 'auto' || !job.language ? ' (rozpoznaný)' : ''}`);
     onProgress?.(100);
-    return out;
+    return { tracks: out, language };
   }
 }

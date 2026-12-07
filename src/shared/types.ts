@@ -296,7 +296,7 @@ export type Settings = {
   startWithSystem: boolean;
   /** Připomenout v okénku, když se spustí hra a zásobník je vypnutý (pauza, ruční režim). */
   remindBufferOff: boolean;
-  /** Jazyk rozpoznávání řeči pro titulky: 'app' = jazyk appky, jinak kód (cs, sk, en...). */
+  /** Jazyk rozpoznávání řeči pro titulky: 'auto' = poznat z řeči, jinak kód (cs, sk, en...). */
   speechLanguage: string;
   /** Výchozí vzhled titulků (nové titulky ho převezmou; u klipu jde změnit). */
   subsStyle: import('./subtitles').SubStyle;
@@ -430,6 +430,8 @@ export type Clip = {
    * zabití ze hry... Přehrávač je ukáže na ose a na Kine z nich budou kapitoly.
    */
   markers?: { time: number; label: string }[];
+  /** V obraze klipu už jsou vypálené titulky (AI sestřih je přes ně nepálí podruhé). */
+  subsBurned?: boolean;
   /** V koši od (ISO) - soubor leží ve složce .trash, po TRASH_DAYS dnech se smaže nadobro. */
   deletedAt?: string;
   /** S čím se klip nahrává / nahrál (ať se po restartu appky neztratí hashtagy a spol.). */

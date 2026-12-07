@@ -27,12 +27,14 @@ export type SubSpeaker = {
   voice?: string | null;
 };
 
-export type SubPosition = 'bottom' | 'middle' | 'top';
-
 export type SubStyle = {
-  /** Výška písma v procentech výšky obrazu (3-10). */
+  /** Výška písma v procentech (3-10) - z čeho, viz subFontPx. */
   size: number;
-  position: SubPosition;
+  /**
+   * Svislá poloha v procentech výšky obrazu (4 = nahoře, 96 = dole). Pod polovinou drží titulky
+   * horní okraj (rostou dolů), od poloviny spodní okraj (rostou nahoru) - viz subAnchor.
+   */
+  y: number;
   /** Obrys písma (jinak jen stín). */
   outline: boolean;
   /** Tmavý podklad pod textem. */
@@ -60,7 +62,21 @@ export const SUB_MAX_TEXT = 400;
 export const SUB_MAX_SPEAKERS = 12;
 /** Barvy mluvčích v pořadí, jak se rozdávají (první = já, poslední = ostatní bez rozlišení). */
 export const SUB_COLORS = ['#ffffff', '#ffd84a', '#5ad1ff', '#7dff8a', '#ff8ab4', '#ffa24a', '#c9a0ff', '#ff6b5e', '#9fe8d5', '#e0e0e0'] as const;
-export const DEFAULT_SUB_STYLE: SubStyle = { size: 5.5, position: 'bottom', outline: true, box: false, uppercase: false, names: false };
+export const DEFAULT_SUB_STYLE: SubStyle = { size: 5.5, y: 94, outline: true, box: false, uppercase: false, names: false };
+
+/**
+ * Výška písma v bodech obrazu. Bere se z menšího z rozměrů (výška, nebo 3/4 šířky): na obraze na
+ * šířku to je výška jako dřív, na výšku (9:16) se písmo zmenší tak, aby se řádek vešel do šířky.
+ * Stejný výpočet pro náhled v přehrávači i pro vypálení.
+ */
+export function subFontPx(width: number, height: number, size: number): number {
+  return Math.max(8, Math.round((Math.min(height, width * 0.75) * size) / 100));
+}
+
+/** Ke kterému okraji titulky drží a jak daleko od něj (v procentech výšky obrazu). */
+export function subAnchor(style: Pick<SubStyle, 'y'>): { top: boolean; margin: number } {
+  return style.y < 50 ? { top: true, margin: style.y } : { top: false, margin: 100 - style.y };
+}
 
 const HEX = /^#[0-9a-f]{6}$/i;
 const clampNum = (v: unknown, lo: number, hi: number, fallback: number): number => {
@@ -69,10 +85,12 @@ const clampNum = (v: unknown, lo: number, hi: number, fallback: number): number 
 };
 
 export function sanitizeSubStyle(value: unknown): SubStyle {
-  const v = (value && typeof value === 'object' ? value : {}) as Partial<SubStyle>;
+  const v = (value && typeof value === 'object' ? value : {}) as Partial<SubStyle> & { position?: unknown };
+  // Titulky z 0.19.0 měly jen "dole / uprostřed / nahoře".
+  const legacy = v.position === 'top' ? 6 : v.position === 'middle' ? 50 : DEFAULT_SUB_STYLE.y;
   return {
     size: Math.round(clampNum(v.size, 3, 10, DEFAULT_SUB_STYLE.size) * 10) / 10,
-    position: v.position === 'top' || v.position === 'middle' ? v.position : 'bottom',
+    y: Math.round(clampNum(v.y, 4, 96, legacy)),
     outline: v.outline !== false,
     box: v.box === true,
     uppercase: v.uppercase === true,
@@ -214,11 +232,12 @@ export function buildAss(doc: SubtitleDoc, o: AssOptions): string {
   const W = Math.max(16, Math.round(o.width));
   const H = Math.max(16, Math.round(o.height));
   const st = doc.style;
-  const fontSize = Math.max(8, Math.round((H * st.size) / 100));
+  const fontSize = subFontPx(W, H, st.size);
   const outline = st.box ? Math.max(2, Math.round(fontSize * 0.18)) : st.outline ? Math.max(1, Math.round(fontSize * 0.09)) : 0;
   const shadow = st.box ? 0 : Math.max(1, Math.round(fontSize * 0.04));
-  const align = st.position === 'top' ? 8 : st.position === 'middle' ? 5 : 2;
-  const marginV = Math.round(H * 0.06);
+  const anchor = subAnchor(st);
+  const align = anchor.top ? 8 : 2;
+  const marginV = Math.round((H * anchor.margin) / 100);
   const marginH = Math.round(W * 0.05);
   const font = (o.font || 'Arial').replace(/[,\r\n]/g, ' ');
   const styles = doc.speakers.map((s) => {

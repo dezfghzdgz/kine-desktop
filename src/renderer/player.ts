@@ -485,7 +485,25 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   const stageChrome = [stagePrev, stageNext, stageTop, fullscreenBtn, controls];
   const stage = h('div', { class: 'player-stage' }, video, pipBg, pipWrap, camWrap, shadeLeft, shadeRight, cropWin, overlayLayer, ...stageChrome);
   // Titulky: záložka v úpravách + náhled přes video (jen při úpravách).
-  const subsPane = edit?.subs ? createSubsPane({ t, api: edit.subs, video, stage, onChange: () => refreshButtons() }) : null;
+  /**
+   * Obraz výsledku pro náhled titulků, když se klip ukládá na výšku: okno výřezu 9:16, u rozmazaného
+   * pozadí pruh 9:16 přes celou výšku obrazu. Titulky se v něm zmenší a zalomí stejně jako ve výsledku.
+   */
+  const subsFrame = (): { left: number; top: number; width: number; height: number } | null => {
+    if (!editing || !vertical) return null;
+    if (vertical !== 'blur' && !cropWin.classList.contains('hidden')) {
+      const r = cropWin.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return { left: r.left, top: r.top, width: r.width, height: r.height };
+    }
+    const vr = video.getBoundingClientRect();
+    const vw = video.videoWidth || 16;
+    const vh = video.videoHeight || 9;
+    const scale = Math.min(vr.width / vw, vr.height / vh);
+    const height = vh * scale;
+    const width = (height * 9) / 16;
+    return { left: vr.left + (vr.width - width) / 2, top: vr.top + (vr.height - height) / 2, width, height };
+  };
+  const subsPane = edit?.subs ? createSubsPane({ t, api: edit.subs, video, stage, onChange: () => refreshButtons(), frame: subsFrame }) : null;
   // Plocha se při přepnutí klipu skládá znovu z `stageChrome` - vrstva titulků musí být v něm
   // (před ovládáním, ať leží pod ním).
   if (subsPane) {
@@ -2487,6 +2505,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     tabBtns.sound.disabled = gif;
     tabBtns.overlays.disabled = gif;
     tabBtns.subs.disabled = gif;
+    // Náhled titulků sleduje formát (na výšku jsou ve výřezu a menší).
+    subsPane?.refresh();
     if (gif && editTab !== 'format') setEditTab('format');
     overlaysRow.classList.toggle('hidden', gif || editTab !== 'overlays');
     cameraRow.classList.toggle('hidden', gif || !clip.camera);

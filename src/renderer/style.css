@@ -642,9 +642,9 @@ body.player-pseudo-full .overlay, body.player-pseudo-full .player-box { transfor
 .subs-chip .subs-color::-webkit-color-swatch { border: 1px solid rgba(255, 255, 255, 0.25); border-radius: 50%; }
 .subs-chip .subs-name { width: 96px; min-height: 0; padding: 2px 4px; border: 0; background: transparent; box-shadow: none; font-size: 12px; }
 .subs-chip .subs-name:focus { outline: 1px solid var(--brand); border-radius: 4px; }
-.subs-style .subs-size { width: 110px; margin: 0; }
+.subs-style .subs-size, .subs-style .subs-y { width: 110px; margin: 0; }
 .subs-style label.row, .trim-subs label.row, .ai-dialog label.row { flex-direction: row; }
-.subs-style select, .trim-subs .subs-people { width: auto; min-height: 0; padding: 4px 8px; }
+.subs-style select, .trim-subs .subs-people, .trim-subs .subs-language { width: auto; min-height: 0; padding: 4px 8px; }
 .subs-list { display: flex; flex-direction: column; gap: 2px; max-height: 210px; overflow-y: auto; padding-right: 4px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding-block: 6px; }
 .subs-row { display: flex; align-items: center; gap: 6px; padding: 2px 4px; border-radius: 6px; }
 .subs-row.active { background: var(--brand-soft); }
@@ -657,9 +657,9 @@ body.player-pseudo-full .overlay, body.player-pseudo-full .player-box { transfor
 .subs-empty { padding: 8px 4px; }
 .subs-bar { display: inline-block; flex: 1; max-width: 320px; height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
 .subs-bar > i { display: block; height: 100%; width: 0; background: var(--brand); transition: width 300ms var(--ease); }
-.subs-layer { position: absolute; z-index: 4; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 0.15em; box-sizing: border-box; line-height: 1.2; font-weight: 700; font-family: 'Segoe UI', Inter, system-ui, sans-serif; text-align: center; }
-.subs-layer[data-position='top'] { justify-content: flex-start; }
-.subs-layer[data-position='middle'] { justify-content: center; }
+.subs-layer { position: absolute; z-index: 4; pointer-events: none; display: flex; flex-direction: column-reverse; align-items: center; justify-content: flex-start; gap: 0.15em; box-sizing: border-box; line-height: 1.2; font-weight: 700; font-family: 'Segoe UI', Inter, system-ui, sans-serif; text-align: center; }
+/* Víc řádků naráz (lidi mluví přes sebe): dole se skládají odspodu nahoru, nahoře odshora dolů - stejně jako ve vypáleném výsledku. */
+.subs-layer[data-anchor='top'] { flex-direction: column; }
 .subs-line { max-width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; text-shadow: 0 0.04em 0.08em rgba(0, 0, 0, 0.6); }
 .subs-line.outline { text-shadow: -0.06em -0.06em 0 #000, 0.06em -0.06em 0 #000, -0.06em 0.06em 0 #000, 0.06em 0.06em 0 #000, 0 0.08em 0.1em rgba(0, 0, 0, 0.6); }
 .subs-line.box { background: rgba(0, 0, 0, 0.6); padding: 0.1em 0.4em; border-radius: 0.15em; text-shadow: none; }

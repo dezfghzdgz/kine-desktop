@@ -2,7 +2,7 @@
 // rozdělení hlasů do skupin, složení dokumentu z rozpoznané řeči. Text se nikdy neupravuje.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { activeLines, assColor, assText, assTime, buildAss, clusterVoices, cosine, centroid, displayText, matchVoices, sanitizeSubtitleDoc, shiftSubtitleDoc, DEFAULT_SUB_STYLE } from '../dist/esm/subtitles.js';
+import { activeLines, assColor, assText, assTime, buildAss, clusterVoices, cosine, centroid, displayText, matchVoices, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subAnchor, subFontPx, DEFAULT_SUB_STYLE } from '../dist/esm/subtitles.js';
 import { buildSubtitleDoc, distributeText, groupRanges, isNotSpeech, speechLanguageOf, speechTracksFor, splitLongSegment, SPEECH_MODELS } from '../dist/esm/speech.js';
 
 const doc = () => ({
@@ -35,7 +35,7 @@ test('dokument: neznámá pole pryč, řádky podle času, cizí mluvčí na pos
   });
   assert.deepEqual(clean.lines.map((l) => [l.text, l.speaker]), [['první', 'me'], ['druhý', 'others']]);
   assert.deepEqual(clean.speakers.map((s) => [s.id, s.name, s.color]), [['me', 'Hráč', '#ffffff'], ['others', '', '#aabbcc']]);
-  assert.deepEqual(clean.style, { size: 10, position: 'bottom', outline: true, box: false, uppercase: false, names: false });
+  assert.deepEqual(clean.style, { size: 10, y: 94, outline: true, box: false, uppercase: false, names: false });
   assert.equal(clean.burn, false);
   assert.equal(sanitizeSubtitleDoc({ lines: 'ne' }), null);
   assert.equal(sanitizeSubtitleDoc(null), null);
@@ -79,8 +79,31 @@ test('ASS: barva na mluvčího, časy, žádné vlastní značky z textu', () =>
   assert.equal(displayText({ ...d, style: { ...d.style, names: false, uppercase: true } }, d.lines[0]), 'POČKEJ, JEŠTĚ NE');
   // Podklad pod textem a poloha nahoře.
   d.style.box = true;
-  d.style.position = 'top';
+  d.style.y = 6;
   assert.match(buildAss(d, { width: 1080, height: 1920, font: 'Arial' }), /,3,\d+,0,8,54,54,115,1\n/);
+});
+
+test('poloha a velikost: posuvník 4-96 %, starší "nahoře / uprostřed / dole", na výšku menší písmo', () => {
+  // Starší titulky (0.19.0) měly jen tři polohy.
+  assert.equal(sanitizeSubStyle({ position: 'top' }).y, 6);
+  assert.equal(sanitizeSubStyle({ position: 'middle' }).y, 50);
+  assert.equal(sanitizeSubStyle({ position: 'bottom' }).y, 94);
+  assert.equal(sanitizeSubStyle({ y: 30, position: 'bottom' }).y, 30, 'nová poloha má přednost');
+  assert.equal(sanitizeSubStyle({ y: 500 }).y, 96);
+  assert.equal(sanitizeSubStyle({ y: -3 }).y, 4);
+  // Nad polovinou drží horní okraj, od poloviny spodní.
+  assert.deepEqual(subAnchor({ y: 10 }), { top: true, margin: 10 });
+  assert.deepEqual(subAnchor({ y: 80 }), { top: false, margin: 20 });
+  // Na šířku jako dřív (z výšky), na výšku z šířky - řádek se musí vejít.
+  assert.equal(subFontPx(1920, 1080, 5.5), 59);
+  assert.equal(subFontPx(1080, 1920, 5.5), 45);
+  assert.equal(subFontPx(450, 800, 5.5), 19);
+  const d = sanitizeSubtitleDoc(doc());
+  d.style.y = 70;
+  const wide = buildAss(d, { width: 1920, height: 1080, font: 'Arial' });
+  const tall = buildAss(d, { width: 1080, height: 1920, font: 'Arial' });
+  assert.match(wide, /Style: s_me,Arial,59,.*,2,96,96,324,1\n/);
+  assert.match(tall, /Style: s_me,Arial,45,.*,2,54,54,576,1\n/);
 });
 
 test('hlasy: dva lidi se rozdělí, šum zůstane stranou, počet lidí jde vynutit', () => {
@@ -172,9 +195,12 @@ test('stopy klipu a jazyk řeči', () => {
   assert.deepEqual(speechTracksFor(['mix', 'game', 'mic']), [{ kind: 'mic', index: 2, voices: false }, { kind: 'game', index: 1, voices: true }]);
   assert.deepEqual(speechTracksFor(['mix', 'game', 'mic', 'chat']).map((t) => [t.kind, t.index]), [['mic', 2], ['game', 3]]);
   assert.deepEqual(speechTracksFor(undefined), [{ kind: 'mix', index: 0, voices: true }]);
-  assert.equal(speechLanguageOf('app', 'cs'), 'cs');
-  assert.equal(speechLanguageOf('de', 'cs'), 'de');
-  assert.equal(speechLanguageOf('xx', 'yy'), 'en');
+  // Jazyk se pozná z řeči; ručně jde vybrat jen známý. Starší "podle appky" = poznat z řeči.
+  assert.equal(speechLanguageOf('auto'), 'auto');
+  assert.equal(speechLanguageOf('app'), 'auto');
+  assert.equal(speechLanguageOf('de'), 'de');
+  assert.equal(speechLanguageOf('xx'), 'auto');
+  assert.equal(speechLanguageOf(undefined), 'auto');
   // Adresy modelů jen z vydání projektu na GitHubu a s otiskem.
   for (const spec of Object.values(SPEECH_MODELS)) {
     assert.match(spec.url, /^https:\/\/github\.com\/k2-fsa\/sherpa-onnx\/releases\/download\//);

@@ -8,7 +8,7 @@
 import type { Clip } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import type { SpeechStatus } from '../shared/speech';
-import { SUB_COLORS, SUB_MAX_LINES, activeLines, displayText, sanitizeSubtitleDoc, type SubLine, type SubPosition, type SubtitleDoc } from '../shared/subtitles';
+import { DEFAULT_SUB_STYLE, SUB_COLORS, SUB_MAX_LINES, activeLines, displayText, sanitizeSubtitleDoc, subAnchor, subFontPx, type SubLine, type SubtitleDoc } from '../shared/subtitles';
 import { clear, errorText, h } from './ui';
 import { icon } from './icons';
 
@@ -23,6 +23,8 @@ export type SubsApi = {
   generate: (id: string, opts: { people: number | null }) => Promise<SubtitleDoc>;
   cancel: () => Promise<unknown>;
   onProgress: (cb: (p: { id: string; percent: number }) => void) => () => void;
+  /** Jazyk řeči: 'auto' = poznat z nahrávky, nebo kód jazyka. Bez tohohle výběr v záložce není. */
+  language?: { get: () => string; set: (value: string) => void; options: () => { value: string; label: string }[] };
 };
 
 export type SubsPane = {
@@ -48,7 +50,15 @@ const fmtTime = (s: number): string => {
   return `${m}:${rest.toFixed(1).padStart(4, '0')}`;
 };
 
-export function createSubsPane(deps: { t: T; api: SubsApi; video: HTMLVideoElement; stage: HTMLElement; onChange: () => void }): SubsPane {
+export function createSubsPane(deps: {
+  t: T;
+  api: SubsApi;
+  video: HTMLVideoElement;
+  stage: HTMLElement;
+  onChange: () => void;
+  /** Kde na obrazovce leží obraz výsledku, když je jiný než celé video (výřez 9:16); null = celé video. */
+  frame?: () => { left: number; top: number; width: number; height: number } | null;
+}): SubsPane {
   const { t, api, video, stage } = deps;
   let clip: Clip | null = null;
   let doc: SubtitleDoc | null = null;
@@ -93,23 +103,35 @@ export function createSubsPane(deps: { t: T; api: SubsApi; video: HTMLVideoEleme
 
   // ---- náhled přes video -----------------------------------------------------------------------
   function layout(): void {
-    // Kde v ploše leží samotný obraz: prvek videa (pod ním je v ploše ještě ovládání) a v něm
-    // obraz se zachovaným poměrem stran.
+    // Kde v ploše leží obraz výsledku: prvek videa (pod ním je v ploše ještě ovládání) a v něm
+    // obraz se zachovaným poměrem stran - nebo výřez na výšku, když se klip ukládá jako 9:16.
     const sr = stage.getBoundingClientRect();
     const vr = video.getBoundingClientRect();
     if (!vr.width || !vr.height) return;
-    const vw = video.videoWidth || 16;
-    const vh = video.videoHeight || 9;
-    const scale = Math.min(vr.width / vw, vr.height / vh);
-    const w = vw * scale;
-    const hh = vh * scale;
-    layer.style.left = `${vr.left - sr.left + (vr.width - w) / 2}px`;
-    layer.style.top = `${vr.top - sr.top + (vr.height - hh) / 2}px`;
-    layer.style.width = `${w}px`;
-    layer.style.height = `${hh}px`;
-    layer.style.fontSize = `${Math.max(8, (hh * (doc?.style.size ?? 5.5)) / 100)}px`;
-    // Okraje jako ve vypáleném výsledku (6 % výšky, 5 % šířky obrazu) - v CSS by se procenta brala ze šířky plochy.
-    layer.style.padding = `${hh * 0.06}px ${w * 0.05}px`;
+    let rect: { left: number; top: number; width: number; height: number } | null = null;
+    try {
+      rect = deps.frame?.() ?? null;
+    } catch {
+      rect = null;
+    }
+    if (!rect || !rect.width || !rect.height) {
+      const vw = video.videoWidth || 16;
+      const vh = video.videoHeight || 9;
+      const scale = Math.min(vr.width / vw, vr.height / vh);
+      rect = { left: vr.left + (vr.width - vw * scale) / 2, top: vr.top + (vr.height - vh * scale) / 2, width: vw * scale, height: vh * scale };
+    }
+    const style = doc?.style ?? DEFAULT_SUB_STYLE;
+    const anchor = subAnchor(style);
+    layer.style.left = `${rect.left - sr.left}px`;
+    layer.style.top = `${rect.top - sr.top}px`;
+    layer.style.width = `${rect.width}px`;
+    layer.style.height = `${rect.height}px`;
+    layer.style.fontSize = `${subFontPx(rect.width, rect.height, style.size)}px`;
+    // Okraje jako ve vypáleném výsledku: 5 % šířky po stranách, svisle podle polohy.
+    const side = rect.width * 0.05;
+    const edge = (rect.height * anchor.margin) / 100;
+    layer.style.padding = anchor.top ? `${edge}px ${side}px 0` : `0 ${side}px ${edge}px`;
+    layer.dataset.anchor = anchor.top ? 'top' : 'bottom';
   }
   function paint(force = false): void {
     if (destroyed) return;
@@ -123,7 +145,6 @@ export function createSubsPane(deps: { t: T; api: SubsApi; video: HTMLVideoEleme
     for (const [id, row] of rows) row.classList.toggle('active', active.some((l) => l.id === id));
     if (!doc || active.length === 0) return;
     const st = doc.style;
-    layer.dataset.position = st.position;
     for (const line of active) {
       const speaker = doc.speakers.find((s) => s.id === line.speaker);
       layer.append(h('div', { class: `subs-line${st.outline ? ' outline' : ''}${st.box ? ' box' : ''}`, style: `color:${speaker?.color ?? '#fff'}` }, displayText(doc, line)));
@@ -290,16 +311,9 @@ export function createSubsPane(deps: { t: T; api: SubsApi; video: HTMLVideoEleme
       d.style.size = Number(size.value);
       changed();
     });
-    const position = h('select', { class: 'subs-position' }) as HTMLSelectElement;
-    const positions: { value: SubPosition; key: Key }[] = [
-      { value: 'bottom', key: 'subsPosBottom' },
-      { value: 'middle', key: 'subsPosMiddle' },
-      { value: 'top', key: 'subsPosTop' },
-    ];
-    for (const { value, key } of positions) position.append(h('option', { value }, t(key)));
-    position.value = d.style.position;
-    position.addEventListener('change', () => {
-      d.style.position = position.value as SubPosition;
+    const position = h('input', { type: 'range', class: 'subs-y', min: '4', max: '96', step: '1', value: String(d.style.y) }) as HTMLInputElement;
+    position.addEventListener('input', () => {
+      d.style.y = Number(position.value);
       changed();
     });
     const toggle = (cls: string, label: Key, get: () => boolean, set: (v: boolean) => void) => {
@@ -386,11 +400,22 @@ export function createSubsPane(deps: { t: T; api: SubsApi; video: HTMLVideoEleme
       renderProgress();
       return;
     }
+    const langApi = api.language;
+    let langLabel: HTMLElement | null = null;
+    if (langApi) {
+      const lang = h('select', { class: 'subs-language' }) as HTMLSelectElement;
+      for (const o of langApi.options()) lang.append(h('option', { value: o.value }, o.label));
+      lang.value = langApi.get();
+      lang.addEventListener('change', () => langApi.set(lang.value));
+      langLabel = h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('subsLanguage')), lang);
+    }
     el.append(
+      ...(clip?.subsBurned ? [h('div', { class: 'hint subs-burned' }, t('subsAlreadyBurned'))] : []),
       h(
         'div',
         { class: 'row', style: 'gap:12px;align-items:center;flex-wrap:wrap' },
         h('button', { class: 'small subs-create', onclick: () => void start() }, icon('sparkle', 14), missing ? t('subsCreateDownload', { size: missing }) : t('subsCreate')),
+        langLabel,
         h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('subsPeople')), select)
       ),
       ...(error ? [h('div', { class: 'hint subs-error', style: 'color:var(--danger)' }, error)] : []),

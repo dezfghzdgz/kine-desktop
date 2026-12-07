@@ -83,12 +83,13 @@ export function readWav(file: string): { samples: Float32Array; sampleRate: numb
 }
 
 function getRecognizer(so: Sherpa, m: RunMessage): Recognizer {
-  const key = [m.models.encoder, m.models.decoder, m.language, m.threads].join('|');
+  // Jazyk se nastavuje u každého kusu zvlášť (decode), ne tady - jeden model v paměti pro všechny jazyky.
+  const key = [m.models.encoder, m.models.decoder, m.threads].join('|');
   if (recognizer?.key === key) return recognizer.rec;
   const rec = new so.OfflineRecognizer({
     featConfig: { sampleRate: SPEECH_SAMPLE_RATE, featureDim: 80 },
     modelConfig: {
-      whisper: { encoder: m.models.encoder, decoder: m.models.decoder, language: m.language, task: 'transcribe' },
+      whisper: { encoder: m.models.encoder, decoder: m.models.decoder, language: '', task: 'transcribe' },
       tokens: m.models.tokens,
       numThreads: m.threads,
       provider: 'cpu',
@@ -150,7 +151,49 @@ function voiceprint(ext: Extractor, samples: Float32Array): number[] | null {
   return Array.from(e, (v) => Math.round((v / norm) * 1e4) / 1e4);
 }
 
-async function run(m: RunMessage): Promise<SpeechTrackResult[]> {
+type Group = { track: number; ranges: { start: number; end: number }[]; samples: Float32Array; seconds: number; text?: string; lang?: string };
+
+/** Jeden průchod modelem: `language` null = ať jazyk pozná model sám (vrátí ho v `lang`). */
+function decode(rec: Recognizer, samples: Float32Array, language: string | null): { text: string; lang: string } {
+  const st = rec.createStream();
+  try {
+    // Výchozích 6 slovních dílků za vteřinu rychlou řeč usekne uprostřed věty.
+    st.setOption?.('max_tokens_per_second', '25');
+    if (language) st.setOption?.('language', language);
+  } catch {
+    // starší knihovna volby nezná - přepíše se s výchozí mezí a jazyk pozná sama
+  }
+  st.acceptWaveform({ sampleRate: SPEECH_SAMPLE_RATE, samples });
+  rec.decode(st);
+  const r = rec.getResult(st) as { text?: string; lang?: string };
+  const lang = String(r.lang ?? '').replace(/[^a-z]/gi, '').toLowerCase();
+  return { text: String(r.text ?? '').trim(), lang: /^[a-z]{2,3}$/.test(lang) ? lang : '' };
+}
+
+/**
+ * Jakým jazykem se v nahrávce mluví: model to pozná z nejdelších souvislých kusů řeči (mikrofon
+ * má přednost - je čistý), hlasuje se podle délky. Při nerozhodném výsledku rozhodne jazyk appky.
+ */
+function detectLanguage(rec: Recognizer, groups: Group[], kinds: string[], hint: string): string {
+  const candidates = [...groups].sort((a, b) => Number(kinds[b.track] === 'mic') - Number(kinds[a.track] === 'mic') || b.seconds - a.seconds).slice(0, 3);
+  const votes = new Map<string, number>();
+  let total = 0;
+  for (const g of candidates) {
+    const r = decode(rec, g.samples, null);
+    g.text = r.text;
+    g.lang = r.lang;
+    if (!r.lang) continue;
+    votes.set(r.lang, (votes.get(r.lang) ?? 0) + g.seconds);
+    total += g.seconds;
+  }
+  let best = '';
+  for (const [lang, weight] of votes) if (!best || weight > (votes.get(best) ?? 0)) best = lang;
+  if (!best) return hint || 'en';
+  if (hint && hint !== best && (votes.get(hint) ?? 0) >= total * 0.4) return hint;
+  return best;
+}
+
+async function run(m: RunMessage): Promise<{ tracks: SpeechTrackResult[]; language: string }> {
   const so = load(m.nativeDir);
   const rec = getRecognizer(so, m);
   const sr = SPEECH_SAMPLE_RATE;
@@ -163,20 +206,20 @@ async function run(m: RunMessage): Promise<SpeechTrackResult[]> {
   const total = plan.reduce((sum, p) => sum + p.ranges.length, 0);
   let done = 0;
   post({ type: 'progress', id: m.id, done, total });
-  const out: SpeechTrackResult[] = [];
-  for (const p of plan) {
-    const ext = p.voices ? getExtractor(so, m) : null;
-    const segments: SpeechSegment[] = [];
-    const gap = new Float32Array(Math.round(SPEECH_GROUP_GAP * sr));
-    // Několik úseků řeči za sebou se přepisuje najednou (s krátkým tichem mezi nimi): model
-    // tak slyší víc slov pohromadě a rozumí líp, než když dostane každý výkřik zvlášť.
-    for (const group of groupRanges(p.ranges, sr)) {
+  // Několik úseků řeči za sebou se přepisuje najednou (s krátkým tichem mezi nimi): model
+  // tak slyší víc slov pohromadě a rozumí líp, než když dostane každý výkřik zvlášť.
+  const gap = new Float32Array(Math.round(SPEECH_GROUP_GAP * sr));
+  const groups: Group[] = [];
+  plan.forEach((p, track) => {
+    for (const ranges of groupRanges(p.ranges, sr)) {
       const pieces: Float32Array[] = [];
-      for (const r of group) {
+      let seconds = 0;
+      for (const r of ranges) {
         // Kousek zvuku před a za úsekem: hlídání řeči ořezává těsně a model by spolkl krajní slova.
         const from = Math.max(0, r.start - Math.round(0.15 * sr));
         const to = Math.min(p.samples.length, r.end + Math.round(0.2 * sr));
         pieces.push(p.samples.subarray(from, to), gap);
+        seconds += (r.end - r.start) / sr;
       }
       const joined = new Float32Array(pieces.reduce((sum, x) => sum + x.length, 0));
       let at = 0;
@@ -184,31 +227,30 @@ async function run(m: RunMessage): Promise<SpeechTrackResult[]> {
         joined.set(piece, at);
         at += piece.length;
       }
-      const st = rec.createStream();
-      try {
-        // Výchozích 6 slovních dílků za vteřinu rychlou řeč usekne uprostřed věty.
-        st.setOption?.('max_tokens_per_second', '25');
-      } catch {
-        // starší knihovna volbu nezná - přepíše se s výchozí mezí
-      }
-      st.acceptWaveform({ sampleRate: sr, samples: joined });
-      rec.decode(st);
-      const text = String(rec.getResult(st).text ?? '').trim();
-      const texts = distributeText(text, group.map((r) => (r.end - r.start) / sr));
-      group.forEach((r, i) => {
-        const part = texts[i] ?? '';
-        const seconds = (r.end - r.start) / sr;
-        const seg: SpeechSegment = { t0: Math.round((m.offset + r.start / sr) * 100) / 100, t1: Math.round((m.offset + r.end / sr) * 100) / 100, text: part };
-        if (ext && part && seconds >= SPEECH_VOICE_MIN_SECONDS) seg.emb = voiceprint(ext, p.samples.subarray(r.start, r.end));
-        if (part) segments.push(seg);
-      });
-      done += group.length;
-      post({ type: 'progress', id: m.id, done, total });
-      await breathe();
+      groups.push({ track, ranges, samples: joined, seconds });
     }
-    out.push({ kind: p.kind, segments });
+  });
+  const language = m.language && m.language !== 'auto' ? m.language : detectLanguage(rec, groups, plan.map((p) => p.kind), m.hint ?? '');
+  await breathe();
+  const out: SpeechTrackResult[] = plan.map((p) => ({ kind: p.kind, segments: [] }));
+  for (const g of groups) {
+    const p = plan[g.track];
+    const ext = p.voices ? getExtractor(so, m) : null;
+    // Kus přepsaný už při zjišťování jazyka (a ve správném jazyce) se podruhé nepřepisuje.
+    const text = g.text !== undefined && g.lang === language ? g.text : decode(rec, g.samples, language).text;
+    const texts = distributeText(text, g.ranges.map((r) => (r.end - r.start) / sr));
+    g.ranges.forEach((r, i) => {
+      const part = texts[i] ?? '';
+      const seconds = (r.end - r.start) / sr;
+      const seg: SpeechSegment = { t0: Math.round((m.offset + r.start / sr) * 100) / 100, t1: Math.round((m.offset + r.end / sr) * 100) / 100, text: part };
+      if (ext && part && seconds >= SPEECH_VOICE_MIN_SECONDS) seg.emb = voiceprint(ext, p.samples.subarray(r.start, r.end));
+      if (part) out[g.track].segments.push(seg);
+    });
+    done += g.ranges.length;
+    post({ type: 'progress', id: m.id, done, total });
+    await breathe();
   }
-  return out;
+  return { tracks: out, language };
 }
 
 /**
@@ -280,7 +322,7 @@ function onMessage(m: InMessage): void {
     if (busy) return post({ type: 'error', id: m.id, message: 'busy' });
     busy = true;
     run(m)
-      .then((tracks) => post({ type: 'result', id: m.id, tracks }))
+      .then((r) => post({ type: 'result', id: m.id, tracks: r.tracks, language: r.language }))
       .catch((e: Error) => post({ type: 'error', id: m.id, message: String(e?.message ?? e).slice(0, 500) }))
       .finally(() => {
         busy = false;

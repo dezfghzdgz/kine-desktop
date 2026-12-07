@@ -60,12 +60,15 @@ export const SPEECH_MODELS: Record<SpeechModelId, SpeechModelSpec> = {
 export const SPEECH_MODEL_ORDER: SpeechModelId[] = ['vad', 'speaker', 'asr'];
 export const SPEECH_DOWNLOAD_BYTES = SPEECH_MODEL_ORDER.reduce((sum, id) => sum + SPEECH_MODELS[id].bytes, 0);
 
-/** Jazyky, které jdou vybrat (kód Whisperu); 'app' = jazyk appky. */
+/** Jazyky, které jdou vybrat ručně (kód Whisperu). Výchozí je 'auto' - jazyk se pozná z řeči. */
 export const SPEECH_LANGUAGES = ['cs', 'sk', 'en', 'de', 'pl', 'es', 'fr', 'uk'] as const;
 export type SpeechLanguage = (typeof SPEECH_LANGUAGES)[number];
-export function speechLanguageOf(setting: unknown, appLanguage: string): SpeechLanguage {
-  const pick = (v: unknown) => (SPEECH_LANGUAGES as readonly string[]).includes(String(v)) ? (String(v) as SpeechLanguage) : null;
-  return pick(setting) ?? pick(appLanguage) ?? 'en';
+/**
+ * Nastavení jazyka řeči -> 'auto' nebo kód jazyka. Starší hodnota 'app' (jazyk appky) se bere
+ * jako 'auto': appka v angličtině přepisovala česky mluvené klipy anglicky.
+ */
+export function speechLanguageOf(setting: unknown): SpeechLanguage | 'auto' {
+  return (SPEECH_LANGUAGES as readonly string[]).includes(String(setting)) ? (String(setting) as SpeechLanguage) : 'auto';
 }
 
 export type SpeechStatus = {
@@ -90,7 +93,10 @@ export type SpeechRunMessage = {
   /** Soubory WAV 16 kHz mono; `offset` = kde kus v klipu začíná (sekundy). */
   tracks: { kind: SpeechTrackKind; wav: string; voices: boolean }[];
   offset: number;
+  /** Kód jazyka (cs, en...), nebo 'auto' = poznat z řeči. */
   language: string;
+  /** Jazyk appky - rozhodne, když rozpoznání jazyka vyjde nerozhodně. */
+  hint?: string;
   threads: number;
 };
 /** Rozbalit archiv modelu: jen soubory `files` (cesty uvnitř archivu) do složky `dir`. */
@@ -100,7 +106,7 @@ export type SpeechOutMessage =
   | { type: 'ready' }
   | { type: 'extracted'; id: string }
   | { type: 'progress'; id: string; done: number; total: number }
-  | { type: 'result'; id: string; tracks: SpeechTrackResult[] }
+  | { type: 'result'; id: string; tracks: SpeechTrackResult[]; language?: string }
   | { type: 'error'; id: string; message: string };
 
 // ---- z rozpoznané řeči dokument titulků --------------------------------------------------------

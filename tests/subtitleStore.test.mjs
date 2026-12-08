@@ -86,7 +86,7 @@ test('úklid titulků smazaných klipů a poškozený soubor', () => {
 
 test('uložení z okna: zvuky pro plán sestřihu a verze zůstanou, sáhnutí na řádky = ručně upraveno', () => {
   const { s } = store();
-  const made = { ...doc(), engine: 2, events: [{ t0: 6, t1: 8, kind: 'laugh' }] };
+  const made = { ...doc(), engine: 2, events: [{ t0: 6, t1: 8, kind: 'laugh' }], scenes: [{ t0: 0, t1: 4, text: 'clutch round', interest: 3 }] };
   s.put(ID, made, { s1: print(0) });
   assert.equal(s.get(ID).edited, undefined);
   // Okno pošle dokument bez událostí a verze (starší okno je nezná) a změní jen vzhled.
@@ -95,6 +95,7 @@ test('uložení z okna: zvuky pro plán sestřihu a verze zůstanou, sáhnutí n
   const afterStyle = s.save(ID, styled);
   assert.deepEqual(afterStyle.events, [{ t0: 6, t1: 8, kind: 'laugh' }]);
   assert.equal(afterStyle.engine, 2);
+  assert.deepEqual(afterStyle.scenes, [{ t0: 0, t1: 4, text: 'clutch round', interest: 3 }], 'popis dění od Kine AI Pro zůstane');
   assert.equal(afterStyle.edited, undefined, 'změna vzhledu není úprava textu');
   // Oprava textu: od teď jsou titulky "ručně upravené" a samy se už nepřepíšou; značka drží i po dalším uložení.
   const fixed = doc();
@@ -103,4 +104,5 @@ test('uložení z okna: zvuky pro plán sestřihu a verze zůstanou, sáhnutí n
   assert.equal(s.save(ID, fixed).edited, true);
   assert.equal(s.get(ID).lines[0].text, 'ahoj všem');
   assert.equal(s.get(ID).events.length, 1);
+  assert.equal(s.get(ID).scenes.length, 1);
 });

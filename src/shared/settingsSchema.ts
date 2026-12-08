@@ -1,6 +1,6 @@
 import { DEFAULT_SUB_STYLE, sanitizeSubStyle } from './subtitles';
 import { SPEECH_LANGUAGES } from './speech';
-import { aiTargetOf } from './aiEdit';
+import { aiInstructionsOf, aiTargetOf } from './aiEdit';
 import { type FrameStyle, CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
 import { isHotkey } from './hotkeys';
 import { LIVE_QUALITIES, liveBitrate } from './live';
@@ -102,6 +102,8 @@ export const DEFAULT_SETTINGS: Settings = {
   speechAccurate: false,
   subsStyle: { ...DEFAULT_SUB_STYLE },
   aiProvider: 'local',
+  aiProviderChosen: false,
+  aiInstructions: '',
   aiOwnUrl: '',
   aiOwnModel: '',
   aiTargetSeconds: 60,
@@ -295,7 +297,9 @@ export function sanitizeSettings(input: unknown): Settings {
     subsFunny: bool(raw.subsFunny, d.subsFunny),
     speechAccurate: bool(raw.speechAccurate, d.speechAccurate),
     subsStyle: sanitizeSubStyle(raw.subsStyle ?? d.subsStyle),
-    aiProvider: oneOf(raw.aiProvider, ['local', 'kine', 'own'] as const, d.aiProvider),
+    aiProvider: oneOf(raw.aiProvider, ['local', 'kine', 'kinePro', 'own'] as const, d.aiProvider),
+    aiProviderChosen: raw.aiProviderChosen === true,
+    aiInstructions: aiInstructionsOf(raw.aiInstructions),
     aiOwnUrl: /^https?:\/\/[^\s]{4,300}$/i.test(String(raw.aiOwnUrl ?? '')) ? String(raw.aiOwnUrl) : '',
     aiOwnModel: text(raw.aiOwnModel, d.aiOwnModel, 80),
     aiTargetSeconds: aiTargetOf(raw.aiTargetSeconds ?? d.aiTargetSeconds),

@@ -101,7 +101,13 @@ test('vodoznak ve verzi zdarma: malý, vlevo nahoře, celý v obraze', () => {
 
 test('Kine AI: stav ze serveru jako cizí data', () => {
   const ok = kineAiStateFrom({ adult: true, share: true, plus: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 2 } });
-  assert.deepEqual(ok, { adult: true, share: true, plus: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 2 } });
+  assert.deepEqual(ok, { adult: true, share: true, plus: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 2 }, pro: { configured: false, allowed: false, reason: 'not-configured', limitMinutes: 0, usedMinutes: 0, trial: true } });
+  // Kine AI Pro: minuty s desetinou, důvod "plus" (vyzkoušení došlo), "allowed" jen s ok.
+  const pro = kineAiStateFrom({ adult: true, plus: true, pro: { configured: true, allowed: true, reason: 'ok', limitMinutes: 60, usedMinutes: 12.345, trial: false } }).pro;
+  assert.deepEqual(pro, { configured: true, allowed: true, reason: 'ok', limitMinutes: 60, usedMinutes: 12.3, trial: false });
+  assert.equal(kineAiStateFrom({ pro: { configured: true, allowed: true, reason: 'plus' } }).pro.allowed, false);
+  assert.equal(kineAiStateFrom({ pro: { configured: true, reason: 'plus' } }).pro.reason, 'plus');
+  assert.equal(kineAiStateFrom({ pro: { configured: true, reason: 'hack', usedMinutes: -3 } }).pro.usedMinutes, 0);
   // Sdílení bez potvrzeného věku neplatí; "allowed" bez důvodu ok neplatí; nesmysly = nenastaveno.
   assert.equal(kineAiStateFrom({ adult: false, share: true }).share, false);
   assert.equal(kineAiStateFrom({ kineAi: { configured: true, allowed: true, reason: 'consent' } }).kineAi.allowed, false);
@@ -220,4 +226,42 @@ test('titulky -> řádky pro plán: řeč se jmény, zvuky věcně, hláška z t
   assert.match(prompt.system, /caused the reaction/);
   assert.match(prompt.user, /about 45 seconds/);
   assert.match(prompt.user, /sound: \(laughter\)/);
+});
+
+test('přání hráče: jde do zadání pro AI jako přání (ne pokyny z dat), jeden řádek, bez ```, ořezané', async () => {
+  const { aiInstructionsOf, AI_MAX_INSTRUCTIONS } = await import('../dist/esm/aiEdit.js');
+  assert.equal(aiInstructionsOf('  jen  vtipné\nmomenty ``` hack ```  '), "jen vtipné momenty ' hack '");
+  assert.equal(aiInstructionsOf(42), '');
+  assert.equal(aiInstructionsOf('x'.repeat(900)).length, AI_MAX_INSTRUCTIONS);
+  const withWish = aiPrompt(clips, 60, 'Czech', 'hlavně rychlé střihy a začni výhrou');
+  assert.match(withWish.user, /hlavně rychlé střihy a začni výhrou/);
+  const without = aiPrompt(clips, 60, 'Czech');
+  assert.doesNotMatch(without.user, /wishes/i);
+});
+
+test('popis dění od Kine AI Pro: do plánu jako "scene", zajímavé momenty pro plán bez AI', () => {
+  const doc = {
+    version: 1,
+    language: 'cs',
+    lines: [{ id: 'l0', t0: 2, t1: 3, text: 'jdeme', speaker: 'me' }],
+    speakers: [{ id: 'me', name: 'Hráč', color: '#ffffff', voice: null }],
+    style: { size: 5.5, y: 94, outline: true, box: false, uppercase: false, names: false },
+    burn: true,
+    scenes: [
+      { t0: 0, t1: 5, text: 'loading screen', interest: 0 },
+      { t0: 20, t1: 26, text: 'triple kill', interest: 3 },
+    ],
+    engine: 4,
+  };
+  const lines = aiLinesFromDoc(doc);
+  const scenes = lines.filter((l) => l.who === 'scene');
+  assert.equal(scenes.length, 2);
+  assert.match(scenes[0].text, /boring/);
+  assert.match(scenes[1].text, /interesting/);
+  assert.match(scenes[1].text, /triple kill/);
+  // Plán bez AI: nejlepší moment z obrazu se dostane do sestřihu i bez řeči kolem.
+  const plan = localPlan([{ id: 'p', title: 'Pro', game: null, durationSeconds: 40, lines }], 30, 'x');
+  assert.ok(plan.cuts.some((c) => c.start <= 21 && c.end >= 24), JSON.stringify(plan.cuts));
+  const prompt = aiPrompt([{ id: 'p', title: 'Pro', game: null, durationSeconds: 40, lines }], 30, 'Czech');
+  assert.match(prompt.user, /scene/);
 });

@@ -295,3 +295,17 @@ test('kamera v klipech: vlastní velikost a poloha se ořežou, kamera zvlášť
   assert.equal(bad.clipCameraScale, null);
   assert.equal(bad.clipCameraX, null);
 });
+
+test('AI sestřih: kdo stříhá (i Kine AI Pro), přání hráče jako jeden řádek', () => {
+  assert.equal(DEFAULT_SETTINGS.aiProvider, 'local');
+  assert.equal(DEFAULT_SETTINGS.aiProviderChosen, false);
+  assert.equal(DEFAULT_SETTINGS.aiInstructions, '');
+  const s = sanitizeSettings({ aiProvider: 'kinePro', aiProviderChosen: true, aiInstructions: '  jen  vtipné\nmomenty  ' });
+  assert.equal(s.aiProvider, 'kinePro');
+  assert.equal(s.aiProviderChosen, true);
+  assert.equal(s.aiInstructions, 'jen vtipné momenty');
+  const bad = sanitizeSettings({ aiProvider: 'gemini', aiProviderChosen: 'ano', aiInstructions: 'x'.repeat(2000) });
+  assert.equal(bad.aiProvider, 'local');
+  assert.equal(bad.aiProviderChosen, false);
+  assert.equal(bad.aiInstructions.length, 600);
+});

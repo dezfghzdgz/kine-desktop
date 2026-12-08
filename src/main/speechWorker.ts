@@ -47,6 +47,7 @@ import {
   type SpeechInMessage,
   type SpeechOutMessage,
   type SpeechPiece,
+  type SpeechRangesMessage,
   type SpeechRunMessage,
   type SpeechSegment,
   type SpeechTrackResult,
@@ -59,7 +60,7 @@ type RunMessage = SpeechRunMessage & {
   nativeDir: string;
 };
 type ExtractMessage = SpeechExtractMessage;
-type InMessage = RunMessage | ExtractMessage | Exclude<SpeechInMessage, SpeechRunMessage | SpeechExtractMessage>;
+type InMessage = RunMessage | ExtractMessage | (SpeechRangesMessage & { nativeDir: string }) | Exclude<SpeechInMessage, SpeechRunMessage | SpeechExtractMessage | SpeechRangesMessage>;
 
 type Stream = { acceptWaveform(o: { sampleRate: number; samples: Float32Array }): void; setOption?(key: string, value: string): void; inputFinished?(): void };
 type Recognizer = { createStream(): Stream; decode(s: Stream): void; getResult(s: Stream): { text?: string } };
@@ -327,6 +328,57 @@ function transcribeGroup(rec: Recognizer, samples: Float32Array, g: Group, langu
   return { lines, empty: g.pieces.map((_, i) => i).filter((i) => !filled.has(i)) };
 }
 
+/**
+ * Úseky řeči ve stopě (vzorky). V mikrofonu bez přeslechu: celé úseky, které jsou jen kamarád
+ * z reproduktorů, pryč; uvnitř zbylých se přeslech ztlumí (vrací i takhle upravené vzorky).
+ */
+function voiceRanges(so: Sherpa, vadModel: string, track: { kind: SpeechTrackResult['kind']; samples: Float32Array }, referenceEnvelope: ReturnType<typeof loudnessEnvelope> | null): { samples: Float32Array; ranges: Range[] } {
+  let samples = track.samples;
+  let ranges: Range[] = speechRanges(so, vadModel, samples);
+  if (track.kind === 'mic' && referenceEnvelope && ranges.length > 0) {
+    const envelope = loudnessEnvelope(samples);
+    const stats = ranges.map((r) => {
+      const a = Math.floor(r.start / ENVELOPE_HOP);
+      const b = Math.min(envelope.length, Math.floor(r.end / ENVELOPE_HOP));
+      let sum = 0;
+      for (let i = a; i < b; i++) sum += envelope[i] * envelope[i];
+      return { rms: b > a ? Math.sqrt(sum / (b - a)) : 0, match: envelopeMatch(envelope, referenceEnvelope, a, b) };
+    });
+    // Kopie stopy se ztlumeným přeslechem - hlídání řeči na ní pak úsek začne až tam, kde mluví hráč sám.
+    const flags = bleedFlags(stats);
+    const mask = bleedFrames(envelope, referenceEnvelope, ownVoiceLevel(stats));
+    if (mask.some((v) => v === 1)) {
+      samples = samples.slice();
+      for (let i = 0; i < mask.length; i++) if (mask[i]) samples.fill(0, i * ENVELOPE_HOP, (i + 1) * ENVELOPE_HOP);
+      const kept = ranges.filter((_, i) => !flags[i]);
+      // Po ztlumení se úseky hledají znovu, ale jen tam, kde byly předtím a nebyly celé přeslech.
+      ranges = speechRanges(so, vadModel, samples).filter((r) => kept.some((k) => Math.min(k.end, r.end) - Math.max(k.start, r.start) > (r.end - r.start) * 0.5));
+    } else ranges = ranges.filter((_, i) => !flags[i]);
+  }
+  return { samples, ranges };
+}
+
+/**
+ * Jen úseky řeči v každé stopě (Kine AI Pro: slova napíše Gemini, počítač dodá přesné časy a pozná,
+ * kdy mluví hráč do mikrofonu). Stačí malý model hlídání řeči - bez modelu přepisu.
+ */
+function rangesOnly(m: SpeechRangesMessage & { nativeDir: string }): { kind: SpeechTrackResult['kind']; ranges: { t0: number; t1: number }[] }[] {
+  const so = load(m.nativeDir);
+  const sr = SPEECH_SAMPLE_RATE;
+  const loaded = m.tracks.map((track) => {
+    const wav = readWav(track.wav);
+    if (wav.sampleRate !== sr) throw new Error(`wav must be ${sr} Hz (got ${wav.sampleRate})`);
+    return { kind: track.kind, samples: wav.samples };
+  });
+  const reference = loaded.find((t) => t.kind === 'game');
+  const referenceEnvelope = reference ? loudnessEnvelope(reference.samples) : null;
+  const round = (v: number) => Math.round((m.offset + v) * 100) / 100;
+  return loaded.map((track) => ({
+    kind: track.kind,
+    ranges: voiceRanges(so, m.vad, track, referenceEnvelope).ranges.map((r) => ({ t0: round(r.start / sr), t1: round(r.end / sr) })),
+  }));
+}
+
 async function run(m: RunMessage): Promise<{ tracks: SpeechTrackResult[]; language: string }> {
   const so = load(m.nativeDir);
   const rec = getRecognizer(so, m);
@@ -343,29 +395,9 @@ async function run(m: RunMessage): Promise<{ tracks: SpeechTrackResult[]; langua
   const referenceEnvelope = reference ? loudnessEnvelope(reference.samples) : null;
   const plan: { kind: SpeechTrackResult['kind']; samples: Float32Array; ranges: Range[]; sounds: SubEvent[]; unclear: boolean; voices: boolean }[] = [];
   for (const track of loaded) {
-    let samples = track.samples;
-    let ranges: Range[] = speechRanges(so, m.models.vad, samples);
-    if (track.kind === 'mic' && referenceEnvelope && ranges.length > 0) {
-      const envelope = loudnessEnvelope(samples);
-      const stats = ranges.map((r) => {
-        const a = Math.floor(r.start / ENVELOPE_HOP);
-        const b = Math.min(envelope.length, Math.floor(r.end / ENVELOPE_HOP));
-        let sum = 0;
-        for (let i = a; i < b; i++) sum += envelope[i] * envelope[i];
-        return { rms: b > a ? Math.sqrt(sum / (b - a)) : 0, match: envelopeMatch(envelope, referenceEnvelope, a, b) };
-      });
-      // Celé úseky, které jsou jen přeslech, pryč; uvnitř zbylých se přeslech ztlumí (kopie stopy -
-      // hlídání řeči na ní pak úsek začne až tam, kde mluví hráč sám).
-      const flags = bleedFlags(stats);
-      const mask = bleedFrames(envelope, referenceEnvelope, ownVoiceLevel(stats));
-      if (mask.some((v) => v === 1)) {
-        samples = samples.slice();
-        for (let i = 0; i < mask.length; i++) if (mask[i]) samples.fill(0, i * ENVELOPE_HOP, (i + 1) * ENVELOPE_HOP);
-        const kept = ranges.filter((_, i) => !flags[i]);
-        // Po ztlumení se úseky hledají znovu, ale jen tam, kde byly předtím a nebyly celé přeslech.
-        ranges = speechRanges(so, m.models.vad, samples).filter((r) => kept.some((k) => Math.min(k.end, r.end) - Math.max(k.start, r.start) > (r.end - r.start) * 0.5));
-      } else ranges = ranges.filter((_, i) => !flags[i]);
-    }
+    const voiced = voiceRanges(so, m.models.vad, track, referenceEnvelope);
+    const samples = voiced.samples;
+    let ranges: Range[] = voiced.ranges;
     const strict = ranges;
     let sounds: SubEvent[] = [];
     if (tag) {
@@ -526,6 +558,15 @@ function onMessage(m: InMessage): void {
     busy = true;
     extract(m)
       .then(() => post({ type: 'extracted', id: m.id }))
+      .catch((e: Error) => post({ type: 'error', id: m.id, message: String(e?.message ?? e).slice(0, 500) }))
+      .finally(() => {
+        busy = false;
+      });
+  } else if (m.type === 'ranges') {
+    if (busy) return post({ type: 'error', id: m.id, message: 'busy' });
+    busy = true;
+    Promise.resolve()
+      .then(() => post({ type: 'ranges', id: m.id, tracks: rangesOnly(m) }))
       .catch((e: Error) => post({ type: 'error', id: m.id, message: String(e?.message ?? e).slice(0, 500) }))
       .finally(() => {
         busy = false;

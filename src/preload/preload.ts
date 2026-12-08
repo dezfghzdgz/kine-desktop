@@ -3,6 +3,9 @@ import type { AudioLevels, CaptureCommand, CaptureEvent, CaptureSourceOption, Cl
 import type { AngleInput, AngleProject } from '../shared/angles';
 import type { SubtitleDoc } from '../shared/subtitles';
 import type { SpeechStatus } from '../shared/speech';
+
+/** Průběh AI sestřihu: přepis řeči, snímky, Kine AI Pro sleduje klip (po částech), ladění časů titulků, AI vybírá. */
+type AiProgress = { stage: 'speech' | 'frames' | 'watch' | 'timing' | 'ai'; index: number; total: number; part?: number; parts?: number };
 import type { AiPlan, AiFeedback, KineAiState } from '../shared/aiEdit';
 
 /** Úhel pro okno Víc úhlů (jako angleEditor.AngleInfo). */
@@ -113,7 +116,7 @@ const kine = {
   /** Průvodce: zkušební klip (zásobník se na chvíli zapne) a jeho zahození. */
   testClip: (): Promise<Clip | null> => ipcRenderer.invoke('wizard:testClip'),
   discardTestClip: (id: string): Promise<void> => ipcRenderer.invoke('wizard:discardTest', id),
-  onAiProgress: (cb: (p: { stage: 'speech' | 'frames' | 'ai'; index: number; total: number }) => void) => on<{ stage: 'speech' | 'frames' | 'ai'; index: number; total: number }>('ai:progress', cb),
+  onAiProgress: (cb: (p: AiProgress) => void) => on<AiProgress>('ai:progress', cb),
   /** Zapamatované hlasy (jen jména a barvy; otisky zůstávají v hlavním procesu). */
   voicesList: (): Promise<{ id: string; name: string; color: string; count: number }[]> => ipcRenderer.invoke('voices:list'),
   voicesDelete: (id: string | null): Promise<{ id: string; name: string; color: string; count: number }[]> => ipcRenderer.invoke('voices:delete', id),

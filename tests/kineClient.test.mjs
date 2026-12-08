@@ -110,7 +110,7 @@ test2('víc úhlů: id videa z odkazu na Kine (watch / embed / samotné id), jin
 test('Kine AI: stav, souhlas, smazání, chyba s kódem a adresy pro nahrání jen do úložiště', async () => {
   const { createKineApi, KineApiError } = await import('../dist/esm/kineApi.js');
   const calls = [];
-  const state = { adult: true, share: true, plus: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 1 } };
+  const state = { adult: true, share: true, plus: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 1 }, pro: { configured: true, allowed: true, reason: 'ok', limitMinutes: 5, usedMinutes: 1.5, trial: true } };
   const api = createKineApi({
     siteUrl: () => 'https://www.playkine.com',
     getToken: async () => 'token',
@@ -120,6 +120,9 @@ test('Kine AI: stav, souhlas, smazání, chyba s kódem a adresy pro nahrání j
       if (path === '/api/desktop/ai-consent' && init.method === 'DELETE') return new Response(JSON.stringify({ ...state, share: false, deleted: 3 }), { status: 200 });
       if (path === '/api/desktop/ai-consent') return new Response(JSON.stringify(state), { status: 200 });
       if (path === '/api/desktop/ai-edit') return new Response(JSON.stringify({ error: 'Kine AI teď nejde použít.', code: 'quota', limit: 5, used: 5 }), { status: 429 });
+      if (path === '/api/desktop/ai-watch' && calls.at(-1).body?.video === 'AAAA')
+        return new Response(JSON.stringify({ watch: { language: 'cs', lines: [] }, pro: { usedMinutes: 2.5, limitMinutes: 5, trial: true } }), { status: 200 });
+      if (path === '/api/desktop/ai-watch') return new Response(JSON.stringify({ error: 'Kine AI Pro teď nejde použít.', code: 'plus', limitMinutes: 5, usedMinutes: 5 }), { status: 403 });
       if (path === '/api/desktop/ai-sample')
         return new Response(
           JSON.stringify({
@@ -144,6 +147,12 @@ test('Kine AI: stav, souhlas, smazání, chyba s kódem a adresy pro nahrání j
   assert.equal(gone.share, false);
   assert.equal(calls.at(-1).method, 'DELETE');
   await assert.rejects(api.aiEdit({ clips: [] }), (e) => e instanceof KineApiError && e.status === 429 && e.code === 'quota');
+  // Kine AI Pro: kousek videa -> poznámky a minuty; došlé minuty jako chyba s kódem.
+  const watched = await api.aiWatch({ video: 'AAAA', seconds: 10 });
+  assert.deepEqual(watched.pro, { usedMinutes: 2.5, limitMinutes: 5, trial: true });
+  assert.equal(watched.watch.language, 'cs');
+  assert.equal(calls.at(-1).auth, 'Bearer token');
+  await assert.rejects(api.aiWatch({ video: 'BBBB', seconds: 10 }), (e) => e instanceof KineApiError && e.status === 403 && e.code === 'plus');
   const sample = await api.aiSample({ planFinal: {} });
   assert.equal(sample.id, 'vzorek-1');
   assert.match(sample.uploads.video, /^https:\/\/abcdefgh\.supabase\.co\/storage\/v1\/object\/upload\/sign\/ai-data\//);

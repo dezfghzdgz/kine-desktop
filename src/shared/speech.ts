@@ -142,12 +142,15 @@ export type SpeechRunMessage = {
 };
 /** Rozbalit archiv modelu: jen soubory `files` (cesty uvnitř archivu) do složky `dir`. */
 export type SpeechExtractMessage = { type: 'extract'; id: string; archive: string; dir: string; files: string[] };
-export type SpeechInMessage = SpeechRunMessage | SpeechExtractMessage | { type: 'stop' };
+/** Jen úseky řeči ve stopách (Kine AI Pro) - stačí model hlídání řeči `vad`. */
+export type SpeechRangesMessage = { type: 'ranges'; id: string; vad: string; tracks: { kind: SpeechTrackKind; wav: string }[]; offset: number };
+export type SpeechInMessage = SpeechRunMessage | SpeechExtractMessage | SpeechRangesMessage | { type: 'stop' };
 export type SpeechOutMessage =
   | { type: 'ready' }
   | { type: 'extracted'; id: string }
   | { type: 'progress'; id: string; done: number; total: number }
   | { type: 'result'; id: string; tracks: SpeechTrackResult[]; language?: string }
+  | { type: 'ranges'; id: string; tracks: { kind: SpeechTrackKind; ranges: { t0: number; t1: number }[] }[] }
   | { type: 'error'; id: string; message: string };
 
 // ---- z rozpoznané řeči dokument titulků --------------------------------------------------------

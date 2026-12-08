@@ -10,6 +10,7 @@ import { trayIcon } from './icon';
 import { probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { simulateUpdateProgress } from './updater';
 import { aiWatermarkBox } from '../shared/aiEdit';
+import { KineApiError } from './kineApi';
 
 /**
  * Samočinná zkouška celé appky bez člověka (KINE_TEST=1).
@@ -3308,6 +3309,122 @@ export async function runTestDriver(kine: {
       result.kineAiOk = false;
     }
 
+    // 0.23.0 - Kine AI Pro s napodobeným serverem: s Klipy Plus (a bez vlastní volby) se sama nabídne
+    // Kine AI Pro, appka z klipů udělá malé kopie (MP4, 1 snímek za vteřinu, se zvukem) a pošle je
+    // "zhlédnout"; z odpovědi vzniknou titulky (hráč, bez hlasů hry, verze 4) a s přáním hráče plán.
+    // Došlé minuty = srozumitelná chyba.
+    try {
+      const k = kine as any;
+      const real = { current: k.auth.current, aiState: k.kineApi.aiState, aiEdit: k.kineApi.aiEdit, aiWatch: k.kineApi.aiWatch };
+      const watches: any[] = [];
+      let edit: any = null;
+      let failWatch = false;
+      k.auth.current = () => ({ id: 'e2e-user', username: 'e2e', usernameChosen: true, plan: 'plus' });
+      k.kineApi.aiState = async () => ({ adult: true, share: false, plus: true, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 30, used: 1 }, pro: { configured: true, allowed: true, reason: 'ok', limitMinutes: 60, usedMinutes: 3, trial: false } });
+      k.kineApi.aiWatch = async (body: any) => {
+        const bytes = Buffer.from(String(body?.video ?? ''), 'base64');
+        watches.push({ seconds: body.seconds, offset: body.offset, index: body.index, total: body.total, language: body.language, bytes: bytes.length, mp4: bytes.toString('latin1', 4, 8) === 'ftyp', speakers: Array.isArray(body.speakers) ? body.speakers.length : -1 });
+        if (failWatch) throw new KineApiError('Kine AI Pro teď nejde použít.', 403, false, 'plus');
+        return {
+          watch: {
+            language: 'cs',
+            speakers: [{ id: 'A', kind: 'player', description: '' }, { id: 'G', kind: 'game', description: 'hlasatel' }],
+            lines: [{ t0: 0.3, t1: 1.6, speaker: 'A', text: 'zkouska pro titulek' }, { t0: 1.8, t1: 2.6, speaker: 'G', text: 'hlas ze hry' }],
+            sounds: [{ t0: 2, t1: 2.8, kind: 'laugh' }],
+            scenes: [{ t0: 0, t1: 3, text: 'e2e highlight', interest: 3 }],
+          },
+          pro: { usedMinutes: 3.2, limitMinutes: 60, trial: false },
+        };
+      };
+      k.kineApi.aiEdit = async (body: any) => {
+        edit = body;
+        return { plan: { title: 'AI edit pro', description: '', hashtags: [], cuts: body.clips.slice(0, 2).map((c: any) => ({ clip: c.id, start: 0.2, end: 2.5, note: 'e2e' })) }, limit: 30, used: 2 };
+      };
+      const restore = () => {
+        k.auth.current = real.current;
+        Object.assign(k.kineApi, { aiState: real.aiState, aiEdit: real.aiEdit, aiWatch: real.aiWatch });
+      };
+      let freshA: any = null;
+      let freshB: any = null;
+      try {
+        kine.settings.update({ aiProvider: 'local', aiProviderChosen: false, aiInstructions: 'jen nejlepsi momenty e2e' });
+        kine.openSettings('clips');
+        await sleep(600);
+        const kw = kine.settingsWindow!;
+        kw.webContents.reload();
+        await sleep(2500);
+        kine.openSettings('clips');
+        await sleep(1000);
+        const js = (code: string) => kw.webContents.executeJavaScript(code);
+        freshA = await kine.onClipHotkey();
+        await sleep(2500);
+        freshB = await kine.onClipHotkey();
+        await sleep(1200);
+        await js(`(() => { for (const s of document.querySelectorAll('.filters select')) { if ([...s.options].some((o) => o.value === 'all') && s.value !== 'all') { s.value = 'all'; s.dispatchEvent(new Event('change')); } } return true; })()`);
+        await sleep(500);
+        let picked = 0;
+        for (const id of [freshA?.id, freshB?.id]) {
+          if (await js(`(() => { const p = document.querySelector('.clips .clip[data-id="${id}"] .pick'); if (p) p.click(); return !!p; })()`)) picked += 1;
+          await sleep(300);
+        }
+        await sleep(400);
+        // Rovnou "AI sestřih" (bez tří teček): appka zjistí, že hráč má Plus, a vybere Kine AI Pro sama.
+        await js(`(() => { const b = document.querySelector('.selection-bar .sel-ai'); if (b) b.click(); return !!b; })()`);
+        let planned: any = null;
+        let sawWatching = false;
+        for (let i = 0; i < 400 && !planned; i++) {
+          await sleep(150);
+          const p = await js(`(() => { const d = document.querySelector('.ai-dialog'); const work = d?.querySelector('.ai-work-text')?.textContent ?? ''; const cuts = d ? d.querySelectorAll('.ai-cut').length : 0; return { work, cuts, text: cuts > 0 ? d.textContent : '', error: d?.querySelector('.ai-error')?.textContent ?? '' }; })()`);
+          if (/Kine AI Pro is watching/.test(p.work)) sawWatching = true;
+          if (p.cuts > 0 || p.error) planned = p;
+        }
+        await shot(kw, 'settings-ai-kine-pro-plan');
+        const doc = freshA?.id ? k.subs.get(freshA.id) : null;
+        const after = kine.settings.get();
+        // Nastavení sestřihu: vybraná Pro, přání hráče, minuty a co se posílá.
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-settings'); if (b) b.click(); return !!b; })()`);
+        await sleep(600);
+        const opts = await js(`(() => { const d = document.querySelector('.ai-dialog'); return { provider: d?.querySelector('.ai-provider')?.value ?? '', instructions: d?.querySelector('.ai-instructions')?.value ?? null, pro: d?.querySelector('.ai-pro-status')?.textContent ?? '', what: !!d?.querySelector('.ai-pro-what'), privacy: d?.querySelector('.ai-privacy')?.textContent ?? '', go: !!d?.querySelector('.ai-go:not(:disabled)') }; })()`);
+        await shot(kw, 'settings-ai-kine-pro-options');
+        // Minuty na vyzkoušení došly: klip bez titulků se pošle znovu a server odmítne -> srozumitelná chyba.
+        if (freshA?.id) k.subs.remove(freshA.id);
+        failWatch = true;
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-go'); if (b) b.click(); return !!b; })()`);
+        let failed = '';
+        for (let i = 0; i < 120 && !failed; i++) {
+          await sleep(250);
+          failed = await js(`document.querySelector('.ai-dialog .ai-error')?.textContent ?? ''`);
+        }
+        await js(`(() => { const o = document.querySelector('.ai-overlay'); if (o) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return !!o; })()`);
+        const lines: any[] = edit ? edit.clips.flatMap((c: any) => c.lines ?? []) : [];
+        const sent = edit ? { clips: edit.clips.length, frames: edit.clips.reduce((n: number, c: any) => n + (c.frames?.length ?? 0), 0), instructions: edit.instructions, scene: lines.some((l) => l.who === 'scene' && /e2e highlight/.test(l.text)), said: lines.some((l) => l.text === 'zkouska pro titulek'), game: lines.some((l) => /hlas ze hry/.test(l.text)) } : null;
+        const docInfo = doc ? { engine: doc.engine, me: doc.lines.some((l: any) => l.speaker === 'me' && l.text === 'zkouska pro titulek'), said: doc.lines.some((l: any) => l.text === 'zkouska pro titulek'), game: doc.lines.some((l: any) => /hlas ze hry/.test(l.text)), scenes: doc.scenes?.length ?? 0 } : null;
+        result.kinePro = { picked, sawWatching, planned: planned ? { cuts: planned.cuts, error: planned.error, source: /picked by Kine AI Pro/.test(planned.text ?? '') } : null, watches, sent, doc: docInfo, after: { provider: after.aiProvider, chosen: after.aiProviderChosen }, opts, failed };
+        const okWatch = (w: any) => w && w.mp4 && w.bytes > 1000 && w.bytes < 2_800_000 && w.seconds > 1 && w.seconds <= 120 && w.offset === 0 && w.index === 1 && w.total === 1 && (w.language === null || /^[a-z]{2}$/.test(w.language));
+        result.kineProOk =
+          picked === 2 && sawWatching && !!planned && planned.cuts === 2 && /picked by Kine AI Pro/.test(planned.text ?? '') &&
+          watches.length === 3 && okWatch(watches[0]) && okWatch(watches[1]) &&
+          !!sent && sent.clips === 2 && sent.frames === 0 && sent.instructions === 'jen nejlepsi momenty e2e' && sent.scene && sent.said && !sent.game &&
+          !!docInfo && docInfo.engine === 4 && (docInfo.me || (!!process.env.KINE_TEST_SPEECH_MODELS && docInfo.said)) && !docInfo.game && docInfo.scenes === 1 &&
+          after.aiProvider === 'kinePro' && after.aiProviderChosen === false &&
+          opts.provider === 'kinePro' && opts.instructions === 'jen nejlepsi momenty e2e' && /3 of 60/.test(opts.pro) && opts.what && /Google Gemini/.test(opts.privacy) && opts.go &&
+          /trial minutes are used up/i.test(failed);
+      } finally {
+        for (const c of [freshA, freshB]) {
+          if (!c?.id) continue;
+          k.library.remove(c.id);
+          k.library.purge(c.id);
+        }
+        restore();
+        kine.settings.update({ aiProvider: 'local', aiProviderChosen: false, aiInstructions: '' });
+        kine.settingsWindow?.webContents.reload();
+        await sleep(2500);
+      }
+    } catch (e) {
+      result.kinePro = { error: (e as Error).stack ?? String(e) };
+      result.kineProOk = false;
+    }
+
     // Průvodce jde spustit znovu z Appka -> O appce (kdo appku už má, jinak by nový krok nikdy neviděl).
     kine.openSettings('app:about');
     await sleep(700);
@@ -3377,7 +3494,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

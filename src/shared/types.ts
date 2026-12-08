@@ -304,8 +304,15 @@ export type Settings = {
   speechAccurate: boolean;
   /** Výchozí vzhled titulků (nové titulky ho převezmou; u klipu jde změnit). */
   subsStyle: import('./subtitles').SubStyle;
-  /** AI sestřih: kdo vybírá momenty - 'local' = bez AI (podle řeči a hlasitosti), 'kine', 'own' = vlastní AI. */
-  aiProvider: 'local' | 'kine' | 'own';
+  /**
+   * AI sestřih: kdo stříhá - 'local' = bez AI (podle řeči a hlasitosti), 'kine' = Kine AI (přepis
+   * z počítače + snímky), 'kinePro' = Kine AI Pro (Gemini zhlédne celé video i se zvukem), 'own' = vlastní AI.
+   */
+  aiProvider: 'local' | 'kine' | 'kinePro' | 'own';
+  /** Hráč si "kdo stříhá" sám vybral (do té doby se s Klipy Plus nabízí Kine AI Pro). */
+  aiProviderChosen: boolean;
+  /** "Popiš, jaké video chceš" - přání k sestřihu pro AI (nejvýš AI_MAX_INSTRUCTIONS znaků). */
+  aiInstructions: string;
   /** Vlastní AI: adresa rozhraní (Anthropic nebo kompatibilní s OpenAI) a model. Klíč je zvlášť, zašifrovaný. */
   aiOwnUrl: string;
   aiOwnModel: string;

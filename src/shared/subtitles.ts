@@ -54,6 +54,9 @@ export const SUB_EVENT_KINDS = ['laugh', 'shout', 'gunfire', 'explosion'] as con
 export type SubEventKind = (typeof SUB_EVENT_KINDS)[number];
 export type SubEvent = { t0: number; t1: number; kind: SubEventKind };
 export const SUB_MAX_EVENTS = 600;
+/** Co se děje v obraze (popis od Kine AI Pro) a jak moc je to zajímavé (0 nuda - 3 nejlepší moment) - jen pro plán sestřihu. */
+export type SubScene = { t0: number; t1: number; text: string; interest: number };
+export const SUB_MAX_SCENES = 600;
 
 export type SubtitleDoc = {
   version: 1;
@@ -66,6 +69,8 @@ export type SubtitleDoc = {
   burn: boolean;
   /** Zvuky mimo řeč (smích, křik, střelba) - jen pro plán sestřihu. */
   events?: SubEvent[];
+  /** Co se děje v obraze (Kine AI Pro) - jen pro plán sestřihu. */
+  scenes?: SubScene[];
   /** Kterou verzí rozpoznávání titulky vznikly (SUB_ENGINE); starší nemají nic. */
   engine?: number;
   /** Hráč je ručně upravil (text, čas, mluvčí) - takové se samy nepřepisují znovu. */
@@ -79,6 +84,8 @@ export type SubtitleDoc = {
 export const SUB_ENGINE = 2;
 /** Titulky z přesnějšího (většího) modelu řeči - volba "Přesnější přepis". */
 export const SUB_ENGINE_ACCURATE = 3;
+/** Titulky od Kine AI Pro: slova napsala Gemini (slyšela celé video), časy přichycené na řeč z počítače. */
+export const SUB_ENGINE_GEMINI = 4;
 /**
  * Jsou to titulky, které se vyplatí vytvořit znovu? Ze starší verze, nebo z rychlého modelu, když
  * si hráč mezitím zapnul přesnější přepis (`wanted`). Ručně upravené nikdy; lepší, než je potřeba, zůstávají.
@@ -189,6 +196,17 @@ export function sanitizeSubtitleDoc(value: unknown): SubtitleDoc | null {
     events.push({ t0: Math.round(t0 * 100) / 100, t1: Math.round(t1 * 100) / 100, kind: e.kind });
   }
   events.sort((a, b) => a.t0 - b.t0);
+  const scenes: SubScene[] = [];
+  for (const sc of (Array.isArray(v.scenes) ? v.scenes : []).slice(0, SUB_MAX_SCENES)) {
+    if (!sc || typeof sc !== 'object') continue;
+    const t0 = Number(sc.t0);
+    const t1 = Number(sc.t1);
+    const text = String(sc.text ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+    if (!Number.isFinite(t0) || !Number.isFinite(t1) || t0 < 0 || t1 <= t0 || t1 > 24 * 3600 || !text) continue;
+    const interest = Math.max(0, Math.min(3, Math.round(Number(sc.interest) || 0)));
+    scenes.push({ t0: Math.round(t0 * 100) / 100, t1: Math.round(t1 * 100) / 100, text, interest });
+  }
+  scenes.sort((a, b) => a.t0 - b.t0);
   return {
     version: 1,
     language: typeof v.language === 'string' && /^[a-z]{2,3}$/i.test(v.language) ? v.language.toLowerCase() : 'cs',
@@ -197,6 +215,7 @@ export function sanitizeSubtitleDoc(value: unknown): SubtitleDoc | null {
     style: sanitizeSubStyle(v.style),
     burn: v.burn !== false,
     ...(events.length > 0 ? { events } : {}),
+    ...(scenes.length > 0 ? { scenes } : {}),
     ...(Number.isInteger(v.engine) && (v.engine as number) >= 1 && (v.engine as number) <= 99 ? { engine: v.engine } : {}),
     ...(v.edited === true ? { edited: true } : {}),
   };
@@ -228,8 +247,15 @@ export function shiftSubtitleDoc(doc: SubtitleDoc, start: number, end: number, s
     if (t1 - t0 < 0.15) continue;
     events.push({ ...e, t0: Math.round(((t0 - start) / s) * 100) / 100, t1: Math.round(((t1 - start) / s) * 100) / 100 });
   }
-  const { events: _old, ...rest } = doc;
-  return { ...rest, lines, ...(events.length > 0 ? { events } : {}) };
+  const scenes: SubScene[] = [];
+  for (const sc of doc.scenes ?? []) {
+    const t0 = Math.max(sc.t0, start);
+    const t1 = Math.min(sc.t1, end);
+    if (t1 - t0 < 0.15) continue;
+    scenes.push({ ...sc, t0: Math.round(((t0 - start) / s) * 100) / 100, t1: Math.round(((t1 - start) / s) * 100) / 100 });
+  }
+  const { events: _old, scenes: _oldScenes, ...rest } = doc;
+  return { ...rest, lines, ...(events.length > 0 ? { events } : {}), ...(scenes.length > 0 ? { scenes } : {}) };
 }
 
 /** Text řádku tak, jak se ukáže (jméno mluvčího, velká písmena) - náhled i vypálení stejně. */

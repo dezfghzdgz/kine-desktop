@@ -119,10 +119,11 @@ export class SubtitleStore {
       } else speaker.voice = null;
     }
     if (changed) this.writeVoices(voices);
-    // Co okno neposílá zpátky, zůstává: zvuky pro plán sestřihu a verze rozpoznávání. Jakmile hráč
+    // Co okno neposílá zpátky, zůstává: zvuky a popis dění pro plán sestřihu a verze rozpoznávání. Jakmile hráč
     // sáhl na řádky (text, čas, mluvčí), jsou titulky "ručně upravené" a samy se už nepřepíšou.
     if (prev) {
       if (!doc.events && prev.doc.events) doc.events = prev.doc.events;
+      if (!doc.scenes && prev.doc.scenes) doc.scenes = prev.doc.scenes;
       if (doc.engine === undefined && prev.doc.engine !== undefined) doc.engine = prev.doc.engine;
       const key = (d: SubtitleDoc) => JSON.stringify(d.lines.map((l) => [l.t0, l.t1, l.text, l.speaker]));
       if (prev.doc.edited || key(prev.doc) !== key(doc)) doc.edited = true;

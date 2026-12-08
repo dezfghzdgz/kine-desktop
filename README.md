@@ -886,6 +886,45 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.23.0
+
+Kine AI Pro: AI, která klipy opravdu zhlédne i se zvukem, a pole „Popiš, jaké video chceš".
+Patří k tomu web Kine 0157 (nová cesta `/api/desktop/ai-watch` a migrace
+`supabase-migration-ai-pro.sql`); bez ní appka Pro nenabízí a všechno ostatní běží jako dřív.
+
+- **Kdo stříhá: Kine AI Pro.** Appka z každého klipu udělá malou kopii (`src/shared/kinePro.ts`
+  `PRO_PROXY`: 360p, 1 snímek za vteřinu, celý smíchaný zvuk, H.264/AAC, asi 1 MB na minutu)
+  a po kouscích nejvýš 2 minuty (`proChunks`) ji pošle přes server Kine do Gemini. Když se kousek
+  nevejde (hodně pohybu v obraze), zkusí menší kopii (`PRO_PROXY_SMALL`) a pak kousek rozpůlí.
+  Gemini vrátí doslovný přepis s mluvčími (hráč / kamarád / hlas hry), smích, křik, střelbu
+  a výbuchy a co se děje v obraze s hodnocením 0-3 (`proWatchFrom`, `mergeProWatch` - odpověď
+  se bere jako cizí data). Mluvčí z předchozích kousků jdou s dalším kouskem, ať se značky nemění.
+- **Počítač dělá jen to, co umí spolehlivě:** kdy přesně kdo mluví a který hlas je hráč. Malý
+  model hlídání řeči (0,6 MB, `SpeechEngine.speechRanges` + zpráva `ranges` v procesu s modelem,
+  bez modelu přepisu) najde úseky řeči v každé stopě, v mikrofonu bez přeslechu (`voiceRanges`).
+  Časy vět od Gemini se na ně přichytí (`snapToSpeech`) a hráč je ten, jehož řeč zní
+  z mikrofonu (`proPlayerSpeaker`; bez mikrofonu ten, koho Gemini označila jako hráče). Hlasy
+  hry (postavy, hlasatel) do titulků nejdou. Z toho jsou titulky (`buildProSubtitleDoc`, verze
+  `SUB_ENGINE_GEMINI` = 4 - starší přepis z počítače je nepřepíše) i s popisem dění
+  (`doc.scenes`), který dostane plán sestřihu jako řádky `scene` - i AI bez Pro a plán bez AI
+  (zajímavý moment z obrazu je kandidát na střih i bez řeči kolem). Ručně upravené titulky
+  zůstanou, přibude jen popis dění. Klip, který Gemini jednou zhlédla, se znovu neposílá.
+- **Plán střihů** pak napíše Kine AI z přepisu a popisu dění (bez snímků - Gemini video viděla).
+  Stříhá se v počítači z původního videa.
+- **Minuty:** s Klipy Plus 60 minut videa za měsíc, bez Plus 5 minut na vyzkoušení se zapnutým
+  sdílením dat (hlídá a počítá server, čísla jdou změnit ve Vercelu). Okno ukazuje, kolik je
+  využito; došlé minuty, chybějící souhlas a další důvody mají srozumitelný text (8 jazyků).
+- **S Klipy Plus stříhá Kine AI Pro sama**, dokud si hráč v okně nevybere jinak
+  (`aiProviderChosen`). Do té doby se okno AI sestřihu nejdřív zeptá serveru, jestli hráč Plus má.
+- **„Popiš, jaké video chceš"** (`aiInstructions`, nejvýš 600 znaků): v okně AI sestřihu při
+  výběru klipů i v nastavení sestřihu. Dostane ho Kine AI, Kine AI Pro i vlastní AI - jako přání
+  tvůrce, které nemůže změnit formát odpovědi ani pravidla střihu.
+- Testy: unit `kinePro.test.mjs` (kousky, odpověď serveru, spojení, přichycení časů, kdo je hráč,
+  dokument titulků), úseky řeči v `speechEngine` (i se skutečným modelem), přání a popis dění
+  v `aiEdit`, `aiWatch` v `kineClient`, nastavení; e2e `kineProOk` (s Plus se Pro vybere sama,
+  malé kopie jsou MP4 se zvukem, titulky verze 4 bez hlasu hry, přání v plánu, minuty v okně,
+  došlé minuty na vyzkoušení = srozumitelná chyba).
+
 ## Novinky 0.22.0
 
 Titulky, které sedí na to, co se zrovna říká, a AI sestřih, u kterého je vidět, co se stříhá.

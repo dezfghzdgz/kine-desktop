@@ -135,6 +135,7 @@ await build({
     speechEngine: 'src/main/speech.ts',
     subtitleStore: 'src/main/subtitleStore.ts',
     aiEdit: 'src/shared/aiEdit.ts',
+    kinePro: 'src/shared/kinePro.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

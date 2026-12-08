@@ -30,6 +30,8 @@ function fakeWorker(log) {
         emit('message', { type: 'progress', id: m.id, done: 1, total: 2 });
         // Jazyk 'auto' pozná proces s modelem sám a vrátí ho.
         emit('message', { type: 'result', id: m.id, language: m.language === 'auto' ? 'cs' : m.language, tracks: m.tracks.map((t) => ({ kind: t.kind, segments: [{ t0: m.offset + 1, t1: m.offset + 2, text: `${t.kind} ${m.offset}` }] })) });
+      } else if (m.type === 'ranges') {
+        emit('message', { type: 'ranges', id: m.id, tracks: m.tracks.map((t) => ({ kind: t.kind, ranges: [{ t0: m.offset + 0.5, t1: m.offset + 1.5 }] })) });
       } else if (m.type === 'extract') emit('message', { type: 'error', id: m.id, message: 'no archive in this test' });
     },
     on(ev, cb) {
@@ -138,6 +140,26 @@ test('přepis: dlouhý záznam po kusech, časy od začátku klipu, průběh ros
   assert.equal(workers[0].killed, true);
 });
 
+test('jen úseky řeči (Kine AI Pro): stačí model hlídání řeči, po kusech, časy od začátku klipu', async () => {
+  const { engine, dir, sent } = engineWith();
+  // Jen malý model hlídání řeči - model přepisu chybí, a přesto to jde.
+  const spec = SPEECH_MODELS.vad;
+  mkdirSync(join(dir, 'models'), { recursive: true });
+  writeFileSync(join(dir, 'models', spec.files[0]), 'x');
+  writeFileSync(join(dir, 'models', 'vad.ok'), spec.sha256);
+  const tracks = await engine.speechRanges({ input: 'x.mp4', durationSeconds: 620, tracks: speechTracksFor(['mix', 'game', 'mic']) });
+  const runs = sent.filter((m) => m.type === 'ranges');
+  assert.deepEqual(runs.map((m) => m.offset), [0, 300, 600]);
+  assert.ok(runs.every((m) => m.vad.endsWith('silero_vad.onnx') && m.nativeDir === '/nowhere'));
+  assert.equal(sent.filter((m) => m.type === 'run').length, 0);
+  assert.deepEqual(tracks.find((t) => t.kind === 'mic').ranges.map((r) => r.t0), [0.5, 300.5, 600.5]);
+  assert.ok(tracks.some((t) => t.kind === 'game'));
+  assert.ok(runs.every((m) => m.tracks.every((t) => !existsSync(t.wav))));
+  // Bez modelu hlídání řeči se zkusí stáhnout (jen ten, 0,6 MB) - a chyba stažení se vrátí.
+  const fresh = engineWith();
+  await assert.rejects(fresh.engine.speechRanges({ input: 'x.mp4', durationSeconds: 10, tracks: speechTracksFor(['mix']) }), /HTTP 404/);
+});
+
 test('zrušení: běžící přepis skončí chybou "cancelled"', async () => {
   const dirHolder = engineWith();
   installAll(dirHolder.dir);
@@ -210,6 +232,16 @@ test('skutečný model: stažení, rozbalení a přepis klipu', { skip: !realDir
   assert.ok(doc.lines.length >= 4);
   assert.ok(doc.lines.some((l) => l.speaker === 'me'));
   assert.ok(doc.lines.every((l) => l.t1 > l.t0 && l.t1 <= 33));
+  // Kine AI Pro: jen úseky řeči (skutečný proces s modelem, bez přepisu) - řeč z mikrofonu tam je.
+  const ranges = await engine.speechRanges({ input: realClip, durationSeconds: 31, tracks: speechTracksFor(['mix', 'game', 'mic']) });
+  const micRanges = ranges.find((t) => t.kind === 'mic')?.ranges ?? [];
+  console.log(`úseky řeči: ${ranges.map((t) => `${t.kind} ${t.ranges.length}`).join(', ')}`);
+  assert.ok(micRanges.length >= 1);
+  assert.ok(micRanges.every((r) => r.t1 > r.t0 && r.t0 >= 0 && r.t1 <= 33));
+  // Řádky hráče z přepisu leží v úsecích řeči z mikrofonu.
+  const meLines = doc.lines.filter((l) => l.speaker === 'me');
+  const inside = meLines.filter((l) => micRanges.some((r) => Math.min(r.t1, l.t1) - Math.max(r.t0, l.t0) > 0)).length;
+  assert.ok(inside >= meLines.length * 0.7, `${inside} z ${meLines.length}`);
   engine.stop();
   server.close();
 });

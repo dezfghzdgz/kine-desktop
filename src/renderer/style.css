@@ -348,6 +348,8 @@ kbd {
 .kine-ai-box .check { gap: 8px; }
 .kine-ai-status { display: flex; align-items: flex-start; gap: 6px; }
 .kine-ai-status.ok { color: var(--ok, #4ade80); }
+.kine-pro-status, .ai-pro-status { display: flex; align-items: flex-start; gap: 6px; }
+.kine-pro-status.ok, .ai-pro-status.ok { color: var(--ok, #4ade80); }
 .ai-kine { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
 .ai-feedback { gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); }
 .ai-rate.active, .ai-reason.active { background-color: var(--press-tint); background-image: none; box-shadow: var(--press-glow); font-weight: 600; }
@@ -687,6 +689,9 @@ body.player-pseudo-full .overlay, body.player-pseudo-full .player-box { transfor
 .ai-field { display: flex; flex-direction: column; gap: 4px; }
 .ai-own { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .ai-own .ai-key { flex: 1; }
+textarea.ai-instructions { width: 100%; resize: vertical; min-height: 52px; line-height: 1.45; }
+.ai-pro-what { line-height: 1.45; }
+.ai-kine.pro .kine-ai-what { display: none; }
 .ai-preview { max-height: 220px; overflow: auto; margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 11px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .ai-dialog.ai-wide { width: min(900px, 100%); max-height: 92vh; }
 .ai-cuts { display: flex; flex-direction: column; gap: 6px; max-height: 44vh; overflow-y: auto; padding-right: 2px; }

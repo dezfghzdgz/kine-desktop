@@ -5219,7 +5219,7 @@ let kineAiBoxFor: string | null = null;
 function kineAiBoxEl(): HTMLElement {
   const account = status.account?.username ?? '';
   if (!kineAiBox) {
-    kineAiBox = createKineAiBox({ t, api: kineAiApi });
+    kineAiBox = createKineAiBox({ t, api: kineAiApi, pro: true });
     kineAiBoxFor = account;
   } else if (kineAiBoxFor !== account) {
     kineAiBoxFor = account;

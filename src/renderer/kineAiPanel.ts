@@ -12,7 +12,8 @@ import { clear, h } from './ui';
 import { icon } from './icons';
 
 type T = (key: Key, vars?: Record<string, string | number>) => string;
-export type KineAiInfo = { loggedIn: boolean; available: boolean; state: KineAiState | null };
+/** `proAvailable` = server umí i Kine AI Pro (Gemini zhlédne video se zvukem). */
+export type KineAiInfo = { loggedIn: boolean; available: boolean; proAvailable?: boolean; state: KineAiState | null };
 export type KineAiApi = {
   info: () => Promise<KineAiInfo>;
   consent: (patch: { adult?: boolean; share?: boolean }) => Promise<KineAiState>;
@@ -20,7 +21,7 @@ export type KineAiApi = {
   openPrivacy: () => void;
 };
 
-export function createKineAiBox(deps: { t: T; api: KineAiApi; onChange?: (info: KineAiInfo) => void }): { el: HTMLElement; refresh: () => Promise<void>; info: () => KineAiInfo | null } {
+export function createKineAiBox(deps: { t: T; api: KineAiApi; onChange?: (info: KineAiInfo) => void; /** Ukázat i minuty Kine AI Pro (Nastavení; okno AI sestřihu má vlastní řádek). */ pro?: boolean }): { el: HTMLElement; refresh: () => Promise<void>; info: () => KineAiInfo | null } {
   const { t, api } = deps;
   const el = h('div', { class: 'kine-ai-box stack' });
   let info: KineAiInfo | null = null;
@@ -41,7 +42,7 @@ export function createKineAiBox(deps: { t: T; api: KineAiApi; onChange?: (info: 
     try {
       const state = await api.consent(patch);
       busy = false;
-      set({ loggedIn: true, available: state.kineAi.configured, state });
+      set({ loggedIn: true, available: state.kineAi.configured, proAvailable: state.pro?.configured === true, state });
     } catch {
       busy = false;
       note = t('kineAiSaveFailed');
@@ -57,7 +58,7 @@ export function createKineAiBox(deps: { t: T; api: KineAiApi; onChange?: (info: 
       const state = await api.remove();
       busy = false;
       note = t('kineAiDeleted', { count: state.deleted });
-      set({ loggedIn: true, available: state.kineAi.configured, state });
+      set({ loggedIn: true, available: state.kineAi.configured, proAvailable: state.pro?.configured === true, state });
     } catch {
       busy = false;
       note = t('kineAiSaveFailed');
@@ -70,6 +71,14 @@ export function createKineAiBox(deps: { t: T; api: KineAiApi; onChange?: (info: 
     if (k.allowed) return h('p', { class: 'hint kine-ai-status ok', style: 'margin:0' }, icon('check', 14), ' ', t('kineAiReady', { used: k.used, limit: k.limit }));
     const key: Key = k.reason === 'adult' ? 'kineAiNeedAdult' : k.reason === 'consent' ? 'kineAiNeedShare' : k.reason === 'quota' ? 'kineAiQuota' : k.reason === 'busy' ? 'kineAiBusy' : 'kineAiNotReady';
     return h('p', { class: 'hint kine-ai-status', style: 'margin:0' }, icon('info', 14), ' ', t(key, { limit: k.limit, plan: t('planClips') }));
+  }
+
+  function proLine(s: KineAiState): HTMLElement | null {
+    const p = s.pro;
+    if (!deps.pro || !p?.configured) return null;
+    const vars = { used: p.usedMinutes, limit: p.limitMinutes, plan: t('planClips') };
+    const key: Key = p.allowed ? (p.trial ? 'kineProTrial' : 'kineProReady') : p.reason === 'adult' ? 'kineAiNeedAdult' : p.reason === 'consent' ? 'kineProNeedShare' : p.reason === 'plus' ? 'kineProPlus' : p.reason === 'quota' ? 'kineProQuota' : p.reason === 'busy' ? 'kineProBusy' : 'kineProNotReady';
+    return h('p', { class: `hint kine-pro-status${p.allowed ? ' ok' : ''}`, style: 'margin:0' }, icon(p.allowed ? 'check' : 'info', 14), ' ', t(key, vars));
   }
 
   function draw(): void {
@@ -99,6 +108,7 @@ export function createKineAiBox(deps: { t: T; api: KineAiApi; onChange?: (info: 
       h('label', { class: 'check', style: 'align-items:center' }, adult, t('kineAiAdult')),
       h('label', { class: 'check', style: 'align-items:flex-start' }, share, h('span', {}, t('kineAiShare'), h('span', { class: 'hint', style: 'display:block;margin:2px 0 0' }, t('kineAiShareHint')))),
       statusLine(s),
+      ...[proLine(s)].filter((x): x is HTMLElement => !!x),
       ...(note ? [h('p', { class: 'hint kine-ai-note', style: 'margin:0' }, note)] : []),
       h(
         'div',

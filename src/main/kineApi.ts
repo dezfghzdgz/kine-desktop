@@ -194,6 +194,11 @@ export type KineApi = {
   aiDeleteData(): Promise<KineAiState & { deleted: number }>;
   /** Plán střihů od Kine AI z přepisu a zmenšených snímků (stojí peníze - server hlídá limity). */
   aiEdit(body: unknown, signal?: AbortSignal): Promise<{ plan: unknown; limit: number; used: number }>;
+  /**
+   * Kine AI Pro: malá kopie kousku klipu (MP4 v base64, nejvýš 180 s) -> co se v něm říká, kdo
+   * mluví, zvuky a dění v obraze. Stojí minuty Kine AI Pro (server je hlídá a počítá).
+   */
+  aiWatch(body: unknown, signal?: AbortSignal): Promise<{ watch: unknown; pro: { usedMinutes: number; limitMinutes: number; trial: boolean } }>;
   /** Vzorek pro zlepšování AI (jen se souhlasem); vrátí adresy, kam nahrát video a snímky. */
   aiSample(body: unknown): Promise<{ id: string; uploads: { video: string | null; frames: string | null } }>;
 };
@@ -316,6 +321,15 @@ export function createKineApi(deps: {
     async aiEdit(body, signal) {
       const data = await post('/api/desktop/ai-edit', body, 75000, signal);
       return { plan: data?.plan ?? null, limit: Number(data?.limit) || 0, used: Number(data?.used) || 0 };
+    },
+    async aiWatch(body, signal) {
+      // Server má na odpověď Gemini 60 s; nahrání pár MB k tomu.
+      const data = await post('/api/desktop/ai-watch', body, 90000, signal);
+      const pro = data?.pro ?? {};
+      return {
+        watch: data?.watch ?? null,
+        pro: { usedMinutes: Math.max(0, Number(pro.usedMinutes) || 0), limitMinutes: Math.max(0, Number(pro.limitMinutes) || 0), trial: pro.trial === true },
+      };
     },
     async aiSample(body) {
       const data = await post('/api/desktop/ai-sample', body, 30000);

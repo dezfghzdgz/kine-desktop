@@ -155,6 +155,25 @@ export class SpeechEngine {
     this.download?.abort.abort();
   }
 
+  private single = new Map<SpeechModelId, Promise<void>>();
+
+  /**
+   * Jeden malý model bez ostatních (Kine AI Pro potřebuje jen hlídání řeči, 0,6 MB - kvůli němu
+   * se nestahuje přes půl gigabajtu modelu přepisu). Druhé volání během stahování se připojí.
+   */
+  ensureModel(id: SpeechModelId): Promise<void> {
+    if (this.installed(id)) return Promise.resolve();
+    const running = this.single.get(id);
+    if (running) return running;
+    mkdirSync(this.deps.modelsDir, { recursive: true });
+    const abort = new AbortController();
+    const promise = this.downloadModel(id, abort.signal, () => undefined, () => undefined).finally(() => {
+      this.single.delete(id);
+    });
+    this.single.set(id, promise);
+    return promise;
+  }
+
   private optional: Promise<void> | null = null;
   private optionalTried = false;
 
@@ -379,5 +398,37 @@ export class SpeechEngine {
     this.deps.log(`řeč: přepis ${Math.round(duration)} s zvuku za ${((Date.now() - started) / 1000).toFixed(1)} s, ${count} úseků, jazyk ${language}${job.language === 'auto' || !job.language ? ' (rozpoznaný)' : ''}`);
     onProgress?.(100);
     return { tracks: out, language };
+  }
+
+  /**
+   * Jen kdy kdo mluví (úseky řeči ve stopách, vteřiny od začátku klipu) - pro Kine AI Pro, kde slova
+   * píše Gemini. Stačí model hlídání řeči; když chybí, stáhne se (0,6 MB).
+   */
+  async speechRanges(job: Pick<SpeechJob, 'input' | 'durationSeconds' | 'tracks'>): Promise<{ kind: SpeechTrackKind; ranges: { t0: number; t1: number }[] }[]> {
+    await this.ensureModel('vad');
+    const duration = Math.max(0.1, job.durationSeconds);
+    const chunks = Math.max(1, Math.ceil(duration / SPEECH_CHUNK_SECONDS));
+    const merged = new Map<SpeechTrackKind, { t0: number; t1: number }[]>();
+    mkdirSync(this.deps.tempDir, { recursive: true });
+    this.cancelled = false;
+    for (let c = 0; c < chunks; c++) {
+      if (this.cancelled) throw new Error('cancelled');
+      const offset = c * SPEECH_CHUNK_SECONDS;
+      const seconds = Math.min(SPEECH_CHUNK_SECONDS, duration - offset);
+      const id = randomUUID();
+      const wavs = job.tracks.map((t, i) => ({ ...t, wav: join(this.deps.tempDir, `kine-ranges-${id}-${i}.wav`) }));
+      try {
+        for (const t of wavs) await this.deps.extractAudio(job.input, t.index, offset, seconds, t.wav);
+        const usable = wavs.filter((t) => existsSync(t.wav) && statSync(t.wav).size > 1000);
+        for (const t of wavs) if (!merged.has(t.kind)) merged.set(t.kind, []);
+        if (usable.length === 0) continue;
+        const result = await this.call({ type: 'ranges', id, vad: this.modelFile('vad'), tracks: usable.map((t) => ({ kind: t.kind, wav: t.wav })), offset });
+        if (result.type !== 'ranges') throw new Error('unexpected answer from the speech process');
+        for (const track of result.tracks) merged.set(track.kind, [...(merged.get(track.kind) ?? []), ...track.ranges]);
+      } finally {
+        for (const t of wavs) rmSync(t.wav, { force: true });
+      }
+    }
+    return [...merged.entries()].map(([kind, ranges]) => ({ kind, ranges }));
   }
 }

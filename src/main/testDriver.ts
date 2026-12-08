@@ -3425,6 +3425,184 @@ export async function runTestDriver(kine: {
       result.kineProOk = false;
     }
 
+    // 0.24.0 - vlastní AI s víc poskytovateli a víc AI najednou (napodobený server poskytovatelů na
+    // 127.0.0.1): model v tomhle počítači se seznamem modelů, výběr modelu, snímky z videa; pak
+    // sledování videa přes Gemini (klíč jen v paměti - zkouška), druhý názor a záloha, když hlavní
+    // AI spadne; chybějící klíč = srozumitelná chyba.
+    try {
+      const k = kine as any;
+      const calls: any[] = [];
+      const fake = { failMain: false };
+      const planText = (title: string, n: number) => JSON.stringify({ title, description: '', hashtags: ['kine'], cuts: Array.from({ length: n }, (_, i) => ({ clip: i + 1, start: 0.2, end: 2.4, note: title })) });
+      const server = createServer((req, res) => {
+        let body = '';
+        req.on('data', (d) => (body += d));
+        req.on('end', () => {
+          const send = (status: number, v: unknown) => {
+            res.writeHead(status, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(v));
+          };
+          const url = req.url ?? '';
+          if (req.method === 'GET' && url === '/v1/models') return send(200, { object: 'list', data: [{ id: 'mistni-model' }, { id: 'mistni-zaloha' }, { id: 'mistni-druhy' }, { id: 'nomic-embed-text' }] });
+          if (req.method === 'GET' && url.startsWith('/models')) return send(200, { models: [{ name: 'models/gemini-test', displayName: 'Gemini test', supportedGenerationMethods: ['generateContent'] }] });
+          let j: any = {};
+          try {
+            j = JSON.parse(body || '{}');
+          } catch {
+            return send(400, {});
+          }
+          if (url.startsWith('/models/') && url.endsWith(':generateContent')) {
+            const parts = j.contents?.[0]?.parts ?? [];
+            const video = parts.some((p: any) => p.inlineData?.mimeType === 'video/mp4');
+            calls.push({ kind: 'watch', model: decodeURIComponent(url.slice(8).split(':')[0]), key: req.headers['x-goog-api-key'] ?? null, video });
+            const text = JSON.stringify({ language: 'cs', speakers: [{ id: 'A', kind: 'player', description: '' }], lines: [{ t0: 0.3, t1: 1.6, speaker: 'A', text: 'vlastni sledovani' }], sounds: [], scenes: [{ t0: 0, t1: 3, text: 'own watch scene', interest: 3 }] });
+            return send(200, { candidates: [{ content: { parts: [{ text }] } }] });
+          }
+          if (url === '/v1/chat/completions') {
+            const content = j.messages?.[1]?.content;
+            const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((p: any) => p.type === 'text').map((p: any) => p.text).join('\n') : '';
+            const judge = /chief editor/.test(j.messages?.[0]?.content ?? '');
+            const images = Array.isArray(content) ? content.filter((p: any) => p.type === 'image_url').length : 0;
+            calls.push({ kind: judge ? 'judge' : 'plan', model: j.model, images, auth: req.headers.authorization ?? null, wishes: /creator's wishes/.test(text), scene: /own watch scene/.test(text) });
+            if (fake.failMain && j.model === 'mistni-model') return send(500, { error: 'overloaded' });
+            const clipsCount = (text.match(/### Clip \d+/g) ?? []).length || 1;
+            const answer = judge ? planText('Rozhodnuty plan', 2) : planText(`Plan ${j.model}`, Math.min(2, clipsCount));
+            return send(200, { choices: [{ message: { role: 'assistant', content: answer } }] });
+          }
+          send(404, {});
+        });
+      });
+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
+      const base = `http://127.0.0.1:${(server.address() as any).port}`;
+      process.env.KINE_TEST_AI_BASE = base;
+      let freshA: any = null;
+      let freshB: any = null;
+      let step = 'start';
+      try {
+        kine.settings.update({ aiProvider: 'own', aiProviderChosen: true, aiOwnProvider: 'local', aiOwnUrl: `${base}/v1`, aiOwnModel: '', aiOwnFrames: true, aiOwnWatch: null, aiOwnSecond: null, aiOwnFallback: null, aiInstructions: 'hlavne akce' });
+        kine.openSettings('clips');
+        await sleep(600);
+        const kw = kine.settingsWindow!;
+        const js = (code: string) => kw.webContents.executeJavaScript(code);
+        freshA = await kine.onClipHotkey();
+        await sleep(2500);
+        freshB = await kine.onClipHotkey();
+        await sleep(1200);
+        await js(`(() => { for (const s of document.querySelectorAll('.filters select')) { if ([...s.options].some((o) => o.value === 'all') && s.value !== 'all') { s.value = 'all'; s.dispatchEvent(new Event('change')); } } return true; })()`);
+        await sleep(500);
+        let picked = 0;
+        for (const id of [freshA?.id, freshB?.id]) {
+          if (await js(`(() => { const p = document.querySelector('.clips .clip[data-id="${id}"] .pick'); if (p) p.click(); return !!p; })()`)) picked += 1;
+          await sleep(300);
+        }
+        await sleep(400);
+        await js(`(() => { const b = document.querySelector('.selection-bar .sel-ai-more'); if (b) b.click(); return !!b; })()`);
+        // Seznam modelů z místního serveru se načte sám (klíč nechce).
+        let listed: any = null;
+        for (let i = 0; i < 40 && !listed; i++) {
+          await sleep(250);
+          listed = await js(`(() => { const r = document.querySelectorAll('.ai-dialog .ai-ref')[0]; const n = r ? r.querySelectorAll('datalist option').length : 0; return n > 0 ? { provider: document.querySelector('.ai-dialog .ai-provider')?.value, own: r.querySelector('.ai-ref-provider')?.value, options: [...r.querySelectorAll('datalist option')].map((o) => o.value), status: r.querySelector('.ai-models-status')?.textContent ?? '', frames: !!document.querySelector('.ai-dialog .ai-own-frames'), more: !!document.querySelector('.ai-dialog .ai-own-more') } : null; })()`);
+        }
+        await shot(kw, 'settings-ai-own-models');
+        await js(`(() => { const m = document.querySelectorAll('.ai-dialog .ai-ref')[0].querySelector('.ai-model'); m.value = 'mistni-model'; m.dispatchEvent(new Event('change')); return true; })()`);
+        await sleep(300);
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-go'); if (b) b.click(); return !!b; })()`);
+        const waitPlan = async () => {
+          for (let i = 0; i < 200; i++) {
+            await sleep(300);
+            // Bez modelu řeči se appka zeptá (přepis z počítače) - pokračovat bez něj.
+            await js(`(() => { const b = document.querySelector('.ai-dialog .ai-skip'); if (b) b.click(); return !!b; })()`);
+            const p = await js(`(() => { const d = document.querySelector('.ai-dialog'); const cuts = d ? d.querySelectorAll('.ai-cut').length : 0; return cuts > 0 ? { cuts, title: d.querySelector('.ai-title')?.value ?? '', text: d.textContent ?? '' } : (d?.querySelector('.ai-error')?.textContent ? { error: d.querySelector('.ai-error').textContent } : null); })()`);
+            if (p) return p;
+          }
+          return null;
+        };
+        step = 'first plan';
+        const first = await waitPlan();
+        const firstCalls = calls.splice(0);
+        step = `roles (first: ${JSON.stringify(first)?.slice(0, 200)}, state: ${await js(`(document.querySelector('.ai-dialog')?.textContent ?? 'no dialog').slice(0, 300)`)})`;
+        // Víc AI najednou: sledování videa (Gemini, klíč), druhý názor a záloha.
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-settings'); if (b) b.click(); return !!b; })()`);
+        await sleep(600);
+        const role = async (index: number, provider: string, model: string, key?: string) => {
+          await js(`(() => { const d = document.querySelector('.ai-dialog .ai-own-more'); if (d) d.open = true; const s = document.querySelectorAll('.ai-dialog .ai-ref')[${index}].querySelector('.ai-ref-provider'); s.value = '${provider}'; s.dispatchEvent(new Event('change')); return true; })()`);
+          await sleep(400);
+          if (key) {
+            await js(`(() => { const r = document.querySelectorAll('.ai-dialog .ai-ref')[${index}]; const k = r.querySelector('.ai-key'); k.value = '${key}'; r.querySelector('.ai-key-save').click(); return true; })()`);
+            await sleep(900);
+          }
+          await js(`(() => { const d = document.querySelector('.ai-dialog .ai-own-more'); if (d) d.open = true; const m = document.querySelectorAll('.ai-dialog .ai-ref')[${index}].querySelector('.ai-model'); m.value = '${model}'; m.dispatchEvent(new Event('change')); return true; })()`);
+          await sleep(300);
+        };
+        await role(1, 'gemini', 'gemini-test', 'zkusebni-klic-gemini-e2e-0000');
+        let geminiList: string[] = [];
+        for (let i = 0; i < 20 && geminiList.length === 0; i++) {
+          geminiList = await js(`(() => [...(document.querySelectorAll('.ai-dialog .ai-ref')[1]?.querySelectorAll('datalist option') ?? [])].map((o) => o.value))()`);
+          if (geminiList.length === 0) await sleep(250);
+        }
+        await role(2, 'local', 'mistni-druhy');
+        await role(3, 'local', 'mistni-zaloha');
+        const saved = kine.settings.get();
+        step = 'second plan';
+        await shot(kw, 'settings-ai-own-more');
+        fake.failMain = true;
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-go'); if (b) b.click(); return !!b; })()`);
+        const second = await waitPlan();
+        const secondCalls = calls.splice(0);
+        const doc = freshA?.id ? k.subs.get(freshA.id) : null;
+        // Klíč pro Gemini smazaný a klip bez titulků: sledování nejde -> srozumitelná chyba.
+        k.setAiKey(null, 'gemini');
+        if (freshA?.id) k.subs.remove(freshA.id);
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-settings'); if (b) b.click(); return !!b; })()`);
+        await sleep(500);
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-go'); if (b) b.click(); return !!b; })()`);
+        let failed = '';
+        for (let i = 0; i < 80 && !failed; i++) {
+          await sleep(250);
+          failed = await js(`document.querySelector('.ai-dialog .ai-error')?.textContent ?? ''`);
+        }
+        await js(`(() => { const o = document.querySelector('.ai-overlay'); if (o) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return !!o; })()`);
+        const watchCalls = secondCalls.filter((c) => c.kind === 'watch');
+        const planCalls = secondCalls.filter((c) => c.kind === 'plan');
+        const judgeCalls = secondCalls.filter((c) => c.kind === 'judge');
+        result.ownAi = {
+          picked, listed, first: first ? { cuts: first.cuts, title: first.title, error: first.error, own: /picked by your AI/.test(first.text ?? '') } : null, firstCalls, geminiList,
+          saved: { watch: saved.aiOwnWatch, second: saved.aiOwnSecond, fallback: saved.aiOwnFallback, model: saved.aiOwnModel },
+          second: second ? { cuts: second.cuts, title: second.title, error: second.error } : null, secondCalls, doc: doc ? { engine: doc.engine, said: doc.lines.some((l: any) => l.text === 'vlastni sledovani'), scenes: doc.scenes?.length ?? 0 } : null, failed,
+        };
+        result.ownAiOk =
+          picked === 2 && !!listed && listed.provider === 'own' && listed.own === 'local' && listed.options.join(',') === 'mistni-druhy,mistni-model,mistni-zaloha' && /3/.test(listed.status) && listed.frames && listed.more &&
+          !!first && first.cuts === 2 && first.title === 'Plan mistni-model' && /picked by your AI/.test(first.text ?? '') &&
+          firstCalls.length === 1 && firstCalls[0].model === 'mistni-model' && firstCalls[0].images >= 4 && firstCalls[0].wishes && firstCalls[0].auth === null &&
+          geminiList.join(',') === 'gemini-test' &&
+          saved.aiOwnModel === 'mistni-model' && saved.aiOwnWatch?.provider === 'gemini' && saved.aiOwnWatch?.model === 'gemini-test' && saved.aiOwnSecond?.model === 'mistni-druhy' && saved.aiOwnFallback?.model === 'mistni-zaloha' &&
+          !!second && second.title === 'Rozhodnuty plan' &&
+          watchCalls.length === 2 && watchCalls.every((c) => c.video && c.key === 'zkusebni-klic-gemini-e2e-0000' && c.model === 'gemini-test') &&
+          planCalls.map((c) => c.model).sort().join(',') === 'mistni-druhy,mistni-model,mistni-zaloha' && planCalls.every((c) => c.images === 0 && c.scene) &&
+          judgeCalls.map((c) => c.model).join(',') === 'mistni-model,mistni-zaloha' &&
+          !!doc && doc.engine === 4 && doc.lines.some((l: any) => l.text === 'vlastni sledovani') &&
+          /API key for Google Gemini is missing/.test(failed);
+      } catch (e) {
+        if (e && typeof e === 'object') (e as any).step = step;
+        throw e;
+      } finally {
+        delete process.env.KINE_TEST_AI_BASE;
+        server.close();
+        for (const c of [freshA, freshB]) {
+          if (!c?.id) continue;
+          k.library.remove(c.id);
+          k.library.purge(c.id);
+        }
+        k.setAiKey(null, 'gemini');
+        kine.settings.update({ aiProvider: 'local', aiProviderChosen: false, aiOwnProvider: 'openai', aiOwnUrl: '', aiOwnModel: '', aiOwnWatch: null, aiOwnSecond: null, aiOwnFallback: null, aiInstructions: '' });
+        kine.settingsWindow?.webContents.reload();
+        await sleep(2500);
+      }
+    } catch (e) {
+      result.ownAi = { error: (e as Error).stack ?? String(e), step: (e as any)?.step ?? null };
+      result.ownAiOk = false;
+    }
+
     // Průvodce jde spustit znovu z Appka -> O appce (kdo appku už má, jinak by nový krok nikdy neviděl).
     kine.openSettings('app:about');
     await sleep(700);
@@ -3494,7 +3672,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

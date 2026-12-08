@@ -886,6 +886,36 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.24.0
+
+Vlastní AI pro zkušené: víc poskytovatelů, seznam modelů i vlastní název modelu a víc AI najednou.
+Kdo nechce nic nastavovat, má dál Kine AI / Kine AI Pro jedním tlačítkem. Web Kine 0158 k tomu
+umí totéž na serveru (KINE_AI_PLAN / KINE_AI_WATCH / KINE_AI_SECOND ve Vercelu); appka 0.24.0
+funguje i bez něj.
+
+- **Poskytovatelé** (`src/shared/aiProviders.ts`): OpenAI (GPT), Anthropic (Claude), Google Gemini,
+  OpenRouter (jeden klíč, stovky modelů), model v tomhle počítači (Ollama, LM Studio) a vlastní
+  adresa kompatibilní s OpenAI. Hráč vybere poskytovatele, nic dalšího o adresách vědět nemusí.
+- **Seznam modelů**: appka si ho stáhne od poskytovatele (s uloženým klíčem; OpenRouter a místní
+  server i bez něj) a nabídne v poli modelu - jde ale napsat i vlastní název. Modely na obrázky,
+  hlas a vektory se nenabízí; u OpenRouteru se u sledování videa ukazují jen modely, které video berou.
+- **Klíče** jeden na poskytovatele, zašifrované systémem (`ai-keys.bin`; starý jeden klíč se převezme
+  jako klíč pro vlastní adresu). Každý jde jen na adresu svého poskytovatele.
+- **Snímky z videa** (výchozí zapnuto): vlastní AI dostane i zmenšené snímky z klipů, když model
+  obrázky umí - dřív dostávala jen text.
+- **Víc AI najednou** (sbalené "pro zkušené"):
+  - *sledování videa*: Gemini nebo video model přes OpenRouter zhlédne malou kopii klipů i se zvukem
+    - stejně jako Kine AI Pro (titulky verze 4, popis dění), jen s klíčem hráče a bez minut Kine;
+  - *druhý názor*: jiná AI napíše vlastní plán ve stejnou chvíli a hlavní z obou vybere / složí
+    lepší (rozhodčí dostane jen přepis a oba plány);
+  - *záloha*: když hlavní AI neodpoví nebo odpoví nesmysl, zkusí se tahle (i jako rozhodčí).
+- Když model nezná nastavení přemýšlení, appka to zkusí znovu bez něj. Čas ve tvaru "MM:SS" od AI
+  se převede na vteřiny.
+- Testy: unit `aiProviders.test.mjs` (adresy, požadavky všech tří tvarů, odpovědi, seznamy modelů,
+  role, nastavení postaru, zadání se snímky, sledování, rozhodčí); e2e `ownAiOk` (napodobený
+  server: seznam modelů z místního serveru, výběr modelu, snímky v požadavku; pak sledování videa
+  přes Gemini s klíčem, druhý názor a záloha při výpadku hlavní AI; chybějící klíč = srozumitelná chyba).
+
 ## Novinky 0.23.0
 
 Kine AI Pro: AI, která klipy opravdu zhlédne i se zvukem, a pole „Popiš, jaké video chceš".

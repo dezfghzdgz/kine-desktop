@@ -116,8 +116,9 @@ import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './ed
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
 import { SubtitleStore } from './subtitleStore';
-import { AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiTargetOf, aiAnswerText, aiPrompt, aiRequest, aiUrlAllowed, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
+import { AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
+import { AI_PROVIDERS, AI_PROVIDER_IDS, aiEndpoints, aiJudgePrompt, aiModelsFrom, aiModelsHeaders, aiProviderAnswer, aiProviderOf, aiProviderRequest, aiWatchPrompt, sanitizeAiRef, type AiModelInfo, type AiPart, type AiProviderId, type AiRef, type AiThinking } from '../shared/aiProviders';
 import { PRO_MAX_CHUNK_BYTES, PRO_PROXY, PRO_PROXY_SMALL, buildProSubtitleDoc, mergeProWatch, proChunks, proWatchFrom, type ProSpeaker, type ProWatch } from '../shared/kinePro';
 import { SUB_ENGINE, SUB_ENGINE_ACCURATE, SUB_ENGINE_GEMINI, buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subtitlesOutdated, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
@@ -355,6 +356,9 @@ if (!PRIMARY) app.quit();
 if (!app.isDefaultProtocolClient('kine')) {
   app.setAsDefaultProtocolClient('kine');
 }
+
+/** Kdo "zhlédne" kousek videa (Kine AI Pro na serveru, nebo vlastní AI hráče): vrací poznámky jako cizí data. */
+type ProWatcher = (body: { language: string | null; title: string; game: string | null; offset: number; seconds: number; index: number; total: number; speakers: { id: string; kind: string; description: string }[]; video: string }, signal: AbortSignal) => Promise<unknown>;
 
 class KineApp {
   settings!: SettingsStore;
@@ -3600,40 +3604,150 @@ class KineApp {
    */
   // ---- AI sestřih -------------------------------------------------------------------------------
 
+  /** Starý soubor s jedním klíčem (do 0.23.0) - převezme se jako klíč pro "vlastní adresu". */
   private aiKeyFile(): string {
     return join(app.getPath('userData'), 'ai-key.bin');
   }
 
-  /** Klíč k vlastní AI: uložený zašifrovaný systémem (safeStorage), okno ho zpátky nikdy nedostane. */
-  private aiKey(): string | null {
+  /** Klíče k vlastní AI, jeden na poskytovatele - zašifrované systémem (safeStorage). */
+  private aiKeysFile(): string {
+    return join(app.getPath('userData'), 'ai-keys.bin');
+  }
+
+  /** Zkouška appky na systému bez bezpečného úložiště: klíče jen v paměti (nikdy na disk). */
+  private aiTestKeys: Record<string, string> = {};
+
+  private aiCanStore(): boolean {
     try {
-      if (!safeStorage.isEncryptionAvailable()) return null;
-      return safeStorage.decryptString(readFileSync(this.aiKeyFile())) || null;
+      return safeStorage.isEncryptionAvailable() && !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text');
     } catch {
-      return null;
+      return false;
     }
   }
 
-  aiKeyStatus(): { hasKey: boolean; canStore: boolean; watermark: boolean } {
-    let canStore = false;
+  /** Všechny klíče (okno je zpátky nikdy nedostane - jen jestli jsou). */
+  private aiKeys(): Partial<Record<AiProviderId, string>> {
+    if (!this.aiCanStore()) return TEST_MODE ? { ...this.aiTestKeys } : {};
+    const out: Partial<Record<AiProviderId, string>> = {};
     try {
-      canStore = safeStorage.isEncryptionAvailable() && !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text');
+      const raw = JSON.parse(safeStorage.decryptString(readFileSync(this.aiKeysFile()))) as Record<string, unknown>;
+      for (const id of AI_PROVIDER_IDS) if (typeof raw[id] === 'string' && raw[id]) out[id] = String(raw[id]);
     } catch {
-      canStore = false;
+      // ještě žádné nejsou
     }
+    if (!out.custom) {
+      try {
+        const old = safeStorage.decryptString(readFileSync(this.aiKeyFile()));
+        if (old) out.custom = old;
+      } catch {
+        // starý klíč není
+      }
+    }
+    return out;
+  }
+
+  private aiKeyFor(provider: AiProviderId): string | null {
+    return this.aiKeys()[provider] ?? null;
+  }
+
+  aiKeyStatus(): { hasKey: boolean; canStore: boolean; watermark: boolean; keys: Record<AiProviderId, boolean> } {
+    const keys = this.aiKeys();
+    const has = Object.fromEntries(AI_PROVIDER_IDS.map((id) => [id, !!keys[id]])) as Record<AiProviderId, boolean>;
+    const main = aiProviderOf(this.settings.get().aiOwnProvider);
     // watermark: ve verzi zdarma dostane AI sestřih malý vodoznak Kine (okno to řekne předem).
-    return { hasKey: existsSync(this.aiKeyFile()) && this.aiKey() !== null, canStore, watermark: !this.hasClipsPlus() };
+    return { hasKey: has[main], canStore: this.aiCanStore() || TEST_MODE, watermark: !this.hasClipsPlus(), keys: has };
   }
 
-  setAiKey(key: string | null): { hasKey: boolean; canStore: boolean; watermark: boolean } {
+  /** Uloží (nebo s prázdným smaže) klíč poskytovatele; bez poskytovatele platí ten hlavní. */
+  setAiKey(key: string | null, providerRaw?: unknown): ReturnType<KineApp['aiKeyStatus']> {
+    const provider = providerRaw === undefined || providerRaw === null ? aiProviderOf(this.settings.get().aiOwnProvider) : aiProviderOf(providerRaw);
     const clean = (key ?? '').trim();
-    if (!clean) rmSync(this.aiKeyFile(), { force: true });
-    else if (clean.length <= 400 && this.aiKeyStatus().canStore) writeFileSync(this.aiKeyFile(), safeStorage.encryptString(clean));
+    if (clean.length > 400) return this.aiKeyStatus();
+    if (!this.aiCanStore()) {
+      if (TEST_MODE) {
+        if (clean) this.aiTestKeys[provider] = clean;
+        else delete this.aiTestKeys[provider];
+      }
+      return this.aiKeyStatus();
+    }
+    const keys = this.aiKeys();
+    if (clean) keys[provider] = clean;
+    else delete keys[provider];
+    writeFileSync(this.aiKeysFile(), safeStorage.encryptString(JSON.stringify(keys)));
+    // Starý soubor už není potřeba (klíč je v novém).
+    rmSync(this.aiKeyFile(), { force: true });
     return this.aiKeyStatus();
   }
 
+  /** Napodobenina rozhraní poskytovatelů při zkoušce appky (jen z testů). */
+  private aiTestBase(): string | undefined {
+    return TEST_MODE ? process.env.KINE_TEST_AI_BASE || undefined : undefined;
+  }
+
+  /** Seznam modelů poskytovatele (s uloženým klíčem). Chyba = okno nabídne napsat název ručně. */
+  async aiModels(providerRaw: unknown, urlRaw: unknown): Promise<{ ok: true; models: AiModelInfo[] } | { ok: false; error: string }> {
+    const provider = aiProviderOf(providerRaw);
+    const url = typeof urlRaw === 'string' && urlRaw.trim() ? urlRaw.trim() : undefined;
+    const ends = aiEndpoints({ provider, model: 'x', url }, this.aiTestBase());
+    if (!ends) return { ok: false, error: 'ai-not-set' };
+    const key = this.aiKeyFor(provider) ?? '';
+    if (AI_PROVIDERS[provider].needsKey && !key && provider !== 'openrouter') return { ok: false, error: 'ai-no-key' };
+    try {
+      const res = await net.fetch(ends.models, { headers: aiModelsHeaders(provider, key, url), signal: AbortSignal.timeout(15000) });
+      if (!res.ok) return { ok: false, error: `ai-http-${res.status}` };
+      const models = aiModelsFrom(provider, await res.json().catch(() => null));
+      return models.length > 0 ? { ok: true, models } : { ok: false, error: 'ai-bad-answer' };
+    } catch {
+      return { ok: false, error: 'ai-unreachable' };
+    }
+  }
+
+  /**
+   * Jedno volání vlastní AI (s klíčem poskytovatele). Když model odmítne nastavení přemýšlení
+   * (HTTP 400 se zmínkou o thinking / reasoning), zkusí to znovu bez něj. Chyby: ai-no-key:<kdo>,
+   * ai-http-<stav>, ai-unreachable, cancelled.
+   */
+  private async aiOwnCall(ref: AiRef, prompt: { system: string; parts: AiPart[] }, opts: { maxTokens?: number; thinking?: AiThinking; timeoutMs: number; signal?: AbortSignal }): Promise<string> {
+    const key = this.aiKeyFor(ref.provider) ?? '';
+    if (AI_PROVIDERS[ref.provider].needsKey && !key) throw new Error(`ai-no-key:${ref.provider}`);
+    let thinking = opts.thinking ?? null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const req = aiProviderRequest(ref, key, prompt, { maxTokens: opts.maxTokens, thinking, testBase: this.aiTestBase() });
+      let res: Response;
+      try {
+        const signals = [AbortSignal.timeout(opts.timeoutMs), ...(opts.signal ? [opts.signal] : [])];
+        res = await net.fetch(req.url, { method: 'POST', headers: req.headers, body: req.body, signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0] });
+      } catch (e) {
+        if (opts.signal?.aborted) throw new Error('cancelled');
+        throw new Error(`ai-unreachable: ${(e as Error).message.slice(0, 120)}`);
+      }
+      if (!res.ok) {
+        const detail = (await res.text().catch(() => '')).slice(0, 300);
+        log(`AI sestřih: ${ref.provider} ${ref.model} odpověděl HTTP ${res.status}`);
+        if (res.status === 400 && thinking && /thinking|reasoning/i.test(detail)) {
+          thinking = null;
+          continue;
+        }
+        throw new Error(`ai-http-${res.status}`);
+      }
+      return aiProviderAnswer(ref, await res.json().catch(() => null));
+    }
+    throw new Error('ai-http-400');
+  }
+
+  /** AI pro roli vlastní AI z nastavení (hlavní = poskytovatel, model, adresa). null = nevyplněné. */
+  private aiOwnRef(role: 'main' | 'watch' | 'second' | 'fallback'): AiRef | null {
+    const s = this.settings.get();
+    if (role === 'main') return sanitizeAiRef({ provider: s.aiOwnProvider, model: s.aiOwnModel, url: s.aiOwnUrl });
+    const raw = role === 'watch' ? s.aiOwnWatch : role === 'second' ? s.aiOwnSecond : s.aiOwnFallback;
+    const ref = sanitizeAiRef(raw, role === 'watch');
+    // Lokální / vlastní adresu má role svou, jinak tu z hlavní AI.
+    if (ref && (ref.provider === 'local' || ref.provider === 'custom') && !ref.url && s.aiOwnUrl) ref.url = s.aiOwnUrl.replace(/\/+$/, '');
+    return ref && aiEndpoints(ref, this.aiTestBase()) ? ref : null;
+  }
+
   /** Klipy pro AI sestřih (nejvýš AI_MAX_CLIPS, popořadě) a jejich přepis; chybějící titulky se nejdřív rozpoznají. */
-  private async aiClipInfos(ids: string[], transcribe: boolean, pro = false): Promise<AiClipInfo[]> {
+  private async aiClipInfos(ids: string[], transcribe: boolean, pro: ProWatcher | null = null): Promise<AiClipInfo[]> {
     const clips = ids
       .map((id) => this.library.get(id))
       .filter((c): c is Clip => !!c && c.durationSeconds > 0)
@@ -3645,8 +3759,9 @@ class KineApp {
       const c = clips[i];
       let doc = this.subs.get(c.id);
       if (pro) {
-        // Kine AI Pro: klip zhlédne Gemini - jednou; co už zhlédla (nebo hráč ručně upravil a popis dění má), se znovu neposílá.
-        if (!doc || !(doc.engine === SUB_ENGINE_GEMINI || (doc.edited === true && (doc.scenes?.length ?? 0) > 0))) doc = await this.aiProWatch(c, i + 1, clips.length);
+        // Kine AI Pro (nebo vlastní AI se sledováním videa): klip se zhlédne jednou; co už AI zhlédla
+        // (nebo hráč ručně upravil a popis dění má), se znovu neposílá.
+        if (!doc || !(doc.engine === SUB_ENGINE_GEMINI || (doc.edited === true && (doc.scenes?.length ?? 0) > 0))) doc = await this.aiProWatch(c, i + 1, clips.length, pro);
       } else if ((!doc || subtitlesOutdated(doc, this.settings.get().speechAccurate ? SUB_ENGINE_ACCURATE : SUB_ENGINE)) && transcribe) {
         // Titulky ze starší verze měly věty i o několik vteřin vedle - vytvoří se znovu (ručně upravené nikdy).
         this.broadcast('ai:progress', { stage: 'speech', index: i + 1, total: clips.length });
@@ -3681,6 +3796,30 @@ class KineApp {
     }
   }
 
+  /** Kine AI Pro: kousek videa zhlédne server Kine (minuty hlídá a počítá server). */
+  private kineWatcher(): ProWatcher {
+    return async (body, signal) => {
+      try {
+        return (await this.kineApi.aiWatch(body, signal)).watch;
+      } catch (e) {
+        if (signal.aborted) throw new Error('cancelled');
+        if (e instanceof KineApiError) {
+          log(`Kine AI Pro: server odpověděl ${e.status} ${e.code ?? ''}`);
+          throw new Error(`ai-kine-pro-${e.code ?? e.status}`);
+        }
+        throw new Error(`ai-unreachable: ${(e as Error).message.slice(0, 120)}`);
+      }
+    };
+  }
+
+  /** Vlastní AI se sledováním videa: kousek zhlédne přímo poskytovatel hráče (Gemini / OpenRouter) s jeho klíčem. */
+  private ownWatcher(ref: AiRef): ProWatcher {
+    return async (body, signal) => {
+      const text = await this.aiOwnCall(ref, aiWatchPrompt({ ...body, mp4: body.video }), { maxTokens: 16000, thinking: 'low', timeoutMs: 150000, signal });
+      return parseAiAnswer(text);
+    };
+  }
+
   /** Běžící Kine AI Pro - zavřením okna AI sestřihu se zastaví (další kousky se neposílají). */
   private aiProAbort: AbortController | null = null;
 
@@ -3690,7 +3829,7 @@ class KineApp {
    * dodá přesné časy řeči a pozná hráče podle mikrofonu. Výsledek se uloží jako titulky klipu;
    * ručně upravené titulky zůstanou, přibude jen popis dění.
    */
-  private async aiProWatch(c: Clip, index: number, total: number): Promise<SubtitleDoc> {
+  private async aiProWatch(c: Clip, index: number, total: number, watcher: ProWatcher): Promise<SubtitleDoc> {
     const s = this.settings.get();
     // Jazyk řeči jen když ho hráč zadal; jinak ho Gemini pozná sama (jazyk appky by ji mohl svést k překladu).
     const wanted = speechLanguageOf(s.speechLanguage);
@@ -3715,19 +3854,9 @@ class KineApp {
         queue.unshift({ start: chunk.start, seconds: half }, { start: Math.round((chunk.start + half) * 100) / 100, seconds: Math.round((chunk.seconds - half) * 100) / 100 });
         continue;
       }
-      let answer: Awaited<ReturnType<KineApi['aiWatch']>>;
-      try {
-        if (abort.signal.aborted) throw new Error('cancelled');
-        answer = await this.kineApi.aiWatch({ language: expected, title: c.title, game: c.game ?? null, offset: chunk.start, seconds: chunk.seconds, index: done + 1, total: count, speakers, video: mp4.toString('base64') }, abort.signal);
-      } catch (e) {
-        if (abort.signal.aborted) throw new Error('cancelled');
-        if (e instanceof KineApiError) {
-          log(`Kine AI Pro: server odpověděl ${e.status} ${e.code ?? ''}`);
-          throw new Error(`ai-kine-pro-${e.code ?? e.status}`);
-        }
-        throw new Error(`ai-unreachable: ${(e as Error).message.slice(0, 120)}`);
-      }
-      const watch = proWatchFrom(answer.watch, chunk.seconds);
+      if (abort.signal.aborted) throw new Error('cancelled');
+      const answer = await watcher({ language: expected, title: c.title, game: c.game ?? null, offset: chunk.start, seconds: chunk.seconds, index: done + 1, total: count, speakers, video: mp4.toString('base64') }, abort.signal);
+      const watch = proWatchFrom(answer, chunk.seconds);
       if (watch) {
         parts.push({ offset: chunk.start, watch });
         for (const sp of watch.speakers) if (!speakers.some((x) => x.id === sp.id)) speakers.push(sp);
@@ -3780,26 +3909,37 @@ class KineApp {
     const infos = await this.aiClipInfos(ids, false);
     const s = this.settings.get();
     const prompt = aiPrompt(infos, aiTargetOf(s.aiTargetSeconds), this.aiLanguageName(), aiInstructionsOf(s.aiInstructions));
-    return `${prompt.system}\n\n${prompt.user}`;
+    const main = this.aiOwnRef('main');
+    const extras = [
+      main && s.aiOwnFrames && AI_PROVIDERS[main.provider].images && !this.aiOwnRef('watch') ? '[+ downscaled still frames from the clips, each labelled with its time]' : '',
+      this.aiOwnRef('watch') ? `[+ ${this.aiOwnRef('watch')!.provider} ${this.aiOwnRef('watch')!.model} first watches a small copy of each clip with sound (360p, 1 frame per second)]` : '',
+      this.aiOwnRef('second') ? `[+ second opinion: ${this.aiOwnRef('second')!.provider} ${this.aiOwnRef('second')!.model} writes its own plan, the main AI picks the better one]` : '',
+    ].filter(Boolean);
+    return `${prompt.system}\n\n${prompt.user}${extras.length > 0 ? `\n\n${extras.join('\n')}` : ''}`;
   }
 
   /**
    * Plán střihů podle toho, kdo stříhá: 'kinePro' = Kine AI Pro (Gemini klipy zhlédne i se zvukem,
    * plán pak napíše z přepisu a popisu dění), 'kine' = Kine AI (přepis z počítače + zmenšené snímky),
-   * 'own' = vlastní AI hráče (jen text - aiPrompt), jinak plán bez AI podle řeči. Přání hráče
-   * ("Popiš, jaké video chceš") dostane každá AI.
+   * 'own' = vlastní AI hráče (aiOwnPlan - poskytovatel a model podle nastavení, volitelně víc AI
+   * najednou), jinak plán bez AI podle řeči. Přání hráče ("Popiš, jaké video chceš") dostane každá AI.
    */
   async aiPlan(ids: string[], opts: unknown): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> {
     const o = (opts && typeof opts === 'object' ? opts : {}) as { skipSpeech?: unknown };
     const s = this.settings.get();
     const pro = s.aiProvider === 'kinePro';
+    const own = s.aiProvider === 'own';
     if ((pro || s.aiProvider === 'kine') && !this.auth.current()) throw new Error('ai-kine-login');
-    if (pro) this.aiProAbort = new AbortController();
+    const ownMain = own ? this.aiOwnRef('main') : null;
+    if (own && !ownMain) throw new Error('ai-not-set');
+    const ownWatch = own ? this.aiOwnRef('watch') : null;
+    const watcher: ProWatcher | null = pro ? this.kineWatcher() : ownWatch ? this.ownWatcher(ownWatch) : null;
+    if (watcher) this.aiProAbort = new AbortController();
     let infos: AiClipInfo[];
     try {
-      infos = await this.aiClipInfos(ids, !pro && o.skipSpeech !== true, pro);
+      infos = await this.aiClipInfos(ids, !watcher && o.skipSpeech !== true, watcher);
     } finally {
-      if (pro) this.aiProAbort = null;
+      if (watcher) this.aiProAbort = null;
     }
     const target = aiTargetOf(s.aiTargetSeconds);
     const instructions = aiInstructionsOf(s.aiInstructions);
@@ -3831,26 +3971,79 @@ class KineApp {
       log(`AI sestřih: plán od Kine AI${pro ? ' Pro' : ''} - ${plan.cuts.length} střihů, ${frames.reduce((n, c) => n + c.frames.length, 0)} snímků${instructions ? ', s přáním hráče' : ''}`);
       return { plan, clips };
     }
-    if (s.aiProvider !== 'own') return { plan: localPlan(infos, target, title), clips };
-    if (!s.aiOwnUrl || !s.aiOwnModel || !aiUrlAllowed(s.aiOwnUrl)) throw new Error('ai-not-set');
-    this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
-    const req = aiRequest(s.aiOwnUrl, s.aiOwnModel, this.aiKey() ?? '', aiPrompt(infos, target, this.aiLanguageName(), instructions));
-    let res: Response;
-    try {
-      res = await net.fetch(s.aiOwnUrl, { method: 'POST', headers: req.headers, body: req.body, signal: AbortSignal.timeout(180000) });
-    } catch (e) {
-      throw new Error(`ai-unreachable: ${(e as Error).message.slice(0, 120)}`);
-    }
-    if (!res.ok) {
-      log(`AI sestřih: vlastní AI odpověděla HTTP ${res.status}`);
-      throw new Error(`ai-http-${res.status}`);
-    }
-    const text = aiAnswerText(s.aiOwnUrl, await res.json().catch(() => null));
-    const plan = sanitizeAiPlan(parseAiAnswer(text), infos, 'own');
-    if (!plan) throw new Error('ai-bad-answer');
+    if (!own || !ownMain) return { plan: localPlan(infos, target, title), clips };
+    const plan = await this.aiOwnPlan(infos, ownMain, { target, instructions, watched: !!ownWatch });
     if (!plan.title) plan.title = title;
-    log(`AI sestřih: plán od vlastní AI - ${plan.cuts.length} střihů`);
     return { plan, clips };
+  }
+
+  /**
+   * Plán od vlastní AI: hlavní AI (s uloženými snímky, když je hráč zapnul a model obrázky umí);
+   * když neodpoví nebo nesmyslně, záloha. S druhým názorem napíšou plán dvě AI naráz a hlavní
+   * z obou vybere / složí lepší (když rozhodnutí nevyjde, platí plán hlavní AI).
+   */
+  private async aiOwnPlan(infos: AiClipInfo[], main: AiRef, o: { target: number; instructions: string; watched: boolean }): Promise<AiPlan> {
+    const s = this.settings.get();
+    const fallback = this.aiOwnRef('fallback');
+    const second = this.aiOwnRef('second');
+    const language = this.aiLanguageName();
+    // Snímky jen tam, kde je model umí - a ne po sledování videa (popis dění už plán má).
+    const wantFrames = s.aiOwnFrames && !o.watched && [main, fallback, second].some((r) => r && AI_PROVIDERS[r.provider].images);
+    let frames: { id: string; frames: { t: number; jpeg: string }[] }[] = [];
+    if (wantFrames) {
+      this.broadcast('ai:progress', { stage: 'frames', index: 1, total: 1 });
+      frames = await this.aiFrames(infos, AI_FRAME_BUDGET);
+    }
+    const withFrames = aiOwnPrompt(infos, o.target, language, o.instructions, frames);
+    const textOnly = aiOwnPrompt(infos, o.target, language, o.instructions);
+    const promptFor = (ref: AiRef) => (AI_PROVIDERS[ref.provider].images && withFrames.frames > 0 ? withFrames : textOnly);
+    const ask = async (ref: AiRef): Promise<AiPlan> => {
+      const prompt = promptFor(ref);
+      const text = await this.aiOwnCall(ref, { system: prompt.system, parts: prompt.parts }, { maxTokens: 8000, thinking: 'medium', timeoutMs: 180000 });
+      const plan = sanitizeAiPlan(parseAiAnswer(text), infos, 'own');
+      if (!plan) throw new Error('ai-bad-answer');
+      return plan;
+    };
+    const askWithFallback = async (): Promise<AiPlan> => {
+      try {
+        return await ask(main);
+      } catch (e) {
+        if (!fallback || /cancelled/.test((e as Error).message)) throw e;
+        log(`AI sestřih: hlavní AI (${main.provider} ${main.model}) selhala (${(e as Error).message.slice(0, 80)}) - zkouším zálohu ${fallback.provider} ${fallback.model}`);
+        return ask(fallback);
+      }
+    };
+    this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
+    if (!second) {
+      const plan = await askWithFallback();
+      log(`AI sestřih: plán od vlastní AI - ${plan.cuts.length} střihů, ${withFrames.frames} snímků`);
+      return plan;
+    }
+    const [a, b] = await Promise.allSettled([askWithFallback(), ask(second)]);
+    const planA = a.status === 'fulfilled' ? a.value : null;
+    const planB = b.status === 'fulfilled' ? b.value : null;
+    if (!planA && !planB) throw (a as PromiseRejectedResult).reason;
+    if (!planA || !planB) {
+      log(`AI sestřih: druhý názor - odpověděla jen jedna AI`);
+      return (planA ?? planB)!;
+    }
+    // Rozhodčí (hlavní AI, jinak záloha): přepis bez snímků + oba plány s čísly klipů.
+    const number = new Map(infos.map((c, i) => [c.id, i + 1]));
+    const numbered = (p: AiPlan) => ({ title: p.title, cuts: p.cuts.map((c) => ({ clip: number.get(c.clip) ?? 0, start: c.start, end: c.end, note: c.note })) });
+    const judgePrompt = aiJudgePrompt(textOnly.user, [numbered(planA), numbered(planB)], o.target, language);
+    for (const judge of [main, fallback].filter((r): r is AiRef => !!r)) {
+      try {
+        const text = await this.aiOwnCall(judge, judgePrompt, { maxTokens: 8000, thinking: 'low', timeoutMs: 120000 });
+        const plan = sanitizeAiPlan(parseAiAnswer(text), infos, 'own');
+        if (plan) {
+          log(`AI sestřih: druhý názor - rozhodl ${judge.provider} ${judge.model}, ${plan.cuts.length} střihů`);
+          return plan;
+        }
+      } catch (e) {
+        log(`AI sestřih: rozhodnutí (${judge.provider}) se nepovedlo (${(e as Error).message.slice(0, 80)})`);
+      }
+    }
+    return planA;
   }
 
   // ---- Kine AI a sdílení dat pro zlepšování AI ------------------------------------------------------
@@ -5304,7 +5497,8 @@ class KineApp {
       // Zásady jsou veřejná stránka webu Kine - v prohlížeči hráče (appka mluví jen s oficiálním Kine).
       void shell.openExternal(`${this.settings.get().siteUrl.replace(/\/+$/, '')}/privacy`);
     });
-    ipc.handle('ai:setKey', (_e, key: unknown) => this.setAiKey(typeof key === 'string' ? key : null));
+    ipc.handle('ai:setKey', (_e, key: unknown, provider: unknown) => this.setAiKey(typeof key === 'string' ? key : null, provider));
+    ipc.handle('ai:models', (_e, provider: unknown, url: unknown) => this.aiModels(provider, url));
     ipc.handle('voices:list', () => this.subs.voiceList());
     ipc.handle('voices:delete', (_e, id: unknown) => {
       if (typeof id === 'string') this.subs.deleteVoice(id);

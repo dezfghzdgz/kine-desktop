@@ -1,6 +1,7 @@
 import { DEFAULT_SUB_STYLE, sanitizeSubStyle } from './subtitles';
 import { SPEECH_LANGUAGES } from './speech';
 import { aiInstructionsOf, aiTargetOf } from './aiEdit';
+import { aiProviderOf, sanitizeAiRef } from './aiProviders';
 import { type FrameStyle, CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
 import { isHotkey } from './hotkeys';
 import { LIVE_QUALITIES, liveBitrate } from './live';
@@ -104,8 +105,13 @@ export const DEFAULT_SETTINGS: Settings = {
   aiProvider: 'local',
   aiProviderChosen: false,
   aiInstructions: '',
+  aiOwnProvider: 'openai',
   aiOwnUrl: '',
   aiOwnModel: '',
+  aiOwnFrames: true,
+  aiOwnWatch: null,
+  aiOwnSecond: null,
+  aiOwnFallback: null,
   aiTargetSeconds: 60,
   aiSubtitles: true,
   desktopShortcut: true,
@@ -300,8 +306,14 @@ export function sanitizeSettings(input: unknown): Settings {
     aiProvider: oneOf(raw.aiProvider, ['local', 'kine', 'kinePro', 'own'] as const, d.aiProvider),
     aiProviderChosen: raw.aiProviderChosen === true,
     aiInstructions: aiInstructionsOf(raw.aiInstructions),
+    // Starší nastavení mělo jen adresu a model: s adresou to je "vlastní adresa", jinak OpenAI.
+    aiOwnProvider: raw.aiOwnProvider === undefined ? (/^https?:\/\//i.test(String(raw.aiOwnUrl ?? '')) ? 'custom' : d.aiOwnProvider) : aiProviderOf(raw.aiOwnProvider, d.aiOwnProvider),
     aiOwnUrl: /^https?:\/\/[^\s]{4,300}$/i.test(String(raw.aiOwnUrl ?? '')) ? String(raw.aiOwnUrl) : '',
-    aiOwnModel: text(raw.aiOwnModel, d.aiOwnModel, 80),
+    aiOwnModel: text(raw.aiOwnModel, d.aiOwnModel, 120),
+    aiOwnFrames: raw.aiOwnFrames !== false,
+    aiOwnWatch: sanitizeAiRef(raw.aiOwnWatch, true),
+    aiOwnSecond: sanitizeAiRef(raw.aiOwnSecond),
+    aiOwnFallback: sanitizeAiRef(raw.aiOwnFallback),
     aiTargetSeconds: aiTargetOf(raw.aiTargetSeconds ?? d.aiTargetSeconds),
     aiSubtitles: bool(raw.aiSubtitles, d.aiSubtitles),
     desktopShortcut: bool(raw.desktopShortcut, d.desktopShortcut),

@@ -313,9 +313,20 @@ export type Settings = {
   aiProviderChosen: boolean;
   /** "Popiš, jaké video chceš" - přání k sestřihu pro AI (nejvýš AI_MAX_INSTRUCTIONS znaků). */
   aiInstructions: string;
-  /** Vlastní AI: adresa rozhraní (Anthropic nebo kompatibilní s OpenAI) a model. Klíč je zvlášť, zašifrovaný. */
+  /**
+   * Vlastní AI (pro zkušené): poskytovatel, model (ze seznamu nebo vlastní název) a u `local`
+   * / `custom` adresa (u `custom` celá adresa rozhraní jako dřív). Klíče jsou zvlášť, zašifrované,
+   * jeden na poskytovatele.
+   */
+  aiOwnProvider: import('./aiProviders').AiProviderId;
   aiOwnUrl: string;
   aiOwnModel: string;
+  /** Poslat vlastní AI i zmenšené snímky z videa (když model obrázky umí). */
+  aiOwnFrames: boolean;
+  /** Víc AI najednou: sledování videa (jako Kine AI Pro), druhý názor, záloha. null = vypnuto. */
+  aiOwnWatch: import('./aiProviders').AiRef | null;
+  aiOwnSecond: import('./aiProviders').AiRef | null;
+  aiOwnFallback: import('./aiProviders').AiRef | null;
   /** AI sestřih: cílová délka (vteřiny) a jestli do něj vypálit titulky. */
   aiTargetSeconds: number;
   aiSubtitles: boolean;

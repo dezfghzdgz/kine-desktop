@@ -21,10 +21,12 @@ import { SUB_MAX_TEXT, activeLines, displayText, type SubtitleDoc } from '../sha
 import { clear, errorText, fileUrl, formatDate, formatDuration, h } from './ui';
 import { icon } from './icons';
 import { createKineAiBox, type KineAiApi, type KineAiInfo } from './kineAiPanel';
+import { AI_PROVIDERS, AI_PROVIDER_IDS, AI_VIDEO_PROVIDERS, sanitizeAiRef, type AiModelInfo, type AiProviderId, type AiRef } from '../shared/aiProviders';
 
 type T = (key: Key, vars?: Record<string, string | number>) => string;
 type PlanResult = { plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] };
-type KeyStatus = { hasKey: boolean; canStore: boolean; watermark?: boolean };
+type KeyStatus = { hasKey: boolean; canStore: boolean; watermark?: boolean; keys?: Record<string, boolean> };
+type ModelList = { ok: true; models: AiModelInfo[] } | { ok: false; error: string };
 
 export type AiEditApi = {
   plan: (ids: string[], opts: { skipSpeech?: boolean }) => Promise<PlanResult>;
@@ -33,7 +35,9 @@ export type AiEditApi = {
   /** Obrázek vodoznaku Kine (verze zdarma); null = hlavní proces vezme ikonu appky. */
   watermark?: () => Promise<Uint8Array | null>;
   keyStatus: () => Promise<KeyStatus>;
-  setKey: (key: string | null) => Promise<KeyStatus>;
+  setKey: (key: string | null, provider?: string) => Promise<KeyStatus>;
+  /** Vlastní AI: seznam modelů poskytovatele (s uloženým klíčem). */
+  models?: (provider: string, url?: string) => Promise<ModelList>;
   onProgress: (cb: (p: { stage: 'speech' | 'frames' | 'watch' | 'timing' | 'ai'; index: number; total: number; part?: number; parts?: number }) => void) => () => void;
   /** Kine AI a sdílení dat (stav, souhlas, smazání, zásady) - bez něj okno Kine AI nenabízí. */
   kine?: KineAiApi;
@@ -225,6 +229,8 @@ export function openAiEdit(deps: {
         : 'kineAiFailed';
       return t(key, { limit: kine?.state?.kineAi.limit ?? 0, plan: t('planClips') });
     }
+    const noKey = /ai-no-key:([a-z]+)/.exec(raw)?.[1];
+    if (noKey) return t('aiErrorNoKey', { provider: (AI_PROVIDER_IDS as readonly string[]).includes(noKey) ? providerLabel(noKey as AiProviderId) : noKey });
     if (/ai-not-set/.test(raw)) return t('aiErrorNotSet');
     if (/ai-http-401|ai-http-403/.test(raw)) return t('aiErrorKey');
     if (/ai-http-(\d+)/.test(raw)) return t('aiErrorHttp', { status: raw.match(/ai-http-(\d+)/)![1] });
@@ -480,6 +486,157 @@ export function openAiEdit(deps: {
     return h('label', { class: 'row ai-target-box', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiTarget')), select, custom, unit);
   }
 
+  // ---- vlastní AI: poskytovatel, klíč, model (ze seznamu nebo vlastní název) a víc AI najednou ----
+
+  /** Rozpracované role (poskytovatel bez modelu se ještě neuloží - ať výběr nezmizí). */
+  const drafts: Record<'watch' | 'second' | 'fallback', { provider: AiProviderId; model: string; url?: string } | null> = {
+    watch: deps.settings().aiOwnWatch ?? null,
+    second: deps.settings().aiOwnSecond ?? null,
+    fallback: deps.settings().aiOwnFallback ?? null,
+  };
+  /** Načtené seznamy modelů (podle poskytovatele a adresy) a které se už zkoušely načíst samy. */
+  const modelLists = new Map<string, ModelList>();
+  const modelsTried = new Set<string>();
+  /** Výběry modelu, které právě visí v okně - seznam načtený později se ukáže ve všech (okno se mezitím mohlo překreslit). */
+  const modelFillers = new Map<string, Set<() => void>>();
+  let pickerSeq = 0;
+
+  function providerLabel(id: AiProviderId): string {
+    return id === 'local' ? t('aiOwnProviderLocal') : id === 'custom' ? t('aiOwnProviderCustom') : AI_PROVIDERS[id].name;
+  }
+
+  /**
+   * Výběr AI pro jednu roli: poskytovatel, u místního / vlastního adresa, klíč (jeden na
+   * poskytovatele, sdílený rolemi), model se seznamem od poskytovatele a s vlastním názvem.
+   */
+  function aiRefPicker(o: { label: string; hint?: string; value: { provider: AiProviderId; model: string; url?: string } | null; providers: readonly AiProviderId[]; optional: boolean; videoOnly?: boolean; onChange: (v: { provider: AiProviderId; model: string; url?: string } | null) => void }): HTMLElement {
+    const id = `ai-models-${++pickerSeq}`;
+    const value = o.value;
+    const select = h('select', { class: 'ai-ref-provider' }) as HTMLSelectElement;
+    if (o.optional) select.append(h('option', { value: '' }, t('aiOwnOff')));
+    for (const p of o.providers) select.append(h('option', { value: p }, providerLabel(p)));
+    select.value = value?.provider ?? '';
+    select.addEventListener('change', () => {
+      // Jiný poskytovatel = jiný model i adresa (adresa místního serveru se k OpenAI nehodí).
+      o.onChange(select.value ? { provider: select.value as AiProviderId, model: '', url: select.value === value?.provider ? value?.url : undefined } : null);
+      render();
+    });
+    const box = h('div', { class: 'ai-ref' }, h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, o.label), select));
+    if (o.hint) box.append(h('div', { class: 'hint', style: 'margin:0' }, o.hint));
+    if (!value) return box;
+    const spec = AI_PROVIDERS[value.provider];
+    const listKey = `${value.provider}|${value.url ?? ''}`;
+    if (value.provider === 'local' || value.provider === 'custom') {
+      const url = h('input', { type: 'text', class: 'ai-url', value: value.url ?? '', placeholder: value.provider === 'local' ? spec.base : 'https://.../v1/chat/completions', spellcheck: 'false' }) as HTMLInputElement;
+      url.addEventListener('change', () => {
+        o.onChange({ ...value, url: url.value.trim() });
+        render();
+      });
+      box.append(h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, value.provider === 'local' ? t('aiOwnUrlLocal', { url: spec.base }) : t('aiOwnUrl')), url));
+    }
+    if (spec.needsKey || value.provider === 'custom') {
+      const has = !!keyStatus.keys?.[value.provider];
+      const key = h('input', { type: 'password', class: 'ai-key', placeholder: has ? t('aiKeySaved') : t('aiKeyPlaceholder'), autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
+      const saveKey = async () => {
+        if (!key.value.trim()) return;
+        keyStatus = await api.setKey(key.value.trim(), value.provider);
+        modelsTried.delete(listKey);
+        modelLists.delete(listKey);
+        render();
+      };
+      box.append(
+        h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiOwnKeyFor', { provider: providerLabel(value.provider) })),
+          h('span', { class: 'row', style: 'gap:6px' }, key,
+            h('button', { class: 'small ai-key-save', disabled: !keyStatus.canStore, onclick: () => void saveKey() }, t('save')),
+            has ? h('button', { class: 'small quiet', onclick: async () => { keyStatus = await api.setKey(null, value.provider); render(); } }, t('aiKeyRemove')) : null
+          )
+        ),
+        ...(spec.keyPage ? [h('div', { class: 'hint', style: 'margin:0' }, t('aiOwnKeyWhere', { page: spec.keyPage }))] : [])
+      );
+    }
+    // Model: seznam od poskytovatele (datalist - jde i psát vlastní název).
+    const list = h('datalist', { id });
+    const status = h('span', { class: 'faint ai-models-status' });
+    const fill = () => {
+      clear(list);
+      const got = modelLists.get(listKey);
+      if (!got) {
+        status.textContent = modelsTried.has(listKey) ? t('loading') : '';
+        return;
+      }
+      if (!got.ok) {
+        status.textContent = got.error === 'ai-no-key' ? t('aiOwnModelsNeedKey') : t('aiOwnModelsFailed');
+        return;
+      }
+      const models = o.videoOnly && value.provider === 'openrouter' ? got.models.filter((m) => m.video) : got.models;
+      for (const m of models) list.append(h('option', { value: m.id, label: m.video && value.provider === 'openrouter' ? `${m.name} · video` : m.name }));
+      status.textContent = t('aiOwnModelsLoaded', { count: models.length });
+    };
+    const load = async () => {
+      if (!api.models) return;
+      modelsTried.add(listKey);
+      status.textContent = t('loading');
+      fill();
+      modelLists.set(listKey, await api.models(value.provider, value.url).catch(() => ({ ok: false as const, error: 'ai-unreachable' })));
+      for (const f of [...(modelFillers.get(listKey) ?? [])]) f();
+    };
+    const fillers = modelFillers.get(listKey) ?? new Set<() => void>();
+    const live = () => {
+      if (list.isConnected) fill();
+      else fillers.delete(live);
+    };
+    fillers.add(live);
+    modelFillers.set(listKey, fillers);
+    const model = h('input', { type: 'text', class: 'ai-model', list: id, value: value.model, placeholder: t('aiModelPlaceholder'), spellcheck: 'false', autocomplete: 'off' }) as HTMLInputElement;
+    model.addEventListener('change', () => o.onChange({ ...value, model: model.value.trim() }));
+    box.append(
+      h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiOwnModel')),
+        h('span', { class: 'row', style: 'gap:6px;align-items:center' }, model, list, api.models ? h('button', { class: 'small quiet ai-models-load', onclick: () => void load() }, icon('download', 12), t('aiOwnLoadModels')) : null)
+      ),
+      h('div', { class: 'hint', style: 'margin:0' }, t('aiOwnModelHint'), ' ', status)
+    );
+    fill();
+    // Seznam se načte sám, když jde (klíč je uložený nebo ho poskytovatel nechce) - jednou za otevření okna.
+    const canList = !spec.needsKey || value.provider === 'openrouter' || !!keyStatus.keys?.[value.provider];
+    if (api.models && canList && !modelsTried.has(listKey) && (value.provider !== 'custom' || value.url)) void load();
+    return box;
+  }
+
+  function ownView(): HTMLElement {
+    const s = deps.settings();
+    const mainValue = { provider: s.aiOwnProvider, model: s.aiOwnModel, url: s.aiOwnUrl || undefined };
+    const saveRole = (role: 'watch' | 'second' | 'fallback', v: { provider: AiProviderId; model: string; url?: string } | null) => {
+      drafts[role] = v;
+      const clean = v ? sanitizeAiRef(v, role === 'watch') : null;
+      deps.saveSettings(role === 'watch' ? { aiOwnWatch: clean } : role === 'second' ? { aiOwnSecond: clean } : { aiOwnFallback: clean });
+    };
+    const frames = h('input', { type: 'checkbox', class: 'ai-own-frames' }) as HTMLInputElement;
+    frames.checked = s.aiOwnFrames;
+    frames.addEventListener('change', () => deps.saveSettings({ aiOwnFrames: frames.checked }));
+    const anyRole = !!(drafts.watch || drafts.second || drafts.fallback);
+    const more = h('details', { class: 'ai-own-more', ...(anyRole ? { open: 'true' } : {}) },
+      h('summary', {}, t('aiOwnMore')),
+      aiRefPicker({ label: t('aiOwnWatch'), hint: t('aiOwnWatchHint'), value: drafts.watch, providers: AI_VIDEO_PROVIDERS, optional: true, videoOnly: true, onChange: (v) => saveRole('watch', v) }),
+      aiRefPicker({ label: t('aiOwnSecond'), hint: t('aiOwnSecondHint'), value: drafts.second, providers: AI_PROVIDER_IDS, optional: true, onChange: (v) => saveRole('second', v) }),
+      aiRefPicker({ label: t('aiOwnFallback'), hint: t('aiOwnFallbackHint'), value: drafts.fallback, providers: AI_PROVIDER_IDS, optional: true, onChange: (v) => saveRole('fallback', v) })
+    );
+    return h('div', { class: 'ai-own' },
+      aiRefPicker({
+        label: t('aiOwnMain'),
+        value: mainValue,
+        providers: AI_PROVIDER_IDS,
+        optional: false,
+        onChange: (v) => {
+          if (!v) return;
+          deps.saveSettings({ aiOwnProvider: v.provider, aiOwnModel: v.model, aiOwnUrl: v.provider === 'local' || v.provider === 'custom' ? v.url ?? '' : s.aiOwnUrl });
+        },
+      }),
+      ...(AI_PROVIDERS[s.aiOwnProvider].images ? [h('label', { class: 'check', style: 'align-items:center' }, frames, t('aiOwnFrames'))] : []),
+      h('div', { class: 'hint', style: 'margin:0' }, keyStatus.canStore ? t('aiOwnHint') : t('aiKeyNoStore')),
+      more
+    );
+  }
+
   function optionsView(): HTMLElement[] {
     const s = deps.settings();
     const provider = h('select', { class: 'ai-provider' }) as HTMLSelectElement;
@@ -511,31 +668,7 @@ export function openAiEdit(deps: {
         h('label', { class: 'check', style: 'align-items:center' }, subs, t('aiSubtitles'))
       ),
     ];
-    if (provider.value === 'own') {
-      const url = h('input', { type: 'text', class: 'ai-url', value: s.aiOwnUrl, placeholder: 'https://api.anthropic.com/v1/messages', spellcheck: 'false' }) as HTMLInputElement;
-      url.addEventListener('change', () => deps.saveSettings({ aiOwnUrl: url.value.trim() }));
-      const model = h('input', { type: 'text', class: 'ai-model', value: s.aiOwnModel, placeholder: t('aiModelPlaceholder'), spellcheck: 'false' }) as HTMLInputElement;
-      model.addEventListener('change', () => deps.saveSettings({ aiOwnModel: model.value.trim() }));
-      const key = h('input', { type: 'password', class: 'ai-key', placeholder: keyStatus.hasKey ? t('aiKeySaved') : t('aiKeyPlaceholder'), autocomplete: 'off', spellcheck: 'false' }) as HTMLInputElement;
-      const saveKey = async () => {
-        if (!key.value.trim()) return;
-        keyStatus = await api.setKey(key.value.trim());
-        render();
-      };
-      out.push(
-        h('div', { class: 'ai-own' },
-          h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiOwnUrl')), url),
-          h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiOwnModel')), model),
-          h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiOwnKey')),
-            h('span', { class: 'row', style: 'gap:6px' }, key,
-              h('button', { class: 'small', disabled: !keyStatus.canStore, onclick: () => void saveKey() }, t('save')),
-              keyStatus.hasKey ? h('button', { class: 'small quiet', onclick: async () => { keyStatus = await api.setKey(null); render(); } }, t('aiKeyRemove')) : null
-            )
-          ),
-          h('div', { class: 'hint' }, keyStatus.canStore ? t('aiOwnHint') : t('aiKeyNoStore'))
-        )
-      );
-    }
+    if (provider.value === 'own') out.push(ownView());
     if (provider.value !== 'local') out.push(instructionsControl());
     if (provider.value === 'kinePro') out.push(h('p', { class: 'ai-pro-what', style: 'margin:0' }, t('kineProWhat')), proStatus());
     // U Pro bez úvodní věty kartičky ("video zůstává v počítači" platí pro Kine AI, ne pro Pro) - souhlas a věk zůstávají.

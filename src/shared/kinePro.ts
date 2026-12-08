@@ -51,7 +51,19 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 export function proWatchFrom(data: unknown, durationSeconds: number): ProWatch | null {
   const d = (data && typeof data === 'object' ? data : {}) as Record<string, any>;
   const limit = durationSeconds + 1;
-  const time = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= limit ? round2(v) : null);
+  // Čas jako číslo vteřin, nebo i "MM:SS(.s)" / "H:MM:SS" (vlastní AI to občas tak napíše).
+  const seconds = (v: unknown): number | null => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v !== 'string') return null;
+    const t = v.trim();
+    if (/^\d+(\.\d+)?$/.test(t)) return Number(t);
+    const m = /^(?:(\d{1,2}):)?(\d{1,2}):(\d{2}(?:\.\d+)?)$/.exec(t);
+    return m ? Number(m[1] ?? 0) * 3600 + Number(m[2]) * 60 + Number(m[3]) : null;
+  };
+  const time = (v: unknown) => {
+    const n = seconds(v);
+    return n !== null && n >= 0 && n <= limit ? round2(n) : null;
+  };
   const text = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '');
   const speakers: ProSpeaker[] = [];
   for (const s of Array.isArray(d.speakers) ? d.speakers.slice(0, 12) : []) {

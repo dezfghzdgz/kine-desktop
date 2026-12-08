@@ -136,6 +136,7 @@ await build({
     subtitleStore: 'src/main/subtitleStore.ts',
     aiEdit: 'src/shared/aiEdit.ts',
     kinePro: 'src/shared/kinePro.ts',
+    aiProviders: 'src/shared/aiProviders.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

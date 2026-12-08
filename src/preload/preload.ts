@@ -105,8 +105,10 @@ const kine = {
   aiPreview: (ids: string[]): Promise<string> => ipcRenderer.invoke('ai:preview', ids),
   aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
   /** Klíč k vlastní AI se jen ukládá (zašifrovaně) - zpátky do okna se nevrací. */
-  aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean }> => ipcRenderer.invoke('ai:keyStatus'),
-  aiSetKey: (key: string | null): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean }> => ipcRenderer.invoke('ai:setKey', key),
+  aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean; keys?: Record<string, boolean> }> => ipcRenderer.invoke('ai:keyStatus'),
+  aiSetKey: (key: string | null, provider?: string): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean; keys?: Record<string, boolean> }> => ipcRenderer.invoke('ai:setKey', key, provider),
+  /** Vlastní AI: seznam modelů poskytovatele (s uloženým klíčem). */
+  aiModels: (provider: string, url?: string): Promise<{ ok: true; models: { id: string; name: string; video: boolean; images: boolean | null }[] } | { ok: false; error: string }> => ipcRenderer.invoke('ai:models', provider, url ?? ''),
   /** Kine AI (server Kine, vidí i obraz) a sdílení dat pro zlepšování AI: stav, souhlas, smazání, hodnocení po sestřihu. */
   aiKineState: (): Promise<{ loggedIn: boolean; available: boolean; state: KineAiState | null }> => ipcRenderer.invoke('ai:kineState'),
   aiKineConsent: (patch: { adult?: boolean; share?: boolean }): Promise<KineAiState> => ipcRenderer.invoke('ai:kineConsent', patch),

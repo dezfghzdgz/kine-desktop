@@ -689,6 +689,12 @@ body.player-pseudo-full .overlay, body.player-pseudo-full .player-box { transfor
 .ai-field { display: flex; flex-direction: column; gap: 4px; }
 .ai-own { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .ai-own .ai-key { flex: 1; }
+.ai-own .ai-model, .ai-own .ai-url { flex: 1; min-width: 0; }
+.ai-ref { display: flex; flex-direction: column; gap: 6px; }
+.ai-own-more { border-top: 1px solid var(--border); padding-top: 8px; }
+.ai-own-more > summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
+.ai-own-more[open] > summary { margin-bottom: 6px; }
+.ai-own-more .ai-ref + .ai-ref { border-top: 1px dashed var(--border); padding-top: 8px; margin-top: 4px; }
 textarea.ai-instructions { width: 100%; resize: vertical; min-height: 52px; line-height: 1.45; }
 .ai-pro-what { line-height: 1.45; }
 .ai-kine.pro .kine-ai-what { display: none; }

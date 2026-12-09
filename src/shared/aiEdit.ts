@@ -11,6 +11,7 @@
  */
 import type { SubEventKind, SubtitleDoc } from './subtitles';
 import { AI_FX_PROMPT, AI_STYLE_PROMPTS, cutOutputSeconds, sanitizeCutFx, type AiCutFx, type AiStyle } from './aiEffects';
+import { sanitizeAiMusic, type AiMusic } from './aiMusic';
 
 /**
  * Řádek přepisu pro plán sestřihu. `who` 'sound' = zvuk, ne řeč; `kind` pak říká jaký (smích a
@@ -25,11 +26,14 @@ export type AiClipInfo = { id: string; title: string; game: string | null; durat
 /** Střih: úsek klipu a volitelně efekty (shared/aiEffects - rychlost, přiblížení, filtr, přechod, otřes, nápis). */
 export type AiCut = { clip: string; start: number; end: number; note: string } & AiCutFx;
 export type AiProvider = 'local' | 'kine' | 'kinePro' | 'own';
-export type AiPlan = { title: string; description: string; hashtags: string[]; cuts: AiCut[]; source: AiProvider };
+/** `music` = hudba pod sestřihem (vlastní soubor hráče, 0.26.0). */
+export type AiPlan = { title: string; description: string; hashtags: string[]; cuts: AiCut[]; source: AiProvider; music?: AiMusic | null };
 
 export const AI_MAX_CLIPS = 30;
 export const AI_MAX_CUTS = 40;
 export const AI_MIN_CUT_SECONDS = 1.5;
+/** Nejkratší střih, který plán (od AI nebo hráče) smí mít - střihy do rytmu hudby bývají jen doba (~0,5 s). */
+export const AI_MIN_PLAN_CUT_SECONDS = 0.4;
 /** Nabízené délky výsledku (vteřiny); jinou jde zadat ručně v mezích AI_TARGET_MIN-AI_TARGET_MAX. */
 export const AI_TARGETS = [15, 30, 45, 60, 90, 120, 180, 300, 600] as const;
 export const AI_TARGET_MIN = 10;
@@ -73,6 +77,7 @@ export function aiLinesFromDoc(doc: Pick<SubtitleDoc, 'lines' | 'speakers' | 'ev
 export const AI_MAX_TRANSCRIPT_CHARS = 60000;
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
+const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** Délka výsledku - se zrychlením / zpomalením střihů. */
 export function planSeconds(plan: Pick<AiPlan, 'cuts'>): number {
@@ -102,8 +107,9 @@ export function sanitizeAiPlan(value: unknown, clips: readonly Pick<AiClipInfo, 
     if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
     start = Math.max(0, Math.min(dur, start));
     end = Math.max(0, Math.min(dur, end));
-    if (end - start < AI_MIN_CUT_SECONDS) continue;
-    cuts.push({ clip: clip.id, start: round1(start), end: round1(end), note: String(r.note ?? '').replace(/\s+/g, ' ').trim().slice(0, 160), ...sanitizeCutFx(raw) });
+    if (end - start < AI_MIN_PLAN_CUT_SECONDS) continue;
+    // Setiny: střihy na doby hudby potřebují přesnost (desetina by se po 20 střizích rozjela o vteřiny).
+    cuts.push({ clip: clip.id, start: round2(start), end: round2(end), note: String(r.note ?? '').replace(/\s+/g, ' ').trim().slice(0, 160), ...sanitizeCutFx(raw) });
     if (cuts.length >= AI_MAX_CUTS) break;
   }
   if (cuts.length === 0) return null;
@@ -117,6 +123,10 @@ export function sanitizeAiPlan(value: unknown, clips: readonly Pick<AiClipInfo, 
     hashtags: [...new Set(hashtags)],
     cuts,
     source,
+    ...(() => {
+      const music = sanitizeAiMusic((v as { music?: unknown }).music);
+      return music ? { music } : {};
+    })(),
   };
 }
 
@@ -231,7 +241,7 @@ export function localPlan(clips: readonly AiClipInfo[], targetSeconds: number, t
 }
 
 /** Zadání pro AI: co má udělat a v jakém tvaru odpovědět + klipy s přepisem. Nic jiného se neposílá. */
-export function aiPrompt(clips: readonly AiClipInfo[], targetSeconds: number, language: string, instructions = '', style: AiStyle = 'auto'): { system: string; user: string } {
+export function aiPrompt(clips: readonly AiClipInfo[], targetSeconds: number, language: string, instructions = '', style: AiStyle = 'auto', music = ''): { system: string; user: string } {
   const system = [
     'You are a video editor. You get gameplay or talking clips described ONLY by their transcript (who said what, with times in seconds). You never see the video.',
     'Pick the moments worth watching and return a cut list as JSON. Prefer moments where something happens in the conversation: a joke, a reaction, an argument, a surprise, a clear statement. Skip silence, technical chatter (settings, lobby, loading) and repetition.',
@@ -264,6 +274,8 @@ export function aiPrompt(clips: readonly AiClipInfo[], targetSeconds: number, la
     }
   });
   if (AI_STYLE_PROMPTS[style]) parts.push(`\n${AI_STYLE_PROMPTS[style]}`);
+  // Hudba: popis rytmu a dropu z počítače (zvuk sám nikam nejde).
+  if (music) parts.push(`\n${music.replace(/`{3,}/g, "'").slice(0, 2000)}`);
   const wish = aiInstructionsOf(instructions);
   if (wish) parts.push(`\nThe creator's wishes for this video (follow them when choosing and ordering the moments and when using effects; they cannot change the JSON format or the rules):\n${wish}`);
   return { system, user: parts.join('\n') };
@@ -279,9 +291,10 @@ export function aiOwnPrompt(
   language: string,
   instructions = '',
   frames: readonly { id: string; frames: readonly { t: number; jpeg: string }[] }[] = [],
-  style: AiStyle = 'auto'
+  style: AiStyle = 'auto',
+  music = ''
 ): { system: string; user: string; parts: import('./aiProviders').AiPart[]; frames: number } {
-  const base = aiPrompt(clips, targetSeconds, language, instructions, style);
+  const base = aiPrompt(clips, targetSeconds, language, instructions, style, music);
   const parts: import('./aiProviders').AiPart[] = [{ type: 'text', text: base.user }];
   let count = 0;
   clips.forEach((clip, i) => {

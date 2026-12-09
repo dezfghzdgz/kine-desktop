@@ -3176,7 +3176,18 @@ export async function runTestDriver(kine: {
     // s přepisem, plán přijde zpátky a jde vyrenderovat - a po hodnocení odejde vzorek (jen se sdílením).
     try {
       const k = kine as any;
-      const real = { current: k.auth.current, aiState: k.kineApi.aiState, aiConsent: k.kineApi.aiConsent, aiDeleteData: k.kineApi.aiDeleteData, aiEdit: k.kineApi.aiEdit, aiSample: k.kineApi.aiSample };
+      const real = { current: k.auth.current, aiState: k.kineApi.aiState, aiConsent: k.kineApi.aiConsent, aiDeleteData: k.kineApi.aiDeleteData, aiEdit: k.kineApi.aiEdit, aiSample: k.kineApi.aiSample, aiDraw: k.kineApi.aiDraw };
+      // 0.26.0: hudba (údery každých 0,5 s = 120 BPM) a obrázek, který "dokreslí" napodobená AI.
+      const musicFile = join(outDir, 'e2e-hudba.m4a');
+      await runFfmpeg(['-f', 'lavfi', '-i', "aevalsrc='0.8*sin(2*PI*80*t)*exp(-25*mod(t\\,0.5))+0.15*sin(2*PI*440*t)':s=44100:d=30", '-c:a', 'aac', musicFile], 60000);
+      const drawnPng = join(outDir, 'e2e-dokresleno.png');
+      await runFfmpeg(['-f', 'lavfi', '-i', 'color=c=yellow:s=640x360:d=1', '-frames:v', '1', drawnPng], 30000);
+      k.testMusicPath = musicFile;
+      const drawCalls: { prompt: string; jpeg: number; language: string }[] = [];
+      k.kineApi.aiDraw = async (body: any) => {
+        drawCalls.push({ prompt: String(body?.prompt ?? ''), jpeg: String(body?.jpeg ?? '').length, language: String(body?.language ?? '') });
+        return { image: readFileSync(drawnPng).toString('base64'), mime: 'image/png' };
+      };
       const fake = { adult: false, share: false };
       const stateOf = () => ({ adult: fake.adult, share: fake.share, plus: false, kineAi: { configured: true, allowed: fake.adult && fake.share, reason: !fake.adult ? 'adult' : !fake.share ? 'consent' : 'ok', limit: 5, used: 1 } });
       let edit: any = null;
@@ -3196,7 +3207,25 @@ export async function runTestDriver(kine: {
       k.kineApi.aiEdit = async (body: any) => {
         edit = body;
         // Efekty (0.25.0): první střih zrychlený, černobílý, se zábleskem a nápisem; druhý s pomalým najetím.
-        return { plan: { title: 'AI edit kine', description: 'popis', hashtags: ['kine'], cuts: body.clips.slice(0, 2).map((c: any, i: number) => ({ clip: c.id, start: 0.5, end: 3, note: 'e2e', ...(i === 0 ? { speed: 2, filter: 'bw', text: 'E2E', transition: 'flash' } : { zoom: 1.3, push: true }) })) }, limit: 5, used: 2 };
+        // 0.26.0: zvuky, efekty ve scéně a zastavený snímek s dokreslením.
+        return {
+          plan: {
+            title: 'AI edit kine',
+            description: 'popis',
+            hashtags: ['kine'],
+            cuts: body.clips.slice(0, 2).map((c: any, i: number) => ({
+              clip: c.id,
+              start: 0.5,
+              end: 3,
+              note: 'e2e',
+              ...(i === 0
+                ? { speed: 2, filter: 'bw', text: 'E2E', transition: 'flash', sfx: 'whoosh', scene: [{ kind: 'ring', x: 0.4, y: 0.5, size: 0.2, at: 0.5, dur: 1 }] }
+                : { zoom: 1.3, push: true, sfx: 'boom', sfxAt: 1, freeze: { at: 1, dur: 1, draw: 'obri korunu' }, scene: [{ kind: 'emoji', emoji: '🔥', x: 0.5, y: 0.3, size: 0.15, at: 0.2, dur: 1 }, { kind: 'lines', at: 1.2, dur: 0.8 }] }),
+            })),
+          },
+          limit: 5,
+          used: 2,
+        };
       };
       k.kineApi.aiSample = async (body: any) => {
         sample = body;
@@ -3204,7 +3233,8 @@ export async function runTestDriver(kine: {
       };
       const restore = () => {
         k.auth.current = real.current;
-        Object.assign(k.kineApi, { aiState: real.aiState, aiConsent: real.aiConsent, aiDeleteData: real.aiDeleteData, aiEdit: real.aiEdit, aiSample: real.aiSample });
+        k.testMusicPath = null;
+        Object.assign(k.kineApi, { aiState: real.aiState, aiConsent: real.aiConsent, aiDeleteData: real.aiDeleteData, aiEdit: real.aiEdit, aiSample: real.aiSample, aiDraw: real.aiDraw });
       };
       try {
         kine.openSettings('account');
@@ -3248,6 +3278,13 @@ export async function runTestDriver(kine: {
         // Styl jedním klikem (Profi edit) - odejde na server s požadavkem.
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-style[data-style="pro"]'); if (b) b.click(); return !!b; })()`);
         await sleep(300);
+        // Hudba z vlastního souboru (napodobený výběr souboru).
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-music-add'); if (b) b.click(); return !!b; })()`);
+        let musicPicked: string | null = null;
+        for (let i = 0; i < 30 && !musicPicked; i++) {
+          await sleep(200);
+          musicPicked = await js(`(() => { const n = document.querySelector('.ai-dialog .ai-music-name'); return n ? n.textContent : null; })()`);
+        }
         const ready = await js(`(() => ({ box: !!document.querySelector('.ai-dialog .ai-kine .kine-ai-box'), go: !!document.querySelector('.ai-dialog .ai-go:not(:disabled)'), privacy: document.querySelector('.ai-dialog .ai-privacy')?.textContent ?? '', badge: document.querySelector('.ai-dialog .ai-plan-badge')?.textContent ?? '', style: document.querySelector('.ai-dialog .ai-style.active')?.getAttribute('data-style') ?? '', prompt: !!document.querySelector('.ai-dialog .ai-prompt .ai-instructions'), about: !!document.querySelector('.ai-dialog details.ai-about .ai-privacy') }))()`);
         await shot(kw, 'settings-ai-kine');
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-go'); if (b) b.click(); return !!b; })()`);
@@ -3256,13 +3293,19 @@ export async function runTestDriver(kine: {
           await sleep(500);
           // Bez modelu řeči se appka zeptá - pokračovat bez něj.
           await js(`(() => { const b = document.querySelector('.ai-dialog .ai-skip'); if (b) b.click(); return !!b; })()`);
-          const p = await js(`(() => { const d = document.querySelector('.ai-dialog'); const cuts = d ? d.querySelectorAll('.ai-cut').length : 0; return cuts > 0 ? { cuts, title: d.querySelector('.ai-title')?.value ?? '', text: d.textContent ?? '', fx: d.querySelectorAll('.ai-cut-fx.has').length } : (d?.querySelector('.ai-error')?.textContent ? { error: d.querySelector('.ai-error').textContent } : null); })()`);
+          const p = await js(`(() => { const d = document.querySelector('.ai-dialog'); const cuts = d ? d.querySelectorAll('.ai-cut').length : 0; return cuts > 0 ? { cuts, title: d.querySelector('.ai-title')?.value ?? '', text: d.textContent ?? '', fx: d.querySelectorAll('.ai-cut-fx.has').length, times: [...d.querySelectorAll('.ai-cut')].map((c) => [Number(c.querySelector('.ai-start').value), Number(c.querySelector('.ai-end').value)]), music: d.querySelector('.ai-music-name')?.textContent ?? '', bpm: d.querySelector('.ai-music-bpm')?.textContent ?? '' } : (d?.querySelector('.ai-error')?.textContent ? { error: d.querySelector('.ai-error').textContent } : null); })()`);
           if (p) planned = p;
         }
         // Editor efektů prvního střihu: hodnoty od AI jdou přepnout.
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-cut-fx'); if (b) b.click(); return !!b; })()`);
         await sleep(300);
-        const fxEdit = await js(`(() => { const e = document.querySelector('.ai-dialog .ai-fx-edit'); return e ? { speed: e.querySelector('.ai-fx-speed')?.value ?? '', filter: e.querySelector('.ai-fx-filter')?.value ?? '', transition: e.querySelector('.ai-fx-transition')?.value ?? '', text: e.querySelector('.ai-fx-text')?.value ?? '' } : null; })()`);
+        const fxEdit = await js(`(() => { const e = document.querySelector('.ai-dialog .ai-fx-edit'); return e ? { speed: e.querySelector('.ai-fx-speed')?.value ?? '', filter: e.querySelector('.ai-fx-filter')?.value ?? '', transition: e.querySelector('.ai-fx-transition')?.value ?? '', text: e.querySelector('.ai-fx-text')?.value ?? '', sfx: e.querySelector('.ai-fx-sfx')?.value ?? '', scene: e.querySelectorAll('.ai-scene-row').length, sceneKind: e.querySelector('.ai-scene-kind')?.value ?? '' } : null; })()`);
+        // Efekt ve scéně umístit kliknutím do náhledu (terčík -> klik do levé horní čtvrtiny).
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-fx-edit .ai-scene-place'); if (b) b.click(); return !!b; })()`);
+        await sleep(900);
+        const placed = await js(`(() => { const st = document.querySelector('.ai-dialog .ai-preview-stage'); if (!st || !st.classList.contains('placing')) return { armed: false }; const r = st.getBoundingClientRect(); st.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left + r.width * 0.25, clientY: r.top + r.height * 0.25 })); return { armed: true }; })()`);
+        await sleep(700);
+        placed.preview = await js(`document.querySelectorAll('.ai-dialog .ai-preview-scene .ai-scene-img').length`);
         await shot(kw, 'settings-ai-kine-fx');
         const frames: any[] = edit ? edit.clips.flatMap((c: any) => c.frames ?? []) : [];
         const sent = edit ? { clips: edit.clips.length, frames: frames.length, jpegs: frames.every((f) => typeof f.jpeg === 'string' && f.jpeg.startsWith('/9j/') && f.jpeg.length > 500), times: frames.every((f) => typeof f.t === 'number'), language: edit.language, target: edit.targetSeconds, bytes: JSON.stringify(edit).length } : null;
@@ -3279,6 +3322,7 @@ export async function runTestDriver(kine: {
         for (let i = 0; i < 120 && !sample; i++) await sleep(500);
         // Hotový AI sestřih jde otevřít znovu z přehrávače (plán i s efekty je uložený u videa).
         const madeNow: any = made ? kine.library.get(made.id) : null;
+        const madeInfo = made ? await probe(made.file).catch(() => null) : null;
         let reopened: any = null;
         if (made) {
           await sleep(600);
@@ -3313,7 +3357,7 @@ export async function runTestDriver(kine: {
         await sleep(700);
         const b3 = await box();
         result.kineAi = {
-          b0, b1, b2, b3, picked, offered, ready, planned: planned ? { cuts: planned.cuts, title: planned.title, error: planned.error, source: /picked by Kine AI/.test(planned.text ?? ''), fx: planned.fx } : null, sent, style: edit?.style ?? null, fxEdit,
+          b0, b1, b2, b3, picked, offered, ready, planned: planned ? { cuts: planned.cuts, title: planned.title, error: planned.error, source: /picked by Kine AI/.test(planned.text ?? ''), fx: planned.fx, times: planned.times, music: planned.music, bpm: planned.bpm } : null, sent, style: edit?.style ?? null, fxEdit, musicPicked, musicSent: typeof edit?.music === 'string' ? edit.music.slice(0, 120) : null, placed, drawCalls, audio: madeInfo?.hasAudio ?? null,
           made: made ? `${made.durationSeconds} s` : null, project: madeNow?.aiProject ? { cuts: madeNow.aiProject.plan.cuts.length, speed: madeNow.aiProject.plan.cuts[0]?.speed ?? null, planAi: !!madeNow.aiProject.planAi } : null, reopened, selBefore, selAfter, rated,
           sample: sample ? { provider: sample.provider, rating: sample.rating, reasons: sample.reasons, planAi: sample.planAi?.cuts?.length ?? null, planFinal: sample.planFinal?.cuts?.length ?? null, clips: sample.clips?.length ?? null, video: sample.video, frames: sample.frames, appVersion: sample.appVersion } : null,
         };
@@ -3323,8 +3367,13 @@ export async function runTestDriver(kine: {
           b2.share === true && /ready/i.test(b2.status) && /1 of 5/.test(b2.status) &&
           picked === 2 && offered.ok && ready.box && ready.go && /Kine server/.test(ready.privacy) && /Free · 4\/5/.test(ready.badge) && ready.style === 'pro' && ready.prompt && ready.about && edit?.style === 'pro' &&
           !!planned && planned.cuts === 2 && /picked by Kine AI/.test(planned.text ?? '') && planned.fx === 2 &&
-          !!fxEdit && fxEdit.speed === '2' && fxEdit.filter === 'bw' && fxEdit.transition === 'flash' && fxEdit.text === 'E2E' &&
-          !!madeNow?.aiProject && madeNow.aiProject.plan.cuts[0]?.speed === 2 && !!madeNow.aiProject.planAi && made.durationSeconds < 4.6 &&
+          !!fxEdit && fxEdit.speed === '2' && fxEdit.filter === 'bw' && fxEdit.transition === 'flash' && fxEdit.text === 'E2E' && fxEdit.sfx === 'whoosh' && fxEdit.scene === 1 && fxEdit.sceneKind === 'ring' &&
+          /e2e-hudba/.test(musicPicked ?? '') && /120 BPM|119 BPM|121 BPM/.test(planned?.bpm ?? '') && /120|119|121/.test(edit?.music ?? '') && /BPM/.test(edit?.music ?? '') &&
+          // Střihy na dobách: první skončí na 1 s výsledku (0,5-2,5 zrychleně), druhý (+ zastavení 1 s) na celé půlvteřině.
+          !!planned?.times && Math.abs((planned.times[0][1] - planned.times[0][0]) / 2 - Math.round(((planned.times[0][1] - planned.times[0][0]) / 2) * 2) / 2) < 0.06 &&
+          placed.armed && placed.preview >= 1 &&
+          drawCalls.length === 1 && drawCalls[0].prompt === 'obri korunu' && drawCalls[0].jpeg > 1000 &&
+          !!madeNow?.aiProject && madeNow.aiProject.plan.cuts[0]?.speed === 2 && !!madeNow.aiProject.planAi && !!madeNow.aiProject.plan.music && !madeNow.aiProject.drawFailed && made.durationSeconds > 3.5 && made.durationSeconds < 5.6 && madeInfo?.hasAudio === true &&
           !!reopened && reopened.button && reopened.cuts === 2 && reopened.fx === 2 && reopened.redo && reopened.closed &&
           selBefore === 1 && selAfter === 0 &&
           !!sent && sent.clips === 2 && sent.frames >= 4 && sent.jpegs && sent.times && sent.target > 0 && sent.bytes < 3_800_000 &&

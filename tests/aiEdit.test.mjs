@@ -46,11 +46,12 @@ test('zadání pro AI: jen text (názvy, hra, přepis s časy), přepis je ozna�
 });
 
 test('odpověď AI: JSON i s omáčkou okolo, číslo klipu místo id, nesmysly pryč', () => {
-  const answer = 'Here you go:\n```json\n{"title":"Golf fail","description":"Popis","hashtags":["#golf","fun fail","x y"],"cuts":[{"clip":1,"start":11,"end":23,"note":"spor o život"},{"clip":"b","start":-5,"end":4},{"clip":9,"start":0,"end":5},{"clip":3,"start":19,"end":999},{"clip":2,"start":5,"end":5.5}]}\n```';
+  const answer = 'Here you go:\n```json\n{"title":"Golf fail","description":"Popis","hashtags":["#golf","fun fail","x y"],"cuts":[{"clip":1,"start":11,"end":23,"note":"spor o život"},{"clip":"b","start":-5,"end":4},{"clip":9,"start":0,"end":5},{"clip":3,"start":19,"end":999},{"clip":2,"start":5,"end":5.5},{"clip":2,"start":8,"end":8.3}]}\n```';
   const plan = sanitizeAiPlan(parseAiAnswer(answer), clips, 'own');
   assert.equal(plan.title, 'Golf fail');
   assert.deepEqual(plan.hashtags, ['golf', 'funfail', 'xy']);
-  assert.deepEqual(plan.cuts.map((c) => [c.clip, c.start, c.end]), [['a', 11, 23], ['b', 0, 4]]);
+  // Krátké střihy (do rytmu hudby jen doba) zůstanou, kratší než 0,4 s ne; konec za klipem se zkrátí.
+  assert.deepEqual(plan.cuts.map((c) => [c.clip, c.start, c.end]), [['a', 11, 23], ['b', 0, 4], ['c', 19, 20], ['b', 5, 5.5]]);
   assert.equal(plan.cuts[0].note, 'spor o život');
   assert.equal(sanitizeAiPlan(parseAiAnswer('nic'), clips, 'own'), null);
   assert.equal(sanitizeAiPlan({ cuts: [{ clip: 'zzz', start: 0, end: 9 }] }, clips, 'own'), null);

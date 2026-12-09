@@ -889,6 +889,25 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.26.0
+
+- **Edit na hudbu** (`src/shared/aiMusic.ts`): hráč vybere vlastní písničku z PC (MP3/WAV/M4A/OGG/FLAC)
+  a od kdy má hrát. Appka v ní najde tempo a doby (spektrální změna + autokorelace + dynamické
+  programování), drop a klidné / divoké části. AI dostane jen popis rytmu (žádný zvuk), střihy se pak
+  srovnají přesně na doby (`fitToBeats`), střih na dropu dostane záblesk a „bum“. V plánu tlačítko
+  „Do rytmu“, hlasitost hudby a hry pod ní; náhled hraje hudbu. Při renderu se rozdíl skutečné a
+  plánované délky kousků dorovnává, ať střihy zůstanou na dobách. Hudba se míchá posledním průchodem
+  (`finalMixArgs`, obraz se jen kopíruje).
+- **Zvukové efekty** (whoosh, bum, úder, cink, napětí, glitch, foťák, lup, basy, bzučák, skřípnutí desky):
+  vyrábí je ffmpeg z rovnic (`SFX_SOURCES`, aevalsrc) - žádné cizí nahrávky.
+- **Efekty ve scéně**: kroužek, šipka, emoji, komiksový výbuch s textem, rychlostní čáry. AI určí co,
+  kdy a kde (z toho, co viděla); obrázky kreslí okno (`src/renderer/sceneArt.ts`), hlavní proces je
+  položí jako překryv s plynulým naskočením. V editoru jde efekt umístit kliknutím do náhledu.
+- **Zastavený snímek** s dokreslením: obraz na chvíli stojí (pomalé najetí), Kine AI Pro do něj může
+  dokreslit, co AI / hráč napíše (server `/api/desktop/ai-draw`, obrázkový model Gemini). Hotové
+  dokreslení se pamatuje (`userData/ai-draw`); když nejde, zůstane obyčejný zastavený snímek.
+- Plán drží časy na setiny a střihy od 0,4 s (střih do rytmu bývá jen doba).
+
 ## Novinky 0.25.0
 
 - **AI efekty** (`src/shared/aiEffects.ts`, render `src/main/editPlan.ts` – `look` v `trimArgs`): u každého

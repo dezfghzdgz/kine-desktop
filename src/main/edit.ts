@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs';
-import { spawnFfmpeg, probe, runFfmpeg } from './ffmpeg';
-import { GIF_FPS, GIF_WIDTH, gifArgs, mergePlan, normalizeSpeed, progressPercent, socialExportArgs, trimArgs, type AudioChoice, type AudioTrackKind, type CameraBake, type MergeInput, type OverlayItem, type PipBake, type SocialExportOptions, type TextPosition } from './editPlan';
+import { spawn } from 'node:child_process';
+import { ffmpegPath, spawnFfmpeg, probe, runFfmpeg } from './ffmpeg';
+import { GIF_FPS, GIF_WIDTH, finalMixArgs, freezeArgs, gifArgs, mergePlan, type FinalMixOptions, normalizeSpeed, progressPercent, socialExportArgs, trimArgs, type AudioChoice, type AudioTrackKind, type CameraBake, type MergeInput, type OverlayItem, type PipBake, type SocialExportOptions, type TextPosition } from './editPlan';
 import { log } from './log';
 
 /**
@@ -215,4 +216,69 @@ export async function exportSocial(
   await runWithProgress(plan.args, plan.outputSeconds, 'export na sítě', onProgress);
   onProgress?.(100);
   return { file: output, sizeBytes: statSync(output).size, seconds: plan.outputSeconds, width: plan.frame.w, height: plan.frame.h };
+}
+
+
+// ---- AI sestřih: zastavený snímek, hudba a zvukové efekty (0.26.0) ----------------------------------
+
+/** Jeden snímek z videa v čase `at` (s) jako JPEG nebo PNG (podle přípony), nejvýš `maxWidth` px na šířku. */
+export async function extractFrame(video: string, at: number, output: string, maxWidth = 1920): Promise<boolean> {
+  try {
+    await runFfmpeg(['-loglevel', 'error', '-ss', Math.max(0, at).toFixed(3), '-i', video, '-frames:v', '1', '-vf', `scale='min(${maxWidth},iw)':-2`, ...(output.endsWith('.jpg') ? ['-q:v', '3'] : []), output], 60000);
+    return statSync(output).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Zastavený snímek jako kousek videa (editPlan.freezeArgs). */
+export async function renderFreeze(image: string, output: string, o: Parameters<typeof freezeArgs>[2], onProgress?: (percent: number) => void): Promise<TrimResult> {
+  const plan = freezeArgs(image, output, o);
+  await runWithProgress(plan.args, plan.outputSeconds, 'zastavený snímek', onProgress);
+  return describe(output, plan.outputSeconds);
+}
+
+/** Hudba a zvukové efekty do hotového videa (obraz se kopíruje) - editPlan.finalMixArgs. */
+export async function finalMix(input: string, output: string, o: FinalMixOptions, onProgress?: (percent: number) => void): Promise<TrimResult> {
+  await runWithProgress(finalMixArgs(input, output, o), o.durationSeconds, 'hudba a zvuky sestřihu', onProgress);
+  return describe(output, o.durationSeconds);
+}
+
+/**
+ * Úsek písničky jako mono vzorky (pro rozbor rytmu): od `offset` nejvýš `seconds` vteřin.
+ * Nejvýš 15 minut (víc sestřih nepotřebuje), jinak by vzorky zabraly zbytečně paměti.
+ */
+export function decodeAudioMono(file: string, offset: number, seconds: number, sampleRate: number): Promise<Float32Array> {
+  return new Promise((resolve, reject) => {
+    const length = Math.max(1, Math.min(900, seconds));
+    const child = spawn(ffmpegPath(), ['-hide_banner', '-nostdin', '-loglevel', 'error', '-ss', Math.max(0, offset).toFixed(3), '-t', length.toFixed(3), '-i', file, '-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1'], { windowsHide: true });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const max = Math.ceil(length * sampleRate * 4) + 4096;
+    let stderr = '';
+    child.stdout.on('data', (d: Buffer) => {
+      if (size < max) {
+        chunks.push(d);
+        size += d.length;
+      }
+    });
+    child.stderr.on('data', (d) => {
+      stderr += d.toString();
+      if (stderr.length > 4000) stderr = stderr.slice(-2000);
+    });
+    const timer = setTimeout(() => child.kill(), 120000);
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0 && size === 0) return reject(new Error(`hudba se nedá přečíst: ${stderr.trim().split('\n').pop() ?? code}`));
+      const all = Buffer.concat(chunks).subarray(0, Math.min(size, max));
+      const usable = all.length - (all.length % 4);
+      const out = new Float32Array(usable / 4);
+      for (let i = 0; i < out.length; i++) out[i] = all.readFloatLE(i * 4);
+      resolve(out);
+    });
+  });
 }

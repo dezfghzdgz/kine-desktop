@@ -70,6 +70,8 @@ const PATHS = {
   pencil: '<path d="M4 20l1-4.5L15.5 5a2.1 2.1 0 0 1 3 3L8 18.5z"/><path d="M13.5 7l3 3"/>',
   send: '<path d="M21 3 10.5 13.5"/><path d="M21 3l-6.5 18-4-7.5-7.5-4z"/>',
   clipAdd: '<rect x="3" y="5" width="13.5" height="14" rx="2.5"/><path d="M16.5 10l4.5-2.5v9L16.5 14"/><path d="M9.75 9v6M6.75 12h6"/>',
+  music: '<path d="M9 17.5V5.5l11-2v12"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="15.5" r="2.5"/>',
+  target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
   headphones: '<path d="M3.5 17v-4.5a8.5 8.5 0 0 1 17 0V17"/><rect x="3" y="14" width="4.5" height="6.5" rx="1.5"/><rect x="16.5" y="14" width="4.5" height="6.5" rx="1.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   arrowRight: '<path d="M5 12h14M13.5 6.5 19 12l-5.5 5.5"/>',

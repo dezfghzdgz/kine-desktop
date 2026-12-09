@@ -17,6 +17,20 @@ export const AI_FOCUS = ['center', 'top', 'bottom', 'left', 'right'] as const;
 export type AiFocus = (typeof AI_FOCUS)[number];
 export const AI_ZOOM_MAX = 1.8;
 export const AI_TEXT_MAX = 40;
+/** Zvukové efekty - vyrábí je ffmpeg z rovnic (sfxSource), žádné cizí nahrávky. */
+export const AI_SFX = ['whoosh', 'boom', 'hit', 'ding', 'riser', 'glitch', 'shutter', 'pop', 'bass', 'buzzer', 'scratch'] as const;
+export type AiSfx = (typeof AI_SFX)[number];
+/** Efekty ve scéně (obrázek přes obraz na daném místě): kroužek, šipka, emoji, komiksový výbuch s textem, rychlostní čáry. */
+export const AI_SCENE_KINDS = ['ring', 'arrow', 'emoji', 'burst', 'lines'] as const;
+export type AiSceneKind = (typeof AI_SCENE_KINDS)[number];
+export const AI_EMOJI = ['😂', '💀', '🔥', '😱', '👀', '😎', '🤯', '💯', '❤️', '👑', '🤡', '😭'] as const;
+export const AI_SCENE_MAX = 3;
+export const AI_BURST_TEXT_MAX = 12;
+export const AI_DRAW_MAX = 160;
+/** Jeden efekt ve scéně. `x`, `y` = kam (0-1 od levého horního rohu), `size` = šířka (zlomek obrazu), `at` = vteřiny od začátku střihu (v klipu), `dur` = jak dlouho (s ve výsledku). */
+export type AiSceneFx = { kind: AiSceneKind; x: number; y: number; size: number; at: number; dur: number; emoji?: string; text?: string };
+/** Zastavený snímek: v čase `at` (od začátku střihu, v klipu) se obraz na `dur` s zastaví; `draw` = co do něj má AI dokreslit (Kine AI Pro). */
+export type AiFreeze = { at: number; dur: number; draw?: string };
 
 /** Efekty jednoho střihu - všechno volitelné; bez nich je střih obyčejný. */
 export type AiCutFx = {
@@ -33,6 +47,12 @@ export type AiCutFx = {
   shake?: boolean;
   /** Krátký nápis přes obraz na začátku střihu (1,8 s). */
   text?: string;
+  /** Zvukový efekt a kdy (vteřiny od začátku střihu v klipu; "riser" doznívá právě v ten okamžik). */
+  sfx?: AiSfx;
+  sfxAt?: number;
+  /** Efekty ve scéně (nejvýš AI_SCENE_MAX). */
+  scene?: AiSceneFx[];
+  freeze?: AiFreeze;
 };
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -56,16 +76,68 @@ export function sanitizeCutFx(raw: unknown): AiCutFx {
   if (r.shake === true) out.shake = true;
   const text = typeof r.text === 'string' ? r.text.replace(/[\u0000-\u001f{}\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, AI_TEXT_MAX) : '';
   if (text) out.text = text;
+  const num = (v: unknown, fallback: number) => (Number.isFinite(Number(v)) && v !== null && v !== '' && typeof v !== 'boolean' ? Number(v) : fallback);
+  if ((AI_SFX as readonly string[]).includes(String(r.sfx))) {
+    out.sfx = r.sfx as AiSfx;
+    const at = num(r.sfxAt, 0);
+    if (at > 0) out.sfxAt = round2(Math.min(600, at));
+  }
+  if (Array.isArray(r.scene)) {
+    const scene: AiSceneFx[] = [];
+    for (const item of r.scene.slice(0, 10)) {
+      const fx = sanitizeSceneFx(item);
+      if (fx) scene.push(fx);
+      if (scene.length >= AI_SCENE_MAX) break;
+    }
+    if (scene.length > 0) out.scene = scene;
+  }
+  if (r.freeze && typeof r.freeze === 'object') {
+    const f = r.freeze as Record<string, unknown>;
+    const at = num(f.at, -1);
+    if (at >= 0 && at <= 600) {
+      const freeze: AiFreeze = { at: round2(at), dur: round2(Math.max(0.5, Math.min(3, num(f.dur, 1.2)))) };
+      const draw = typeof f.draw === 'string' ? f.draw.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, AI_DRAW_MAX) : '';
+      if (draw) freeze.draw = draw;
+      out.freeze = freeze;
+    }
+  }
   return out;
+}
+
+/** Jeden efekt ve scéně z cizích dat; nesmysl = null. Emoji jen ze seznamu, text výbuchu krátký. */
+export function sanitizeSceneFx(raw: unknown): AiSceneFx | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (!(AI_SCENE_KINDS as readonly string[]).includes(String(r.kind))) return null;
+  const kind = r.kind as AiSceneKind;
+  const n = (v: unknown, fallback: number, lo: number, hi: number) => {
+    const x = Number(v);
+    return round2(Math.max(lo, Math.min(hi, Number.isFinite(x) && v !== null && v !== '' && typeof v !== 'boolean' ? x : fallback)));
+  };
+  const fx: AiSceneFx = { kind, x: n(r.x, 0.5, 0, 1), y: n(r.y, 0.5, 0, 1), size: n(r.size, kind === 'lines' ? 1 : 0.18, 0.05, 1), at: n(r.at, 0, 0, 600), dur: n(r.dur, 1.2, 0.3, 4) };
+  if (kind === 'emoji') {
+    const emoji = typeof r.emoji === 'string' ? r.emoji.trim() : '';
+    fx.emoji = (AI_EMOJI as readonly string[]).includes(emoji) ? emoji : AI_EMOJI[0];
+  }
+  if (kind === 'burst') {
+    const text = typeof r.text === 'string' ? r.text.replace(/[\u0000-\u001f{}\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, AI_BURST_TEXT_MAX) : '';
+    fx.text = text || 'BOOM!';
+  }
+  if (kind === 'lines') {
+    fx.x = 0.5;
+    fx.y = 0.5;
+    fx.size = 1;
+  }
+  return fx;
 }
 
 export function hasFx(fx: AiCutFx): boolean {
   return Object.keys(sanitizeCutFx(fx)).length > 0;
 }
 
-/** Délka střihu ve výsledku (se zrychlením / zpomalením). */
+/** Délka střihu ve výsledku (se zrychlením / zpomalením a zastaveným snímkem). */
 export function cutOutputSeconds(cut: { start: number; end: number } & AiCutFx): number {
-  return Math.max(0, cut.end - cut.start) / (cut.speed && cut.speed > 0 ? cut.speed : 1);
+  return Math.max(0, cut.end - cut.start) / (cut.speed && cut.speed > 0 ? cut.speed : 1) + (cut.freeze?.dur ?? 0);
 }
 
 // ---- texty pro AI ---------------------------------------------------------------------------------
@@ -78,7 +150,10 @@ export const AI_FX_PROMPT = [
   '"filter": "vivid" | "warm" | "cold" | "bw" | "vintage" | "dramatic" | "cinematic" - keep one filter for the whole video unless there is a reason (black-and-white flashback, dramatic fail);',
   '"transition": "fade" (from black, calm) or "flash" (white flash, hype) at the start of the cut;',
   '"shake": true for an impact (explosion, kill, crash, jump scare);',
-  '"text": a short on-screen title for the start of the cut (max 40 characters, in the same language as the title) - only for key moments, not on every cut.',
+  '"text": a short on-screen title for the start of the cut (max 40 characters, in the same language as the title) - only for key moments, not on every cut;',
+  '"sfx": a sound effect - "whoosh" (fast transition), "boom" (big impact, kill, explosion, drop), "hit" (punch, hit, headshot), "ding" (success, achievement), "riser" (tension that ends exactly at "sfxAt", e.g. right before the best moment), "glitch", "shutter" (photo moment, freeze), "pop" (something appears), "bass" (deep drop), "buzzer" (fail, mistake), "scratch" (record scratch - sudden stop, freeze, awkward moment) - with "sfxAt": seconds from the start of the cut (default 0);',
+  '"scene": up to 3 visual effects drawn over the picture: [{"kind": "ring" (circle around something) | "arrow" (arrow pointing at something; x,y = its tip) | "emoji" (with "emoji": one of 😂 💀 🔥 😱 👀 😎 🤯 💯 ❤️ 👑 🤡 😭) | "burst" (comic explosion with a short "text", max 12 characters, e.g. "BOOM!") | "lines" (speed lines around the whole picture), "x": 0-1, "y": 0-1 (where the thing is on screen, from the left and from the top - only if you saw it in the frames or the video; otherwise use "emoji", "burst" or "lines" near the middle), "size": 0.08-0.4 (width as a part of the picture), "at": seconds from the start of the cut, "dur": seconds}];',
+  '"freeze": {"at": seconds from the start of the cut, "dur": 0.8-2, "draw": what to draw on the frozen picture in a few words (optional, e.g. "a huge crown on the player")} - the picture stops for a moment, great for the funniest or most epic instant (at most 1-2 per video).',
 ].join(' ');
 
 export const AI_STYLES = ['auto', 'pro', 'tiktok', 'cinematic', 'meme', 'calm'] as const;
@@ -87,11 +162,11 @@ export type AiStyle = (typeof AI_STYLES)[number];
 /** Styly sestřihu (předvolby) - co přesně se AI řekne. Stejné texty jsou na serveru Kine (lib/kineAi.ts). */
 export const AI_STYLE_PROMPTS: Record<AiStyle, string> = {
   auto: '',
-  pro: 'Style: make it look like a professional edit - a strong hook, tight cuts without dead air, punch-in zooms on reactions, slow motion on the best moment, flash transitions on big moments, one consistent vivid or cinematic filter and short titles for key moments.',
-  tiktok: 'Style: fast vertical-video pace - very short cuts (2-6 s), start with the most surprising moment, speed up anything slow, flash transitions, punch-in zooms and short punchy titles.',
-  cinematic: 'Style: cinematic - longer calm cuts, fade transitions, the cinematic filter, slow push-in zooms and slow motion on the highlight; no meme titles.',
-  meme: 'Style: meme edit - build up to the funny moment, then punch-in zoom with shake on the reaction, freeze-like slow motion, funny short titles; exaggerate the comedy.',
-  calm: 'Style: calm and natural - few effects, no shakes or flashes, gentle fades only, keep conversations whole.',
+  pro: 'Style: make it look like a professional edit - a strong hook, tight cuts without dead air, punch-in zooms on reactions, slow motion on the best moment, flash transitions with "whoosh" or "boom" sounds on big moments, one consistent vivid or cinematic filter, short titles for key moments and a ring or arrow on the important thing.',
+  tiktok: 'Style: fast vertical-video pace - very short cuts (2-6 s), start with the most surprising moment, speed up anything slow, flash transitions, punch-in zooms, "whoosh" and "pop" sounds, emoji reactions and short punchy titles.',
+  cinematic: 'Style: cinematic - longer calm cuts, fade transitions, the cinematic filter, slow push-in zooms and slow motion on the highlight, a "riser" before it and a deep "bass" on it; no meme titles, no emoji.',
+  meme: 'Style: meme edit - build up to the funny moment, then punch-in zoom with shake on the reaction, a freeze with a drawing and a "scratch" sound, "buzzer" on fails, emoji (💀 😂 🤡) and bursts, funny short titles; exaggerate the comedy.',
+  calm: 'Style: calm and natural - few effects, no shakes, flashes or sound effects, gentle fades only, keep conversations whole.',
 };
 
 export function aiStyleOf(value: unknown): AiStyle {
@@ -189,4 +264,64 @@ export function fxPreview(fx: AiCutFx): { filter: string; transform: string; ori
     origin: `${Math.round(p.x * 100)}% ${Math.round(p.y * 100)}%`,
     rate: fx.speed ?? 1,
   };
+}
+
+// ---- zvukové efekty: vyrobí je ffmpeg (aevalsrc), žádné cizí nahrávky ------------------------------------
+
+/** Rovnice zvuku pro ffmpeg aevalsrc (mono, 48 kHz), délka a dofiltrování. Hlasitosti zhruba srovnané. */
+export const SFX_SOURCES: Record<AiSfx, { expr: string; dur: number; filter?: string; volume: number }> = {
+  whoosh: { expr: '(random(0)*2-1)*pow(sin(PI*t/0.6),2)', dur: 0.6, filter: 'highpass=f=500,lowpass=f=6000', volume: 0.9 },
+  boom: { expr: '0.95*sin(2*PI*(42*t+12*(1-exp(-6*t))))*exp(-3*t)+0.5*(random(0)*2-1)*exp(-25*t)', dur: 1.3, filter: 'lowpass=f=2500', volume: 1 },
+  hit: { expr: '0.9*sin(2*PI*110*t)*exp(-14*t)+0.6*(random(0)*2-1)*exp(-35*t)', dur: 0.4, volume: 0.9 },
+  ding: { expr: '0.5*sin(2*PI*1568*t)*exp(-4*t)+0.25*sin(2*PI*3136*t)*exp(-7*t)', dur: 1.2, volume: 1.3 },
+  riser: { expr: '(0.35*sin(2*PI*(180*t+220*t*t))+0.3*(random(0)*2-1))*pow(t/1.6,2)', dur: 1.6, filter: 'highpass=f=250', volume: 1.2 },
+  glitch: { expr: '0.45*(2*lt(mod(t*(220+660*floor(mod(t*25,3))),1),0.5)-1)*lt(mod(t,0.09),0.055)', dur: 0.5, filter: 'lowpass=f=4000', volume: 1.2 },
+  shutter: { expr: '(random(0)*2-1)*(exp(-70*t)+0.7*exp(-70*abs(t-0.09))*gte(t,0.09))', dur: 0.3, filter: 'highpass=f=1500', volume: 0.8 },
+  pop: { expr: '0.8*sin(2*PI*(500*t+12*(1-exp(-40*t))))*exp(-22*t)', dur: 0.25, volume: 0.8 },
+  bass: { expr: '0.95*sin(2*PI*(55*t-8*t*t))*exp(-1.1*t)', dur: 1.8, filter: 'lowpass=f=220', volume: 1 },
+  buzzer: { expr: '0.35*(2*lt(mod(t*150,1),0.5)-1)*lt(t,0.75)', dur: 0.8, filter: 'lowpass=f=1800', volume: 1.2 },
+  scratch: { expr: '0.45*(random(0)*2-1)*abs(sin(2*PI*5*t))+0.35*sin(2*PI*(260*t+40*sin(2*PI*5*t)))*abs(sin(2*PI*5*t))', dur: 0.55, filter: 'bandpass=f=1200:width_type=o:w=2', volume: 1.5 },
+};
+
+/** Vstup ffmpeg pro zvukový efekt: `-f lavfi -i <tohle>` (stereo, 48 kHz). */
+export function sfxSource(kind: AiSfx): string {
+  const s = SFX_SOURCES[kind];
+  return `aevalsrc='${s.expr}':s=48000:d=${s.dur}${s.filter ? `,${s.filter}` : ''},volume=${s.volume},aformat=sample_fmts=fltp:channel_layouts=stereo`;
+}
+
+/** Kdy zvuk začne v čase výsledku střihu (riser končí v okamžiku `sfxAt`, ostatní v něm začínají). */
+export function sfxStart(fx: Pick<AiCutFx, 'sfx' | 'sfxAt' | 'speed' | 'freeze'>): number {
+  if (!fx.sfx) return 0;
+  const speed = fx.speed && fx.speed > 0 ? fx.speed : 1;
+  const at = fx.sfxAt ?? 0;
+  const out = at / speed + (fx.freeze && at > fx.freeze.at ? fx.freeze.dur : 0);
+  return round2(fx.sfx === 'riser' ? out - SFX_SOURCES.riser.dur : out);
+}
+
+// ---- efekty ve scéně: kde a kdy (obrázek nakreslí okno, položí ho ffmpeg jako překryv) -------------------
+
+/** Klíč obrázku efektu (okno ho nakreslí jednou pro všechny stejné efekty); čáry podle poměru stran obrazu. */
+export function sceneArtKey(fx: Pick<AiSceneFx, 'kind' | 'emoji' | 'text'>, frame: { w: number; h: number } = { w: 16, h: 9 }): string {
+  return fx.kind === 'emoji' ? `emoji:${fx.emoji ?? ''}` : fx.kind === 'burst' ? `burst:${fx.text ?? ''}` : fx.kind === 'lines' ? `lines:${sceneArtAspect('lines', frame).toFixed(2)}` : fx.kind;
+}
+
+/** Poměr stran obrázku efektu (šířka / výška); "lines" má poměr obrazu. */
+export function sceneArtAspect(kind: AiSceneKind, frame: { w: number; h: number }): number {
+  return kind === 'lines' ? Math.max(0.2, frame.w / Math.max(1, frame.h)) : kind === 'burst' ? 1.25 : 1;
+}
+
+/**
+ * Kam položit obrázek efektu: střed (cx, cy) a šířka (w) jako zlomky obrazu, od / do v čase výsledku
+ * střihu. Šipka míří špičkou (dole uprostřed obrázku) na x, y. `shift` = o kolik vteřin klipu se
+ * střih posunul (část za zastaveným snímkem).
+ */
+export function sceneOverlayBox(fx: AiSceneFx, frame: { w: number; h: number }, speed = 1, shift = 0): { cx: number; cy: number; w: number; from: number; to: number } {
+  const sp = speed > 0 ? speed : 1;
+  const from = round2(Math.max(0, (fx.at - shift) / sp));
+  const to = round2(from + fx.dur);
+  if (fx.kind === 'lines') return { cx: 0.5, cy: 0.5, w: 1, from, to };
+  const w = fx.kind === 'arrow' ? fx.size * 0.8 : fx.kind === 'burst' ? fx.size * 1.2 : fx.size;
+  const hFrac = (w * frame.w) / sceneArtAspect(fx.kind, frame) / Math.max(1, frame.h);
+  const cy = fx.kind === 'arrow' ? fx.y - hFrac / 2 : fx.y;
+  return { cx: round2(Math.max(0, Math.min(1, fx.x))), cy: round2(Math.max(0, Math.min(1, cy))), w: round2(Math.min(1, w)), from, to };
 }

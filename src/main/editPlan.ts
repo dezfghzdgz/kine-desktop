@@ -478,6 +478,8 @@ export type OverlayItem = {
   w: number;
   from?: number | null;
   to?: number | null;
+  /** Naskočit a zmizet plynule (efekty ve scéně z AI sestřihu). */
+  fade?: boolean;
 };
 
 /** Nejvíc překryvů na jeden klip - každý je další vstup ffmpeg a filtr navíc. */
@@ -495,7 +497,7 @@ export function normalizeOverlays(items: unknown): OverlayItem[] {
     const kind = o.kind === 'gif' ? 'gif' : 'image';
     const from = Number.isFinite(Number(o.from)) && Number(o.from) > 0 ? Number(o.from) : null;
     const to = Number.isFinite(Number(o.to)) && Number(o.to) > 0 ? Number(o.to) : null;
-    out.push({ kind, file: o.file, cx: clamp01(o.cx, 0.5), cy: clamp01(o.cy, 0.5), w: Math.max(0.02, clamp01(o.w, 0.3)), from, to: to !== null && from !== null && to <= from ? null : to });
+    out.push({ kind, file: o.file, cx: clamp01(o.cx, 0.5), cy: clamp01(o.cy, 0.5), w: Math.max(0.02, clamp01(o.w, 0.3)), from, to: to !== null && from !== null && to <= from ? null : to, ...(o.fade === true ? { fade: true } : {}) });
     if (out.length >= OVERLAY_MAX) break;
   }
   return out;
@@ -519,9 +521,11 @@ export function overlayPixelWidth(item: OverlayItem, frameWidth: number): number
  */
 export function overlayFilter(item: OverlayItem, inputIndex: number, inLabel: string, outLabel: string, tag: string, frameWidth: number): string {
   const px = overlayPixelWidth(item, frameWidth);
-  const parts = [`[${inputIndex}:v]format=rgba,scale=w=${px}:h=-2[${tag}s]`];
   const from = item.from ?? null;
   const to = item.to ?? null;
+  // Plynulé naskočení / zmizení (průhlednost) - časy obrázku ve smyčce běží stejně jako výsledek.
+  const fades = item.fade ? [`fade=t=in:st=${(from ?? 0).toFixed(3)}:d=0.15:alpha=1`, ...(to !== null ? [`fade=t=out:st=${Math.max(0, to - 0.2).toFixed(3)}:d=0.2:alpha=1`] : [])] : [];
+  const parts = [`[${inputIndex}:v]format=rgba,scale=w=${px}:h=-2${fades.map((f) => `,${f}`).join('')}[${tag}s]`];
   const enable = from !== null ? (to !== null ? `:enable='between(t,${from.toFixed(3)},${to.toFixed(3)})'` : `:enable='gte(t,${from.toFixed(3)})'`) : to !== null ? `:enable='lte(t,${to.toFixed(3)})'` : '';
   parts.push(`${inLabel}[${tag}s]overlay=x='W*${item.cx.toFixed(4)}-w/2':y='H*${item.cy.toFixed(4)}-h/2':shortest=1:format=auto${enable}${outLabel}`);
   return parts.join(';');
@@ -1080,4 +1084,102 @@ export function socialExportArgs(input: string, output: string, o: SocialExportO
   else args.push('-an');
   args.push('-movflags', '+faststart', '-t', (outputSeconds + 0.02).toFixed(3), output);
   return { args, outputSeconds, frame };
+}
+
+
+// ---- AI sestřih: zastavený snímek, hudba a zvukové efekty (0.26.0) ----------------------------------
+
+/**
+ * Zastavený snímek jako kousek videa: obrázek (snímek z klipu, případně s dokreslením od AI) na
+ * `seconds` vteřin, s pomalým najetím, tichým zvukem a překryvy (vodoznak). Rozměr a fps jako střih,
+ * ať se dá slepit se sousedy.
+ */
+export function freezeArgs(image: string, output: string, o: { width: number; height: number; fps: number; seconds: number; overlays?: OverlayItem[] | null }): { args: string[]; outputSeconds: number } {
+  const w = even(Math.max(16, o.width));
+  const h = even(Math.max(16, o.height));
+  const fps = Math.max(1, Math.min(120, Math.round(o.fps || 30)));
+  const seconds = Math.max(0.3, o.seconds);
+  const overlays = o.overlays ?? [];
+  const look = fxFilters({ zoom: 1.06, push: true }, { w, h }, fps, seconds).base;
+  const chains = [`[0:v]scale=${w}:${h}:force_original_aspect_ratio=decrease,pad=${w}:${h}:(ow-iw)/2:(oh-ih)/2,setsar=1,${look.join(',')},format=yuv420p[f0]`];
+  let label = '[f0]';
+  overlays.forEach((item, i) => {
+    const next = i === overlays.length - 1 ? '[vout]' : `[f${i + 1}]`;
+    chains.push(overlayFilter(item, i + 2, label, next, `fo${i}`, w));
+    label = next;
+  });
+  if (overlays.length === 0) chains[0] = chains[0].replace('[f0]', '[vout]');
+  const args = [
+    '-y',
+    '-loop', '1', '-framerate', String(fps), '-i', image,
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+    ...overlays.flatMap(overlayInputArgs),
+    '-filter_complex', chains.join(';'),
+    '-map', '[vout]', '-map', '1:a',
+    '-t', seconds.toFixed(3),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', String(fps),
+    '-c:a', 'aac', '-b:a', '160k',
+    '-progress', 'pipe:1', '-nostats', '-loglevel', 'error',
+    output,
+  ];
+  return { args, outputSeconds: seconds };
+}
+
+export type FinalMixOptions = {
+  durationSeconds: number;
+  /** Má video zvuk (hra / hlasy)? Bez něj se pod hudbu dá ticho. */
+  hasAudio: boolean;
+  /** Hudba: soubor, od kdy hrát (s), hlasitost 0-1. */
+  music?: { file: string; offset: number; volume: number } | null;
+  /** Hlasitost zvuku videa (hra, hlasy) 0-1 - pod hudbou ztišená. */
+  gameVolume: number;
+  /** Zvukové efekty: vstup lavfi (sfxSource) a kdy v čase výsledku (záporné = začal dřív, začátek se usekne). */
+  sfx: { source: string; at: number }[];
+};
+
+/**
+ * Hudba a zvukové efekty do hotového sestřihu jedním průchodem: obraz se jen zkopíruje, zvuk videa
+ * se ztiší pod hudbu, hudba naběhne a na konci dozní, efekty se položí na své časy, limiter hlídá
+ * přebuzení. Výsledek má přesně délku videa.
+ */
+export function finalMixArgs(input: string, output: string, o: FinalMixOptions): string[] {
+  const d = Math.max(0.1, o.durationSeconds);
+  const args = ['-y', '-i', input];
+  const graph: string[] = [];
+  const labels: string[] = [];
+  let index = 1;
+  const g = Math.max(0, Math.min(1, o.gameVolume));
+  graph.push(o.hasAudio ? `[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${g.toFixed(3)}[g]` : `anullsrc=r=48000:cl=stereo,atrim=0:${d.toFixed(3)}[g]`);
+  labels.push('[g]');
+  if (o.music) {
+    args.push('-ss', Math.max(0, o.music.offset).toFixed(3), '-i', o.music.file);
+    const fadeOut = Math.min(1.5, d / 3);
+    graph.push(
+      `[${index}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:${d.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.25,afade=t=out:st=${Math.max(0, d - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)},volume=${Math.max(0, Math.min(1, o.music.volume)).toFixed(3)}[m]`
+    );
+    labels.push('[m]');
+    index++;
+  }
+  o.sfx
+    .filter((x) => x.at < d - 0.05)
+    .slice(0, 60)
+    .forEach((x, i) => {
+      args.push('-f', 'lavfi', '-i', x.source);
+      const cut = x.at < 0 ? `atrim=start=${(-x.at).toFixed(3)},asetpts=PTS-STARTPTS,` : '';
+      const ms = Math.round(Math.max(0, x.at) * 1000);
+      graph.push(`[${index}:a]${cut}adelay=${ms}|${ms}[s${i}]`);
+      labels.push(`[s${i}]`);
+      index++;
+    });
+  graph.push(labels.length > 1 ? `${labels.join('')}amix=inputs=${labels.length}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=0[a]` : '[g]anull[a]');
+  args.push(
+    '-filter_complex', graph.join(';'),
+    '-map', '0:v:0', '-map', '[a]',
+    '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+    '-t', d.toFixed(3),
+    '-movflags', '+faststart',
+    '-progress', 'pipe:1', '-nostats', '-loglevel', 'error',
+    output
+  );
+  return args;
 }

@@ -6,7 +6,7 @@ Běží potichu v liště u hodin. Když hraješ, drží posledních pár desít
 
 - nahrát na Kine (nikdy během hry, ať online hra nelaguje),
 - zkrátit, přidat titulky, text, obrázky nebo víc úhlů od kamarádů,
-- nechat sestříhat AI – navrhne střihy, efekty i titulky, video se vyrobí ve tvém počítači.
+- nechat sestříhat AI – i do rytmu vlastní hudby, s efekty, zvuky a titulky; video se vyrobí ve tvém počítači.
 
 **Stáhnout:** [playkine.com/download](https://www.playkine.com/download)
 

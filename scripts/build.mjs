@@ -138,6 +138,7 @@ await build({
     kinePro: 'src/shared/kinePro.ts',
     aiProviders: 'src/shared/aiProviders.ts',
     aiEffects: 'src/shared/aiEffects.ts',
+    aiMusic: 'src/shared/aiMusic.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

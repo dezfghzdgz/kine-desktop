@@ -5263,6 +5263,8 @@ function openAiEditFor(ids: string[], options: boolean, project?: Clip) {
       plan: (list, opts) => kine.aiPlan(list, opts),
       preview: (list) => kine.aiPreview(list),
       render: (plan, opts) => kine.aiRender(plan, opts),
+      pickMusic: () => kine.aiPickMusic(),
+      beatSnap: (plan) => kine.aiBeatSnap(plan),
       keyStatus: () => kine.aiKeyStatus(),
       setKey: (key, provider) => kine.aiSetKey(key, provider),
       models: (provider, url) => kine.aiModels(provider, url),

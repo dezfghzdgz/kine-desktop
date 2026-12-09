@@ -18,13 +18,15 @@
 import type { Clip, Settings } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import type { SpeechStatus } from '../shared/speech';
-import { AI_FEEDBACK_REASONS, AI_MAX_CLIPS, AI_MAX_INSTRUCTIONS, AI_TARGETS, AI_TARGET_MAX, AI_TARGET_MIN, aiTargetOf, planSeconds, sanitizeAiPlan, type AiCut, type AiFeedback, type AiFeedbackReason, type AiPlan } from '../shared/aiEdit';
+import { AI_FEEDBACK_REASONS, AI_MAX_CLIPS, AI_MAX_INSTRUCTIONS, AI_MIN_PLAN_CUT_SECONDS, AI_TARGETS, AI_TARGET_MAX, AI_TARGET_MIN, aiTargetOf, planSeconds, sanitizeAiPlan, type AiCut, type AiFeedback, type AiFeedbackReason, type AiPlan } from '../shared/aiEdit';
 import { SUB_MAX_TEXT, activeLines, displayText, type SubtitleDoc } from '../shared/subtitles';
 import { clear, errorText, fileUrl, formatDate, formatDuration, h } from './ui';
 import { icon } from './icons';
 import { createKineAiBox, type KineAiApi, type KineAiInfo } from './kineAiPanel';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, AI_VIDEO_PROVIDERS, sanitizeAiRef, type AiModelInfo, type AiProviderId, type AiRef } from '../shared/aiProviders';
-import { AI_FILTERS, AI_FOCUS, AI_SPEEDS, AI_STYLES, AI_TEXT_MAX, AI_TRANSITIONS, aiStyleOf, fxPreview, sanitizeCutFx, type AiCutFx, type AiFilter } from '../shared/aiEffects';
+import { AI_FILTERS, AI_FOCUS, AI_SPEEDS, AI_STYLES, AI_TEXT_MAX, AI_TRANSITIONS, AI_EMOJI, AI_SCENE_KINDS, AI_SCENE_MAX, AI_SFX, AI_BURST_TEXT_MAX, AI_DRAW_MAX, aiStyleOf, cutOutputSeconds, fxPreview, sanitizeCutFx, sceneArtAspect, sceneArtKey, sceneOverlayBox, type AiCutFx, type AiFilter, type AiSceneFx, type AiSceneKind, type AiSfx } from '../shared/aiEffects';
+import { formatMusicTime, parseMusicTime, sanitizeAiMusic, type AiMusic } from '../shared/aiMusic';
+import { sceneArtPng, sceneArtUrl } from './sceneArt';
 
 type T = (key: Key, vars?: Record<string, string | number>) => string;
 type PlanResult = { plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] };
@@ -32,16 +34,20 @@ type KeyStatus = { hasKey: boolean; canStore: boolean; watermark?: boolean; keys
 type ModelList = { ok: true; models: AiModelInfo[] } | { ok: false; error: string };
 
 export type AiEditApi = {
-  plan: (ids: string[], opts: { skipSpeech?: boolean }) => Promise<PlanResult>;
+  plan: (ids: string[], opts: { skipSpeech?: boolean; music?: AiMusic | null }) => Promise<PlanResult>;
   preview: (ids: string[]) => Promise<string>;
-  render: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null }) => Promise<Clip>;
+  render: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array> }) => Promise<Clip>;
+  /** Hudba do sestřihu: výběr souboru (dialog v hlavním procesu). */
+  pickMusic?: () => Promise<{ file: string; name: string; durationSeconds: number | null } | null>;
+  /** Střihy plánu znovu přesně na doby hudby. */
+  beatSnap?: (plan: AiPlan) => Promise<AiPlan>;
   /** Obrázek vodoznaku Kine (verze zdarma); null = hlavní proces vezme ikonu appky. */
   watermark?: () => Promise<Uint8Array | null>;
   keyStatus: () => Promise<KeyStatus>;
   setKey: (key: string | null, provider?: string) => Promise<KeyStatus>;
   /** Vlastní AI: seznam modelů poskytovatele (s uloženým klíčem). */
   models?: (provider: string, url?: string) => Promise<ModelList>;
-  onProgress: (cb: (p: { stage: 'speech' | 'frames' | 'watch' | 'timing' | 'ai'; index: number; total: number; part?: number; parts?: number }) => void) => () => void;
+  onProgress: (cb: (p: { stage: 'speech' | 'frames' | 'watch' | 'timing' | 'ai' | 'music' | 'draw'; index: number; total: number; part?: number; parts?: number }) => void) => () => void;
   /** Kine AI a sdílení dat (stav, souhlas, smazání, zásady) - bez něj okno Kine AI nenabízí. */
   kine?: KineAiApi;
   /** Hodnocení a vzorek po hotovém sestřihu; hlavní proces ho pošle jen se zapnutým sdílením dat. */
@@ -101,6 +107,8 @@ export function openAiEdit(deps: {
   let replaced: Clip | null = null;
   let closed = false;
   let missingMb = 0;
+  /** Hudba pod sestřihem (vlastní soubor hráče) - před návrhem; v plánu žije v result.plan.music. */
+  let music: AiMusic | null = null;
   // Titulky klipů v plánu (náhled a oprava textu) a který střih má rozbalené řádky.
   const docs = new Map<string, SubtitleDoc | null>();
   const openSubs = new Set<AiCut>();
@@ -180,9 +188,11 @@ export function openAiEdit(deps: {
   const box = h('div', { class: 'player-box ai-dialog', role: 'dialog', 'aria-modal': 'true' });
   overlay.append(box);
   const offProgress = api.onProgress((p) => {
-    if (state !== 'working') return;
+    if (state !== 'working' && !(state === 'rendering' && p.stage === 'draw')) return;
     workText =
-      p.stage === 'speech' ? t('aiWorkSpeech', { index: p.index, total: p.total })
+      p.stage === 'music' ? t('aiWorkMusic')
+      : p.stage === 'draw' ? t('aiWorkDraw')
+      : p.stage === 'speech' ? t('aiWorkSpeech', { index: p.index, total: p.total })
       : p.stage === 'frames' ? t('aiWorkFrames')
       : p.stage === 'watch' ? ((p.parts ?? 1) > 1 ? t('aiWorkWatchPart', { index: p.index, total: p.total, part: p.part ?? 1, parts: p.parts ?? 1 }) : t('aiWorkWatch', { index: p.index, total: p.total }))
       : p.stage === 'timing' ? t('aiWorkTiming', { index: p.index, total: p.total })
@@ -261,6 +271,8 @@ export function openAiEdit(deps: {
     const noKey = /ai-no-key:([a-z]+)/.exec(raw)?.[1];
     if (noKey) return t('aiErrorNoKey', { provider: (AI_PROVIDER_IDS as readonly string[]).includes(noKey) ? providerLabel(noKey as AiProviderId) : noKey });
     if (/ai-not-set/.test(raw)) return t('aiErrorNotSet');
+    if (/ai-music-missing/.test(raw)) return t('aiMusicMissing');
+    if (/ai-music-short/.test(raw)) return t('aiMusicShort');
     if (/ai-http-401|ai-http-403/.test(raw)) return t('aiErrorKey');
     if (/ai-http-(\d+)/.test(raw)) return t('aiErrorHttp', { status: raw.match(/ai-http-(\d+)/)![1] });
     if (/ai-unreachable/.test(raw)) return t('aiErrorUnreachable');
@@ -288,7 +300,8 @@ export function openAiEdit(deps: {
     box.classList.remove('ai-downloading');
     render();
     try {
-      result = await api.plan(ids, { skipSpeech });
+      result = await api.plan(ids, { skipSpeech, music });
+      music = result.plan.music ?? music;
       if (closed) return;
       // Kopie návrhu, než ho hráč začne upravovat - rozdíl proti konečnému plánu je to nejcennější, co se AI může naučit.
       planAi = JSON.parse(JSON.stringify(result.plan)) as AiPlan;
@@ -343,7 +356,19 @@ export function openAiEdit(deps: {
     render();
     try {
       const watermark = keyStatus.watermark ? await api.watermark?.().catch(() => null) : null;
-      made = await api.render(result.plan, { subtitles: deps.settings().aiSubtitles, watermark: watermark ?? null, planAi });
+      // Obrázky efektů ve scéně (kroužek, šipka, emoji...) nakreslí okno - stejné jako v náhledu.
+      const sceneArt: Record<string, Uint8Array> = {};
+      for (const cut of result.plan.cuts) {
+        const clip = clipOf(cut.clip);
+        const frameSize = { w: clip?.width || 1920, h: clip?.height || 1080 };
+        for (const sc of sanitizeCutFx(cut).scene ?? []) {
+          const key = sceneArtKey(sc, frameSize);
+          if (sceneArt[key]) continue;
+          const png = await sceneArtPng(sc, frameSize);
+          if (png) sceneArt[key] = png;
+        }
+      }
+      made = await api.render(result.plan, { subtitles: deps.settings().aiSubtitles, watermark: watermark ?? null, planAi, sceneArt });
       // Upravená verze nahrazuje tu předchozí: ta jde do koše (dá se z něj vrátit).
       if (replaced && replaced.id !== made.id) void api.discard?.(replaced.id).catch(() => undefined);
       replaced = null;
@@ -425,6 +450,89 @@ export function openAiEdit(deps: {
     return h('div', { class: 'ai-style-box' }, h('span', { class: 'faint' }, t('aiStyle')), row);
   }
 
+  /**
+   * Hudba do sestřihu ("edit na hudbu"): vlastní soubor z počítače, od kdy hrát, hlasitost hudby
+   * a hry pod ní. Před návrhem se jen zapamatuje (rozbor rytmu proběhne s návrhem); v plánu se
+   * změna hudby nebo začátku hned promítne - střihy se srovnají na nové doby ("Do rytmu").
+   */
+  function musicControl(inPlan: boolean): HTMLElement {
+    const box = h('div', { class: 'ai-music' });
+    const current = (): AiMusic | null => (inPlan ? result?.plan.music ?? null : music);
+    const setCurrent = (m: AiMusic | null) => {
+      if (inPlan && result) result.plan.music = m;
+      music = m;
+    };
+    const snap = async () => {
+      if (!result || !api.beatSnap) return;
+      stopPreview?.();
+      box.classList.add('busy');
+      try {
+        const plan = await api.beatSnap(result.plan);
+        if (closed || !result) return;
+        result.plan = plan;
+        music = plan.music ?? null;
+        error = '';
+      } catch (e) {
+        error = failText(e);
+      }
+      if (!closed) render();
+    };
+    const pick = async () => {
+      if (!api.pickMusic) return;
+      const picked = await api.pickMusic().catch((e) => {
+        error = failText(e);
+        render();
+        return null;
+      });
+      if (!picked || closed) return;
+      const m = sanitizeAiMusic({ file: picked.file, name: picked.name, durationSeconds: picked.durationSeconds, offset: 0 });
+      if (!m) return;
+      setCurrent(m);
+      if (inPlan) void snap();
+      else draw();
+    };
+    const slider = (cls: string, label: string, value: number, onInput: (v: number) => void) => {
+      const input = h('input', { type: 'range', class: cls, min: '0', max: '100', step: '5', value: String(Math.round(value * 100)), 'aria-label': label }) as HTMLInputElement;
+      input.addEventListener('input', () => onInput(Number(input.value) / 100));
+      return h('label', { class: 'ai-music-vol', title: label }, h('span', { class: 'faint' }, label), input);
+    };
+    const draw = () => {
+      clear(box);
+      const m = current();
+      if (!m) {
+        box.append(
+          h('button', { class: 'small quiet ai-music-add', disabled: !api.pickMusic, onclick: () => void pick() }, icon('music', 13), t('aiMusicAdd')),
+          h('span', { class: 'faint ai-music-hint' }, t('aiMusicHint'))
+        );
+        return;
+      }
+      const offset = h('input', { type: 'text', class: 'ai-music-offset', value: formatMusicTime(m.offset), title: t('aiMusicFromHint'), 'aria-label': t('aiMusicFrom'), spellcheck: 'false' }) as HTMLInputElement;
+      offset.addEventListener('change', () => {
+        const v = parseMusicTime(offset.value);
+        const max = Math.max(0, (m.durationSeconds ?? 3600) - 3);
+        if (v === null) {
+          offset.value = formatMusicTime(m.offset);
+          return;
+        }
+        m.offset = Math.round(Math.max(0, Math.min(max, v)) * 100) / 100;
+        offset.value = formatMusicTime(m.offset);
+        if (inPlan) void snap();
+      });
+      box.append(
+        icon('music', 14),
+        h('span', { class: 'ai-music-name', title: m.file }, m.name),
+        ...(m.bpm ? [h('span', { class: 'faint ai-music-bpm' }, `${Math.round(m.bpm)} BPM`)] : []),
+        h('label', { class: 'ai-music-from' }, h('span', { class: 'faint' }, t('aiMusicFrom')), offset),
+        slider('ai-music-volume', t('aiMusicVolume'), m.volume, (v) => (m.volume = v)),
+        slider('ai-music-game', t('aiMusicGame'), m.gameVolume, (v) => (m.gameVolume = v)),
+        ...(inPlan && api.beatSnap ? [h('button', { class: 'small quiet ai-music-snap', title: t('aiMusicSnapHint'), onclick: () => void snap() }, t('aiMusicSnap'))] : []),
+        h('button', { class: 'small quiet ai-music-remove', title: t('aiMusicRemove'), 'aria-label': t('aiMusicRemove'), onclick: () => { setCurrent(null); if (inPlan) render(); else draw(); } }, icon('close', 11))
+      );
+    };
+    draw();
+    return box;
+  }
+
   /** Zadání pro AI: styl + přání (a případně tlačítko, které podle nich navrhne znovu). */
   function askControl(action?: HTMLElement): HTMLElement {
     return h('div', { class: 'ai-ask' }, styleControl(), instructionsControl(action));
@@ -500,6 +608,7 @@ export function openAiEdit(deps: {
       all.length > 0 ? list : h('div', { class: 'hint' }, t('clipsNoMatch')),
       h('div', { class: 'hint', style: 'margin:0' }, t('aiPickHint', { max: AI_MAX_CLIPS })),
       ...(error ? [h('div', { class: 'hint ai-error', style: 'color:var(--danger)' }, error)] : []),
+      musicControl(false),
       ...(deps.settings().aiProvider !== 'local' || !deps.settings().aiProviderChosen ? [askControl()] : []),
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end;align-items:center' },
         count,
@@ -727,6 +836,7 @@ export function openAiEdit(deps: {
         h('label', { class: 'check', style: 'align-items:center' }, subs, t('aiSubtitles'))
       ),
     ];
+    out.push(musicControl(false));
     if (provider.value === 'own') out.push(ownView());
     const isKine = provider.value === 'kine' || provider.value === 'kinePro';
     if (provider.value === 'kinePro') out.push(proStatus());
@@ -775,7 +885,42 @@ export function openAiEdit(deps: {
     const subsLayer = h('div', { class: 'ai-preview-subs' });
     // Náhled efektů (přibližně): nápis nahoře, filtr a přiblížení přes CSS, rychlost přehrávání.
     const titleLayer = h('div', { class: 'ai-preview-title hidden' });
-    const stage = h('div', { class: 'ai-preview-stage hidden' }, video, titleLayer, subsLayer);
+    // Efekty ve scéně (stejné obrázky jako ve výsledku) a zastavený snímek (obraz stojí, hudba hraje dál).
+    const sceneLayer = h('div', { class: 'ai-preview-scene' });
+    const freezeLayer = h('div', { class: 'ai-preview-freeze hidden' });
+    const stage = h('div', { class: 'ai-preview-stage hidden' }, video, sceneLayer, titleLayer, subsLayer, freezeLayer);
+    // Hudba v náhledu: hraje od místa, kde střih ve výsledku začíná (hlasitosti z ovládání hudby).
+    const audio = r.plan.music ? new Audio(fileUrl(r.plan.music.file)) : null;
+    if (audio) audio.preload = 'auto';
+    /** Kde v náhledu leží obraz videa (video je "contain" ve 16:9). */
+    const contentRect = () => {
+      const sw = stage.clientWidth || 560;
+      const sh = stage.clientHeight || 315;
+      const vw = video.videoWidth || 16;
+      const vh = video.videoHeight || 9;
+      const k = Math.min(sw / vw, sh / vh);
+      return { x: (sw - vw * k) / 2, y: (sh - vh * k) / 2, w: vw * k, h: vh * k };
+    };
+    const drawScene = (cut: AiCut | null, at: number, only = -1) => {
+      clear(sceneLayer);
+      if (!cut) return;
+      const fx = sanitizeCutFx(cut);
+      const clip = clipOf(cut.clip);
+      const frameSize = { w: clip?.width || video.videoWidth || 1920, h: clip?.height || video.videoHeight || 1080 };
+      const rect = contentRect();
+      const speed = fx.speed ?? 1;
+      (fx.scene ?? []).forEach((sc, k) => {
+        const from = cut.start + sc.at;
+        if (!(only === k || (only < 0 && at >= from && at < from + sc.dur * speed))) return;
+        const box = sceneOverlayBox(sc, frameSize, 1, 0);
+        const w = box.w * rect.w;
+        const hh = w / sceneArtAspect(sc.kind, frameSize);
+        sceneLayer.append(h('img', { class: 'ai-scene-img', src: sceneArtUrl(sc, frameSize), alt: '', style: `left:${rect.x + box.cx * rect.w - w / 2}px;top:${rect.y + box.cy * rect.h - hh / 2}px;width:${w}px;height:${hh}px` }));
+      });
+    };
+    let frozen = false;
+    let frozenDone = -1;
+    let freezeTimer = 0;
     const applyFx = (cut: AiCut | null) => {
       const pv = fxPreview(cut ? sanitizeCutFx(cut) : {});
       video.playbackRate = pv.rate;
@@ -811,6 +956,11 @@ export function openAiEdit(deps: {
       playing = null;
       cancelAnimationFrame(frame);
       video.pause();
+      audio?.pause();
+      window.clearTimeout(freezeTimer);
+      frozen = false;
+      freezeLayer.classList.add('hidden');
+      clear(sceneLayer);
       applyFx(null);
       titleLayer.classList.add('hidden');
       mark();
@@ -819,11 +969,34 @@ export function openAiEdit(deps: {
       stop();
       video.removeAttribute('src');
       video.load();
+      if (audio) {
+        audio.removeAttribute('src');
+        audio.load();
+      }
     };
     const tick = () => {
       if (closed || !playing) return;
       const cut = r.plan.cuts[playing.index];
       if (!cut) return stop();
+      if (frozen) {
+        frame = requestAnimationFrame(tick);
+        return;
+      }
+      // Zastavený snímek: obraz na chvíli stojí (hudba hraje dál), pak se pokračuje.
+      const fz = sanitizeCutFx(cut).freeze;
+      if (fz && frozenDone !== playing.index && video.currentTime >= cut.start + fz.at) {
+        frozenDone = playing.index;
+        frozen = true;
+        video.pause();
+        freezeLayer.textContent = fz.draw ? t('aiFreezePreviewDraw', { draw: fz.draw }) : t('aiFreezePreview');
+        freezeLayer.classList.remove('hidden');
+        freezeTimer = window.setTimeout(() => {
+          frozen = false;
+          freezeLayer.classList.add('hidden');
+          if (playing) void video.play().catch(() => undefined);
+        }, fz.dur * 1000);
+      }
+      drawScene(cut, video.currentTime);
       drawSubs(cut.clip, video.currentTime);
       titleLayer.classList.toggle('hidden', !cut.text || video.currentTime - cut.start > 1.9 * (cut.speed ?? 1));
       if (video.currentTime >= cut.end - 0.04 || video.ended) {
@@ -842,8 +1015,19 @@ export function openAiEdit(deps: {
       const go = () => {
         if (closed || playing?.index !== index) return;
         applyFx(cut);
+        frozenDone = -1;
         video.currentTime = cut.start;
         void video.play().catch(() => undefined);
+        const m = r.plan.music;
+        if (audio && m) {
+          video.volume = m.gameVolume;
+          audio.volume = m.volume;
+          // Celý sestřih za sebou: hudba běží dál (střihy jsou na dobách), jinak od začátku střihu.
+          if (!(all && index > 0 && !audio.paused)) {
+            audio.currentTime = m.offset + r.plan.cuts.slice(0, index).reduce((sum, c) => sum + cutOutputSeconds(c), 0);
+            void audio.play().catch(() => undefined);
+          }
+        } else video.volume = 1;
         frame = requestAnimationFrame(tick);
       };
       if (video.dataset.clip !== clip.id) {
@@ -855,6 +1039,44 @@ export function openAiEdit(deps: {
     };
     playAll.addEventListener('click', () => (playing ? stop() : play(0, true)));
     setPlayAll();
+    /** Ukázat jeden okamžik střihu (stojící obraz) - kvůli umístění efektu ve scéně. */
+    const showAt = (index: number, at: number, only: number) => {
+      const cut = r.plan.cuts[index];
+      const clip = cut ? clipOf(cut.clip) : undefined;
+      if (!cut || !clip) return;
+      stop();
+      stage.classList.remove('hidden');
+      const go = () => {
+        if (closed) return;
+        applyFx(cut);
+        video.currentTime = at;
+        const drawn = () => drawScene(cut, at, only);
+        video.addEventListener('seeked', drawn, { once: true });
+        drawn();
+      };
+      if (video.dataset.clip !== clip.id) {
+        video.dataset.clip = clip.id;
+        video.src = fileUrl(clip.file);
+        video.addEventListener('loadedmetadata', go, { once: true });
+      } else go();
+    };
+    // Umístění efektu: po kliknutí na terčík se klikne do náhledu, kam efekt patří.
+    let placing: { cut: AiCut; k: number } | null = null;
+    stage.addEventListener('click', (e: MouseEvent) => {
+      if (!placing) return;
+      const target = placing;
+      placing = null;
+      stage.classList.remove('placing');
+      const sc = target.cut.scene?.[target.k];
+      if (!sc) return;
+      const rect = contentRect();
+      const box = stage.getBoundingClientRect();
+      sc.x = Math.round(Math.max(0, Math.min(1, (e.clientX - box.left - rect.x) / rect.w)) * 100) / 100;
+      sc.y = Math.round(Math.max(0, Math.min(1, (e.clientY - box.top - rect.y) / rect.h)) * 100) / 100;
+      const index = r.plan.cuts.indexOf(target.cut);
+      drawCuts();
+      showAt(index, target.cut.start + sc.at, target.k);
+    });
 
     // ---- titulky uvnitř střihu: oprava textu, smazání řádku (ukládá se ke klipu) ----
     const saveTimers = new Map<string, number>();
@@ -900,11 +1122,14 @@ export function openAiEdit(deps: {
       if (fx.transition) parts.push(t(fx.transition === 'fade' ? 'aiTransFade' : 'aiTransFlash'));
       if (fx.shake) parts.push(t('aiFxShake'));
       if (fx.text) parts.push(`„${fx.text}“`);
+      if (fx.sfx) parts.push(`♪ ${t(`aiSfx_${fx.sfx}` as Key)}`);
+      if (fx.scene?.length) parts.push(t('aiFxSceneCount', { count: fx.scene.length }));
+      if (fx.freeze) parts.push(t('aiFxFreeze'));
       return parts.length > 0 ? parts.join(' · ') : t('aiFxNone');
     };
     const setFx = (cut: AiCut, patch: Partial<AiCutFx>) => {
       const next = sanitizeCutFx({ ...sanitizeCutFx(cut), ...patch });
-      for (const k of ['speed', 'zoom', 'focus', 'push', 'filter', 'transition', 'shake', 'text'] as const) delete (cut as Partial<AiCutFx>)[k];
+      for (const k of ['speed', 'zoom', 'focus', 'push', 'filter', 'transition', 'shake', 'text', 'sfx', 'sfxAt', 'scene', 'freeze'] as const) delete (cut as Partial<AiCutFx>)[k];
       Object.assign(cut, next);
     };
     const fxEditor = (cut: AiCut, redraw: () => void): HTMLElement => {
@@ -941,7 +1166,95 @@ export function openAiEdit(deps: {
         field(t('aiFxFilter'), select('ai-fx-filter', [['', t('aiFxOff')], ...AI_FILTERS.map((v) => [v, filterName(v)] as [string, string])], fx.filter ?? '', (v) => setFx(cut, { filter: (v || undefined) as AiFilter | undefined }))),
         field(t('aiFxTransition'), select('ai-fx-transition', [['', t('aiFxOff')], ...AI_TRANSITIONS.map((v) => [v, t(v === 'fade' ? 'aiTransFade' : 'aiTransFlash')] as [string, string])], fx.transition ?? '', (v) => setFx(cut, { transition: (v || undefined) as AiCutFx['transition'] }))),
         h('label', { class: 'check ai-fx-check' }, shake, t('aiFxShake')),
-        field(t('aiFxText'), text)
+        field(t('aiFxText'), text),
+        moreFx(cut, redraw)
+      );
+    };
+    /** Zvuk, zastavený snímek a efekty ve scéně (0.26.0) - pod základními efekty střihu. */
+    const moreFx = (cut: AiCut, redraw: () => void): HTMLElement => {
+      const fx = sanitizeCutFx(cut);
+      const length = Math.max(0.1, cut.end - cut.start);
+      const numberInput = (cls: string, value: number, min: number, max: number, step: number, onChange: (v: number) => void) => {
+        const input = h('input', { type: 'number', class: cls, value: String(value), min: String(min), max: String(max), step: String(step) }) as HTMLInputElement;
+        input.addEventListener('change', () => {
+          const v = Math.max(min, Math.min(max, Number(input.value) || 0));
+          onChange(Math.round(v * 100) / 100);
+          if (playing) stop();
+          refreshTotal();
+          redraw();
+        });
+        return input;
+      };
+      const field = (label: string, ...controls: HTMLElement[]) => h('label', { class: 'ai-fx-field' }, h('span', { class: 'faint' }, label), h('span', { class: 'row', style: 'gap:4px;align-items:center' }, ...controls));
+      // Zvuk.
+      const sfx = h('select', { class: 'ai-fx-sfx' }) as HTMLSelectElement;
+      sfx.append(h('option', { value: '' }, t('aiFxOff')), ...AI_SFX.map((k) => h('option', { value: k }, t(`aiSfx_${k}` as Key))));
+      sfx.value = fx.sfx ?? '';
+      sfx.addEventListener('change', () => { setFx(cut, { sfx: (sfx.value || undefined) as AiSfx | undefined }); redraw(); });
+      const sound = field(t('aiFxSound'), sfx, ...(fx.sfx ? [numberInput('ai-fx-sfx-at', fx.sfxAt ?? 0, 0, length, 0.1, (v) => setFx(cut, { sfxAt: v })), h('span', { class: 'faint' }, 's')] : []));
+      // Zastavený snímek.
+      const freezeOn = h('input', { type: 'checkbox', class: 'ai-fx-freeze' }) as HTMLInputElement;
+      freezeOn.checked = !!fx.freeze;
+      freezeOn.addEventListener('change', () => { setFx(cut, { freeze: freezeOn.checked ? { at: Math.round(Math.min(length - 0.2, length / 2) * 100) / 100, dur: 1.2 } : undefined }); refreshTotal(); redraw(); });
+      const freezeRow = h('div', { class: 'ai-fx-row' }, h('label', { class: 'check ai-fx-check' }, freezeOn, t('aiFxFreeze')));
+      if (fx.freeze) {
+        const f = fx.freeze;
+        const draw = h('input', { type: 'text', class: 'ai-fx-draw', value: f.draw ?? '', maxlength: String(AI_DRAW_MAX), placeholder: t('aiFxDrawPlaceholder'), spellcheck: 'false' }) as HTMLInputElement;
+        draw.addEventListener('change', () => { setFx(cut, { freeze: { ...f, draw: draw.value } }); redraw(); });
+        freezeRow.append(
+          field(t('aiFxAt'), numberInput('ai-fx-freeze-at', f.at, 0, length, 0.1, (v) => setFx(cut, { freeze: { ...f, at: v } })), h('span', { class: 'faint' }, 's')),
+          field(t('aiFxFor'), numberInput('ai-fx-freeze-dur', f.dur, 0.5, 3, 0.1, (v) => setFx(cut, { freeze: { ...f, dur: v } })), h('span', { class: 'faint' }, 's')),
+          h('label', { class: 'ai-fx-field grow' }, h('span', { class: 'faint' }, t('aiFxDraw')), draw)
+        );
+      }
+      // Efekty ve scéně.
+      const scene = fx.scene ?? [];
+      const saveScene = (next: AiSceneFx[]) => setFx(cut, { scene: next.length > 0 ? next : undefined });
+      const sceneRows = scene.map((sc, k) => {
+        const update = (patch: Partial<AiSceneFx>) => {
+          saveScene(scene.map((x, j) => (j === k ? { ...x, ...patch } : x)));
+          if (playing) stop();
+          redraw();
+        };
+        const kind = h('select', { class: 'ai-scene-kind' }) as HTMLSelectElement;
+        kind.append(...AI_SCENE_KINDS.map((v) => h('option', { value: v }, t(`aiScene_${v}` as Key))));
+        kind.value = sc.kind;
+        kind.addEventListener('change', () => update({ kind: kind.value as AiSceneKind, ...(kind.value === 'emoji' && !sc.emoji ? { emoji: AI_EMOJI[0] } : {}), ...(kind.value === 'burst' && !sc.text ? { text: 'BOOM!' } : {}) }));
+        const extra: HTMLElement[] = [];
+        if (sc.kind === 'emoji') {
+          const emoji = h('select', { class: 'ai-scene-emoji' }) as HTMLSelectElement;
+          emoji.append(...AI_EMOJI.map((v) => h('option', { value: v }, v)));
+          emoji.value = sc.emoji ?? AI_EMOJI[0];
+          emoji.addEventListener('change', () => update({ emoji: emoji.value }));
+          extra.push(emoji);
+        }
+        if (sc.kind === 'burst') {
+          const text = h('input', { type: 'text', class: 'ai-scene-text', value: sc.text ?? '', maxlength: String(AI_BURST_TEXT_MAX), spellcheck: 'false' }) as HTMLInputElement;
+          text.addEventListener('change', () => update({ text: text.value }));
+          extra.push(text);
+        }
+        if (sc.kind !== 'lines') {
+          const size = h('select', { class: 'ai-scene-size', title: t('aiSceneSize') }) as HTMLSelectElement;
+          const sizes: [string, string][] = [['0.12', 'S'], ['0.18', 'M'], ['0.28', 'L']];
+          if (!sizes.some(([v]) => Number(v) === sc.size)) sizes.push([String(sc.size), `${Math.round(sc.size * 100)} %`]);
+          size.append(...sizes.map(([v, l]) => h('option', { value: v }, l)));
+          size.value = sizes.find(([v]) => Number(v) === sc.size)?.[0] ?? '0.18';
+          size.addEventListener('change', () => update({ size: Number(size.value) }));
+          extra.push(size, h('button', { class: 'small quiet ai-scene-place', title: t('aiScenePlace'), 'aria-label': t('aiScenePlace'), onclick: () => { placing = { cut, k }; stage.classList.add('placing'); showAt(r.plan.cuts.indexOf(cut), cut.start + sc.at, k); } }, icon('target', 12)));
+        }
+        const at = h('input', { type: 'number', class: 'ai-scene-at', value: String(sc.at), min: '0', max: String(length), step: '0.1', title: t('aiFxAt') }) as HTMLInputElement;
+        at.addEventListener('change', () => update({ at: Math.max(0, Math.min(length, Number(at.value) || 0)) }));
+        return h('div', { class: 'ai-scene-row' },
+          kind, ...extra,
+          h('span', { class: 'faint' }, t('aiFxAt')), at, h('span', { class: 'faint' }, 's'),
+          h('button', { class: 'small quiet ai-scene-del', title: t('aiSceneRemove'), 'aria-label': t('aiSceneRemove'), onclick: () => { saveScene(scene.filter((_, j) => j !== k)); redraw(); } }, icon('close', 11))
+        );
+      });
+      const add = h('button', { class: 'small quiet ai-scene-add', disabled: scene.length >= AI_SCENE_MAX, onclick: () => { saveScene([...scene, { kind: 'emoji', emoji: AI_EMOJI[0], x: 0.5, y: 0.4, size: 0.18, at: Math.round(Math.min(length / 2, 1) * 10) / 10, dur: 1.2 }]); redraw(); } }, icon('plus', 11), t('aiSceneAdd'));
+      return h('div', { class: 'ai-fx-more' },
+        sound,
+        freezeRow,
+        h('div', { class: 'ai-scene-list' }, h('span', { class: 'faint' }, t('aiScene')), ...sceneRows, add)
       );
     };
     const openFx = new Set<AiCut>();
@@ -959,12 +1272,12 @@ export function openAiEdit(deps: {
           : null;
         if (thumb) thumb.muted = true;
         const num = (field: 'start' | 'end') => {
-          const input = h('input', { type: 'number', class: `ai-${field}`, value: String(cut[field]), min: '0', max: String(max), step: '0.5' }) as HTMLInputElement;
+          const input = h('input', { type: 'number', class: `ai-${field}`, value: String(cut[field]), min: '0', max: String(max), step: '0.1' }) as HTMLInputElement;
           input.addEventListener('change', () => {
             let v = Math.max(0, Math.min(max, Number(input.value) || 0));
-            if (field === 'start') v = Math.min(v, cut.end - 1.5);
-            else v = Math.max(v, cut.start + 1.5);
-            cut[field] = Math.round(v * 10) / 10;
+            if (field === 'start') v = Math.min(v, cut.end - AI_MIN_PLAN_CUT_SECONDS);
+            else v = Math.max(v, cut.start + AI_MIN_PLAN_CUT_SECONDS);
+            cut[field] = Math.round(v * 100) / 100;
             input.value = String(cut[field]);
             if (thumb && clip) thumb.src = `${fileUrl(clip.file)}#t=${thumbAt()}`;
             if (playing?.index === i) stop();
@@ -987,7 +1300,7 @@ export function openAiEdit(deps: {
           if (subsBtn) subsBtn.textContent = t('aiCutSubs', { count: linesIn(cut).length });
         };
         subsCount();
-        const fxBtn = h('button', { class: `small quiet ai-cut-fx ${openFx.has(cut) ? 'active' : ''} ${Object.keys(sanitizeCutFx(cut)).length > 0 ? 'has' : ''}`, 'aria-expanded': String(openFx.has(cut)), title: t('aiFx'), onclick: () => { if (openFx.has(cut)) openFx.delete(cut); else openFx.add(cut); drawCuts(); } }, icon('sparkle', 11), fxSummary(cut));
+        const fxBtn = h('button', { class: `small quiet ai-cut-fx ${openFx.has(cut) ? 'active' : ''} ${Object.keys(sanitizeCutFx(cut)).length > 0 ? 'has' : ''}`, 'aria-expanded': String(openFx.has(cut)), title: `${t('aiFx')}: ${fxSummary(cut)}`, onclick: () => { if (openFx.has(cut)) openFx.delete(cut); else openFx.add(cut); drawCuts(); } }, icon('sparkle', 11), fxSummary(cut));
         const row = h('div', { class: `ai-cut ${playing?.index === i ? 'playing' : ''}` },
           h('button', { class: 'ai-cut-play', title: t('aiPlayCut'), 'aria-label': t('aiPlayCut'), disabled: !clip, onclick: () => (playing?.index === i && !playing.all ? stop() : play(i)) }, ...(thumb ? [thumb] : []), h('span', { class: 'ai-cut-play-icon' }, icon('play', 14))),
           h('div', { class: 'ai-cut-main' },
@@ -1037,6 +1350,7 @@ export function openAiEdit(deps: {
       ),
       stage,
       h('div', { class: 'row', style: 'gap:8px;align-items:center' }, playAll, h('span', { class: 'hint', style: 'margin:0' }, withSubs ? t('aiPlanHintSubs') : t('aiPlanHint'))),
+      musicControl(true),
       list,
       // Verze zdarma: říct předem, že ve videu bude malý vodoznak.
       // AI: styl a přání hned u plánu - změnit zadání a nechat navrhnout znovu jde bez nastavení.
@@ -1058,6 +1372,7 @@ export function openAiEdit(deps: {
     const text = [r.plan.description, tags].filter(Boolean).join('\n\n');
     return [
       h('div', { class: 'ai-done' }, icon('check', 16), t('aiDone', { title: made?.title ?? '' })),
+      ...(made?.aiProject?.drawFailed ? [h('div', { class: 'hint ai-draw-failed' }, t('aiDrawFailed', { count: made.aiProject.drawFailed }))] : []),
       ...(text
         ? [
             h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiDescription')), h('textarea', { class: 'ai-desc', rows: '4', readonly: 'readonly' }, text)),
@@ -1140,6 +1455,7 @@ export function openAiEdit(deps: {
       result = { plan, clips: ids.map((id) => ({ id, title: clipOf(id)?.title ?? '', durationSeconds: clipOf(id)?.durationSeconds ?? 0 })) };
       planAi = project.planAi ? sanitizeAiPlan(project.planAi, known, project.planAi.source) : null;
       replaced = deps.project;
+      music = plan.music ?? null;
       state = 'plan';
       if (plan.cuts.length < project.plan.cuts.length) error = t('aiProjectPartial');
       void loadDocs().then(() => { if (!closed && state === 'plan') render(); });

@@ -77,3 +77,57 @@ test('nápis střihu, náhled v okně a styly sestřihu', () => {
   assert.equal(aiStyleOf(undefined), 'auto');
   for (const word of ['"speed"', '"zoom"', '"focus"', '"push"', '"filter"', '"transition"', '"shake"', '"text"']) assert.ok(AI_FX_PROMPT.includes(word), word);
 });
+
+// ---- 0.26.0: zvuky, efekty ve scéně, zastavený snímek ------------------------------------------
+import { AI_SFX, SFX_SOURCES, sanitizeSceneFx, sceneArtAspect, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart } from '../dist/esm/aiEffects.js';
+import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+
+test('zvuk, efekty ve scéně a zastavení z odpovědi AI: jen známé věci v mezích', () => {
+  const fx = sanitizeCutFx({ sfx: 'boom', sfxAt: '2.345', scene: [{ kind: 'ring', x: 1.4, y: -1, size: 0.2, at: 1, dur: 9 }, { kind: 'emoji', emoji: '🍆' }, { kind: 'burst', text: '  KABOOOOOOOOOM!!!  {x}' }, { kind: 'lines', x: 0.1 }, { kind: 'ring' }], freeze: { at: 1.5, dur: 9, draw: '  korunu\nna hráče  ' } });
+  assert.equal(fx.sfx, 'boom');
+  assert.equal(fx.sfxAt, 2.35);
+  assert.equal(fx.scene.length, 3, 'nejvýš tři');
+  assert.deepEqual(fx.scene[0], { kind: 'ring', x: 1, y: 0, size: 0.2, at: 1, dur: 4 });
+  assert.equal(fx.scene[1].emoji, '😂', 'emoji jen ze seznamu');
+  assert.equal(fx.scene[2].text, 'KABOOOOOOOOO');
+  assert.deepEqual(fx.freeze, { at: 1.5, dur: 3, draw: 'korunu na hráče' });
+  assert.deepEqual(sanitizeCutFx({ sfx: 'fart', scene: 'x', freeze: { at: -1 } }), {});
+  assert.deepEqual(sanitizeSceneFx({ kind: 'lines', x: 0.1, y: 0.9, size: 0.2 }), { kind: 'lines', x: 0.5, y: 0.5, size: 1, at: 0, dur: 1.2 });
+  assert.equal(sanitizeSceneFx({ kind: 'hologram' }), null);
+  // Zastavení prodlouží střih ve výsledku.
+  assert.equal(cutOutputSeconds({ start: 0, end: 4, speed: 2, freeze: { at: 1, dur: 1.5 } }), 3.5);
+});
+
+test('kdy zazní zvuk: od začátku střihu, se zrychlením, po zastavení později, riser končí v okamžiku', () => {
+  assert.equal(sfxStart({ sfx: 'boom' }), 0);
+  assert.equal(sfxStart({ sfx: 'boom', sfxAt: 3, speed: 2 }), 1.5);
+  assert.equal(sfxStart({ sfx: 'hit', sfxAt: 3, freeze: { at: 1, dur: 1.2 } }), 4.2);
+  assert.equal(sfxStart({ sfx: 'riser', sfxAt: 2 }), Math.round((2 - SFX_SOURCES.riser.dur) * 100) / 100);
+  assert.equal(sfxStart({}), 0);
+  for (const k of AI_SFX) assert.match(sfxSource(k), /^aevalsrc='[^']+':s=48000:d=[\d.]+.*aformat=sample_fmts=fltp:channel_layouts=stereo$/);
+});
+
+test('efekt ve scéně: kam položit obrázek (šipka špičkou na místo), čas po zrychlení a posunu', () => {
+  const frame = { w: 1920, h: 1080 };
+  assert.deepEqual(sceneOverlayBox({ kind: 'ring', x: 0.3, y: 0.6, size: 0.2, at: 2, dur: 1 }, frame, 2), { cx: 0.3, cy: 0.6, w: 0.2, from: 1, to: 2 });
+  const arrow = sceneOverlayBox({ kind: 'arrow', x: 0.5, y: 0.5, size: 0.2, at: 0, dur: 1 }, frame);
+  assert.equal(arrow.w, 0.16);
+  assert.equal(arrow.cy, Math.round((0.5 - (0.16 * 1920) / 1080 / 2) * 100) / 100, 'špička dole uprostřed obrázku míří na bod');
+  assert.deepEqual(sceneOverlayBox({ kind: 'lines', x: 0.1, y: 0.1, size: 1, at: 3, dur: 1 }, frame, 1, 1), { cx: 0.5, cy: 0.5, w: 1, from: 2, to: 3 });
+  assert.equal(sceneArtKey({ kind: 'emoji', emoji: '🔥' }), 'emoji:🔥');
+  assert.equal(sceneArtKey({ kind: 'burst', text: 'GG' }), 'burst:GG');
+  assert.equal(sceneArtKey({ kind: 'lines' }, { w: 1280, h: 800 }), 'lines:1.60');
+  assert.equal(sceneArtAspect('burst', frame), 1.25);
+});
+
+const FFMPEG = join(process.cwd(), 'node_modules', 'ffmpeg-static', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+test('zvukové efekty doopravdy: ffmpeg každý vyrobí, je slyšet a nepřebudí', { skip: !existsSync(FFMPEG) && 'ffmpeg-static chybí' }, () => {
+  for (const k of AI_SFX) {
+    const r = spawnSync(FFMPEG, ['-hide_banner', '-f', 'lavfi', '-i', sfxSource(k), '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8' });
+    assert.equal(r.status, 0, `${k}: ${String(r.stderr).slice(-300)}`);
+    const max = Number(/max_volume: ([-\d.]+) dB/.exec(r.stderr)?.[1]);
+    assert.ok(max > -20 && max <= 0, `${k}: špička ${max} dB`);
+  }
+});

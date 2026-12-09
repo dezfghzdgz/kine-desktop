@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { constants as osConstants, cpus, homedir, release, setPriority, totalmem } from 'node:os';
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { copyFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { Readable, Transform } from 'node:stream';
@@ -112,14 +112,15 @@ import { AngleEditor, type AngleInfo } from './angleEditor';
 import { ANGLES_MAX, angleExportArgs, defaultRange, normalizeCuts, type AngleInput, type AngleProject } from '../shared/angles';
 import { ClipCompressor } from './compress';
 import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/compress';
-import { exportSocial, makeGif, makeThumbnail, mergeClips, trimClip } from './edit';
+import { decodeAudioMono, exportSocial, extractFrame, finalMix, makeGif, makeThumbnail, mergeClips, renderFreeze, trimClip } from './edit';
+import { AI_MUSIC_EXTENSIONS, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitToBeats, musicSummary, sanitizeAiMusic, type AiMusic, type MusicInfo } from '../shared/aiMusic';
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
 import { SubtitleStore } from './subtitleStore';
 import { AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, aiEndpoints, aiJudgePrompt, aiModelsFrom, aiModelsHeaders, aiProviderAnswer, aiProviderOf, aiProviderRequest, aiWatchPrompt, sanitizeAiRef, type AiModelInfo, type AiPart, type AiProviderId, type AiRef, type AiThinking } from '../shared/aiProviders';
-import { aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx } from '../shared/aiEffects';
+import { aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart, type AiSceneFx } from '../shared/aiEffects';
 import { PRO_MAX_CHUNK_BYTES, PRO_PROXY, PRO_PROXY_SMALL, buildProSubtitleDoc, mergeProWatch, proChunks, proWatchFrom, type ProSpeaker, type ProWatch } from '../shared/kinePro';
 import { DEFAULT_SUB_STYLE, SUB_ENGINE, SUB_ENGINE_ACCURATE, SUB_ENGINE_GEMINI, buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subtitlesOutdated, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
@@ -3927,8 +3928,11 @@ class KineApp {
    * najednou), jinak plán bez AI podle řeči. Přání hráče ("Popiš, jaké video chceš") dostane každá AI.
    */
   async aiPlan(ids: string[], opts: unknown): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> {
-    const o = (opts && typeof opts === 'object' ? opts : {}) as { skipSpeech?: unknown };
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { skipSpeech?: unknown; music?: unknown };
     const s = this.settings.get();
+    // Hudba (vlastní soubor hráče): rozbor rytmu v počítači dřív, než se cokoli pošle - ať chyba se souborem přijde hned.
+    const music = sanitizeAiMusic(o.music);
+    const musicInfo = music ? await this.aiMusicInfo(music, aiTargetOf(s.aiTargetSeconds)) : null;
     const pro = s.aiProvider === 'kinePro';
     const own = s.aiProvider === 'own';
     if ((pro || s.aiProvider === 'kine') && !this.auth.current()) throw new Error('ai-kine-login');
@@ -3943,10 +3947,20 @@ class KineApp {
     } finally {
       if (watcher) this.aiProAbort = null;
     }
-    const target = aiTargetOf(s.aiTargetSeconds);
+    // S hudbou je video dlouhé jako úsek písničky (nejvýš zvolená délka).
+    const target = musicInfo ? Math.max(5, Math.round(musicInfo.durationSeconds)) : aiTargetOf(s.aiTargetSeconds);
+    const musicText = musicInfo ? musicSummary(musicInfo, musicInfo.durationSeconds) : '';
     const instructions = aiInstructionsOf(s.aiInstructions);
     const title = this.aiDefaultTitle(infos);
     const clips = infos.map((c) => ({ id: c.id, title: c.title, durationSeconds: c.durationSeconds }));
+    // Po plánu (od kohokoli): střihy přesně na doby, drop zvýraznit, hudbu uložit k plánu.
+    const finish = (plan: AiPlan): AiPlan => {
+      if (!music || !musicInfo) return plan;
+      const length = musicInfo.durationSeconds;
+      const duration = (id: string) => infos.find((c) => c.id === id)?.durationSeconds ?? 0;
+      const fitted = accentDrop(fitToBeats(plan.cuts, musicInfo.beats, length, duration), musicInfo.drops[0]);
+      return { ...plan, cuts: fitted.length > 0 ? fitted : plan.cuts, music: { ...music, bpm: musicInfo.bpm, drop: musicInfo.drops[0] ?? null } };
+    };
     if (pro || s.aiProvider === 'kine') {
       // Kine AI: přepis (a bez Pro zmenšené snímky) jde na server Kine a ten ho předá poskytovateli AI.
       // Stříhá se tady z původního videa. Kdo smí a kolikrát, hlídá server.
@@ -3959,7 +3973,7 @@ class KineApp {
       this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
       let answer: { plan: unknown };
       try {
-        answer = await this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), clips: infos.map((c) => ({ ...c, frames: frames.find((f) => f.id === c.id)?.frames ?? [] })) });
+        answer = await this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, frames: frames.find((f) => f.id === c.id)?.frames ?? [] })) });
       } catch (e) {
         if (e instanceof KineApiError) {
           log(`AI sestřih: Kine AI odpověděla ${e.status} ${e.code ?? ''}`);
@@ -3970,13 +3984,99 @@ class KineApp {
       const plan = sanitizeAiPlan(answer.plan, infos, pro ? 'kinePro' : 'kine');
       if (!plan) throw new Error('ai-bad-answer');
       if (!plan.title) plan.title = title;
-      log(`AI sestřih: plán od Kine AI${pro ? ' Pro' : ''} - ${plan.cuts.length} střihů, ${frames.reduce((n, c) => n + c.frames.length, 0)} snímků${instructions ? ', s přáním hráče' : ''}`);
-      return { plan, clips };
+      log(`AI sestřih: plán od Kine AI${pro ? ' Pro' : ''} - ${plan.cuts.length} střihů, ${frames.reduce((n, c) => n + c.frames.length, 0)} snímků${instructions ? ', s přáním hráče' : ''}${musicInfo ? `, hudba ${musicInfo.bpm ?? '?'} BPM` : ''}`);
+      return { plan: finish(plan), clips };
     }
-    if (!own || !ownMain) return { plan: localPlan(infos, target, title), clips };
-    const plan = await this.aiOwnPlan(infos, ownMain, { target, instructions, watched: !!ownWatch });
+    if (!own || !ownMain) return { plan: finish(localPlan(infos, target, title)), clips };
+    const plan = await this.aiOwnPlan(infos, ownMain, { target, instructions, watched: !!ownWatch, music: musicText });
     if (!plan.title) plan.title = title;
-    return { plan, clips };
+    return { plan: finish(plan), clips };
+  }
+
+  /** Rozbory hudby (soubor + úsek) - stejná písnička se nerozebírá znovu (Do rytmu, nový návrh). */
+  private musicCache = new Map<string, MusicInfo>();
+  /** Rozbor úseku písničky: od `offset` nejvýš `target` vteřin (a jen do konce písničky). */
+  async aiMusicInfo(music: AiMusic, target: number): Promise<MusicInfo> {
+    if (!existsSync(music.file)) throw new Error('ai-music-missing');
+    const ext = (music.file.split('.').pop() ?? '').toLowerCase();
+    if (!(AI_MUSIC_EXTENSIONS as readonly string[]).includes(ext)) throw new Error('ai-music-missing');
+    const st = statSync(music.file);
+    const key = `${music.file}|${st.size}|${st.mtimeMs}|${music.offset}|${target}`;
+    const cached = this.musicCache.get(key);
+    if (cached) return cached;
+    this.broadcast('ai:progress', { stage: 'music', index: 1, total: 1 });
+    const samples = await decodeAudioMono(music.file, music.offset, target, MUSIC_SAMPLE_RATE).catch(() => {
+      throw new Error('ai-music-missing');
+    });
+    if (samples.length < MUSIC_SAMPLE_RATE * 2) throw new Error('ai-music-short');
+    const info = analyzeMusic(samples, MUSIC_SAMPLE_RATE);
+    if (this.musicCache.size > 20) this.musicCache.clear();
+    this.musicCache.set(key, info);
+    log(`AI sestřih: hudba ${basename(music.file)} od ${music.offset} s - ${info.durationSeconds} s, ${info.bpm ?? '?'} BPM, drop ${info.drops[0] ?? '-'} s`);
+    return info;
+  }
+
+  /**
+   * Obrázek zastaveného snímku: snímek z klipu v čase `at`; s přáním `draw` ho Kine AI Pro dokreslí
+   * (server hlídá, kolik dokreslení hráč smí). Hotové dokreslení se pamatuje - nové vyrobení
+   * stejného sestřihu ho nezaplatí znovu. Když dokreslení nejde, zůstane obyčejný snímek.
+   */
+  private async aiFreezeImage(clip: Clip, at: number, draw: string, tmp: string, n: number): Promise<{ file: string; drawFailed: boolean } | null> {
+    const png = join(tmp, `zastaveni-${n}.png`);
+    if (!(await extractFrame(clip.file, at, png))) return null;
+    if (!draw) return { file: png, drawFailed: false };
+    const cacheDir = join(app.getPath('userData'), 'ai-draw');
+    const key = createHash('sha1').update(`${clip.id}|${at.toFixed(2)}|${draw}`).digest('hex').slice(0, 24);
+    const cached = ['png', 'jpg', 'webp'].map((ext) => join(cacheDir, `${key}.${ext}`)).find((f) => existsSync(f));
+    if (cached) return { file: cached, drawFailed: false };
+    if (!this.auth.current()) return { file: png, drawFailed: true };
+    const jpg = join(tmp, `zastaveni-${n}.jpg`);
+    if (!(await extractFrame(clip.file, at, jpg, 1280))) return { file: png, drawFailed: true };
+    try {
+      this.broadcast('ai:progress', { stage: 'draw', index: n + 1, total: n + 1 });
+      const answer = await this.kineApi.aiDraw({ jpeg: readFileSync(jpg).toString('base64'), prompt: draw, language: this.settings.get().lang });
+      mkdirSync(cacheDir, { recursive: true });
+      const ext = answer.mime === 'image/jpeg' ? 'jpg' : answer.mime === 'image/webp' ? 'webp' : 'png';
+      const file = join(cacheDir, `${key}.${ext}`);
+      writeFileSync(file, Buffer.from(answer.image, 'base64'));
+      // Paměť dokreslení nejvýš 200 obrázků - nejstarší pryč.
+      const files = readdirSync(cacheDir).map((f) => ({ f: join(cacheDir, f), t: statSync(join(cacheDir, f)).mtimeMs })).sort((a, b) => b.t - a.t);
+      for (const old of files.slice(200)) rmSync(old.f, { force: true });
+      log(`AI sestřih: dokreslený zastavený snímek (${draw.length} znaků přání)`);
+      return { file, drawFailed: false };
+    } catch (e) {
+      log(`AI sestřih: dokreslení se nepovedlo (${e instanceof KineApiError ? `${e.status} ${e.code ?? ''}` : (e as Error).message.slice(0, 80)})`);
+      return { file: png, drawFailed: true };
+    }
+  }
+
+  /** Jen pro zkoušku celé appky: soubor s hudbou místo dialogu. */
+  testMusicPath: string | null = null;
+  /** Výběr hudby do sestřihu: dialog na zvukové soubory; vrátí soubor, jméno a délku. */
+  async aiPickMusic(): Promise<{ file: string; name: string; durationSeconds: number | null } | null> {
+    const forced = TEST_MODE ? this.testMusicPath ?? process.env.KINE_TEST_MUSIC_FILE ?? null : null;
+    const result = forced
+      ? { canceled: false, filePaths: [forced] }
+      : await dialog.showOpenDialog(this.settingsWindow ?? undefined!, { properties: ['openFile'], filters: [{ name: this.t('aiMusicFilter'), extensions: [...AI_MUSIC_EXTENSIONS] }] });
+    if (result.canceled || result.filePaths.length === 0) return null;
+    const file = result.filePaths[0];
+    const info = await probe(file).catch(() => null);
+    if (!info || !info.hasAudio) throw new Error('ai-music-missing');
+    return { file, name: basename(file), durationSeconds: info.durationSeconds ?? null };
+  }
+
+  /** "Do rytmu": střihy upraveného plánu znovu přesně na doby hudby (stejný rozbor jako při návrhu). */
+  async aiBeatSnap(planRaw: unknown): Promise<AiPlan> {
+    const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
+    const sourceRaw = (planRaw as { source?: unknown } | null)?.source;
+    const source = sourceRaw === 'kine' || sourceRaw === 'kinePro' || sourceRaw === 'own' ? sourceRaw : 'local';
+    const plan = sanitizeAiPlan(planRaw, known, source);
+    if (!plan) throw new Error('ai-empty-plan');
+    if (!plan.music) return plan;
+    const info = await this.aiMusicInfo(plan.music, aiTargetOf(this.settings.get().aiTargetSeconds));
+    const duration = (id: string) => known.find((c) => c.id === id)?.durationSeconds ?? 0;
+    const cuts = fitToBeats(plan.cuts, info.beats, info.durationSeconds, duration);
+    return { ...plan, cuts: cuts.length > 0 ? cuts : plan.cuts, music: { ...plan.music, bpm: info.bpm, drop: info.drops[0] ?? null } };
   }
 
   /**
@@ -3984,7 +4084,7 @@ class KineApp {
    * když neodpoví nebo nesmyslně, záloha. S druhým názorem napíšou plán dvě AI naráz a hlavní
    * z obou vybere / složí lepší (když rozhodnutí nevyjde, platí plán hlavní AI).
    */
-  private async aiOwnPlan(infos: AiClipInfo[], main: AiRef, o: { target: number; instructions: string; watched: boolean }): Promise<AiPlan> {
+  private async aiOwnPlan(infos: AiClipInfo[], main: AiRef, o: { target: number; instructions: string; watched: boolean; music?: string }): Promise<AiPlan> {
     const s = this.settings.get();
     const fallback = this.aiOwnRef('fallback');
     const second = this.aiOwnRef('second');
@@ -3997,8 +4097,8 @@ class KineApp {
       frames = await this.aiFrames(infos, AI_FRAME_BUDGET);
     }
     const style = aiStyleOf(s.aiStyle);
-    const withFrames = aiOwnPrompt(infos, o.target, language, o.instructions, frames, style);
-    const textOnly = aiOwnPrompt(infos, o.target, language, o.instructions, [], style);
+    const withFrames = aiOwnPrompt(infos, o.target, language, o.instructions, frames, style, o.music ?? '');
+    const textOnly = aiOwnPrompt(infos, o.target, language, o.instructions, [], style, o.music ?? '');
     const promptFor = (ref: AiRef) => (AI_PROVIDERS[ref.provider].images && withFrames.frames > 0 ? withFrames : textOnly);
     const ask = async (ref: AiRef): Promise<AiPlan> => {
       const prompt = promptFor(ref);
@@ -4227,7 +4327,7 @@ class KineApp {
 
   /** Plán (od AI nebo upravený hráčem) vystříhá a spojí do nového klipu. Všechno v počítači. */
   async aiRender(planRaw: unknown, opts: unknown): Promise<Clip> {
-    const o = (opts && typeof opts === 'object' ? opts : {}) as { subtitles?: unknown; watermark?: unknown; planAi?: unknown };
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { subtitles?: unknown; watermark?: unknown; planAi?: unknown; sceneArt?: unknown };
     const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
     const sourceRaw = (planRaw as { source?: unknown } | null)?.source;
     const source = sourceRaw === 'kine' || sourceRaw === 'kinePro' || sourceRaw === 'own' ? sourceRaw : 'local';
@@ -4267,56 +4367,154 @@ class KineApp {
       const box = aiWatermarkBox({ width: clip.width ?? 0, height: clip.height ?? 0 }, watermark);
       return normalizeOverlays([{ kind: 'image', file: watermark.file, cx: box.cx, cy: box.cy, w: box.w, from: null, to: null }]);
     };
+    // Obrázky efektů ve scéně (kroužek, šipka, emoji...) nakreslí okno - tady se jen zkontrolují a uloží.
+    const art = new Map<string, string>();
+    if (o.sceneArt && typeof o.sceneArt === 'object') {
+      for (const [key, value] of Object.entries(o.sceneArt as Record<string, unknown>).slice(0, 40)) {
+        const raw = value instanceof Uint8Array ? value : value instanceof ArrayBuffer ? new Uint8Array(value) : null;
+        const isPng = !!raw && raw.length > 24 && raw.length < 4 * 1024 * 1024 && raw[0] === 0x89 && raw[1] === 0x50 && raw[2] === 0x4e && raw[3] === 0x47;
+        if (!raw || !isPng || typeof key !== 'string' || key.length > 40) continue;
+        const file = join(tmp, `efekt-${art.size}.png`);
+        writeFileSync(file, raw);
+        art.set(key, file);
+      }
+    }
+    // Hudba pod sestřihem: soubor musí pořád existovat (hráč ho mohl přesunout).
+    const music = plan.music ?? null;
+    if (music && !existsSync(music.file)) throw new Error('ai-music-missing');
+    let drawFailed = 0;
     try {
       const parts: { file: string; durationSeconds: number }[] = [];
       let burnedAny = sources.some((c) => c.subsBurned === true);
       let result: Awaited<ReturnType<typeof trimClip>> | null = null;
+      const sfxEvents: { source: string; at: number }[] = [];
+      // Co se má stát po střizích: zvuky / hudba = ještě jeden průchod (obraz se jen kopíruje).
+      const needsMix = !!music || plan.cuts.some((c) => !!sanitizeCutFx(c).sfx);
+      const needsSplit = plan.cuts.some((c) => !!sanitizeCutFx(c).freeze);
+      const directOut = plan.cuts.length === 1 && !needsMix && !needsSplit;
+      // Čas ve výsledku: plánovaný (podle plánu) a skutečný (podle hotových kousků) - rozdíl se
+      // dorovná v dalším střihu, ať střihy s hudbou zůstanou na dobách.
+      let planned = 0;
+      let actual = 0;
+      let partNo = 0;
       for (let i = 0; i < plan.cuts.length; i++) {
         const cut = plan.cuts[i];
         const clip = sources[i];
-        const single = plan.cuts.length === 1;
-        const target = single ? out : join(tmp, `cut-${i}.mp4`);
-        let subtitles: { dir: string; file: string } | null = null;
         // Efekty střihu (shared/aiEffects): rychlost a vzhled pro ffmpeg, nápis do titulků.
         const fx = sanitizeCutFx(cut);
         const speed = fx.speed ?? 1;
-        const title = fxTitle(fx, cutOutputSeconds(cut));
-        const { speed: _speed, text: _text, ...look } = fx;
+        const cutStartOut = actual;
+        let end = cut.end;
+        if (music && i > 0) end = Math.max(cut.start + 0.3, Math.min(clip.durationSeconds || cut.end, cut.end - (actual - planned) * speed));
+        planned += cutOutputSeconds(cut);
+        const freeze = fx.freeze && cut.start + fx.freeze.at < end - 0.05 ? fx.freeze : null;
+        const { speed: _speed, text: _text, sfx: _sfx, sfxAt: _sfxAt, scene: _scene, freeze: _freeze, ...look } = fx;
         // Klip, který už titulky v obraze má, je podruhé nedostane.
         const doc = o.subtitles !== false && !clip.subsBurned ? this.subs.get(clip.id) : null;
-        const shifted = doc ? shiftSubtitleDoc(doc, cut.start, cut.end, speed) : null;
-        const hasLines = !!shifted && shifted.lines.some((l) => l.text.trim() !== '');
-        if ((hasLines || title) && (await ffmpegHasFilter('ass'))) {
-          const assDoc: SubtitleDoc = hasLines && shifted ? shifted : { version: 1, language: s.lang, lines: [], speakers: [], style: { ...DEFAULT_SUB_STYLE }, burn: true };
-          writeFileSync(join(tmp, `cut-${i}.ass`), buildAss(assDoc, { width: clip.width || 1920, height: clip.height || 1080, font: subtitleFont(), titles: title ? [title] : [] }));
-          subtitles = { dir: tmp, file: `cut-${i}.ass` };
-          if (hasLines) burnedAny = true;
+        const frame = { w: clip.width || 1920, h: clip.height || 1080 };
+        const ranges: { start: number; end: number }[] = freeze
+          ? [{ start: cut.start, end: cut.start + freeze.at }, { start: cut.start + freeze.at, end }]
+          : [{ start: cut.start, end }];
+        let first = true;
+        for (let r = 0; r < ranges.length; r++) {
+          const range = ranges[r];
+          if (range.end - range.start >= 0.15) {
+            const target = directOut ? out : join(tmp, `cut-${partNo}.mp4`);
+            let subtitles: { dir: string; file: string } | null = null;
+            const rangeSeconds = (range.end - range.start) / speed;
+            const title = first ? fxTitle(fx, rangeSeconds) : null;
+            const shifted = doc ? shiftSubtitleDoc(doc, range.start, range.end, speed) : null;
+            const hasLines = !!shifted && shifted.lines.some((l) => l.text.trim() !== '');
+            if ((hasLines || title) && (await ffmpegHasFilter('ass'))) {
+              const assDoc: SubtitleDoc = hasLines && shifted ? shifted : { version: 1, language: s.lang, lines: [], speakers: [], style: { ...DEFAULT_SUB_STYLE }, burn: true };
+              writeFileSync(join(tmp, `cut-${partNo}.ass`), buildAss(assDoc, { width: frame.w, height: frame.h, font: subtitleFont(), titles: title ? [title] : [] }));
+              subtitles = { dir: tmp, file: `cut-${partNo}.ass` };
+              if (hasLines) burnedAny = true;
+            }
+            // Efekty ve scéně, které do téhle části patří (obrázek z okna, čas od začátku části).
+            const scene = (fx.scene ?? [])
+              .filter((sc: AiSceneFx) => cut.start + sc.at >= range.start - 0.01 && cut.start + sc.at < range.end)
+              .map((sc: AiSceneFx) => {
+                const file = art.get(sceneArtKey(sc, frame));
+                if (!file) return null;
+                const box = sceneOverlayBox(sc, frame, speed, range.start - cut.start);
+                return { kind: 'image' as const, file, cx: box.cx, cy: box.cy, w: box.w, from: box.from > 0 ? box.from : 0.001, to: box.to, fade: true };
+              })
+              .filter((x): x is NonNullable<typeof x> => !!x);
+            // Přechod a otřes jen na začátku střihu (ne znovu po zastaveném snímku).
+            const partLook = first ? look : { ...look, transition: undefined, shake: undefined };
+            result = await trimClip(
+              clip.file,
+              target,
+              {
+                start: range.start,
+                end: range.end,
+                mute: false,
+                videoMbps: s.videoMbps,
+                audio: 'mix',
+                audioTracks: clip.audioTracks,
+                speed,
+                look: Object.values(partLook).some((v) => v !== undefined) ? partLook : null,
+                overlay: null,
+                overlays: normalizeOverlays([...watermarkFor(clip), ...scene]),
+                camera: this.cameraBakeFor(clip),
+                pip: this.pipBakeFor(clip),
+                firstAudioOnly: true,
+                subtitles,
+              },
+              (p) => progress(((i + p / 100) / plan.cuts.length) * (directOut ? 100 : 80))
+            );
+            parts.push({ file: target, durationSeconds: result.durationSeconds });
+            actual += result.durationSeconds;
+            partNo++;
+            first = false;
+          }
+          // Zastavený snímek mezi oběma částmi (nebo na začátku střihu).
+          if (freeze && r === 0) {
+            const image = await this.aiFreezeImage(clip, cut.start + freeze.at, freeze.draw ?? '', tmp, partNo).catch((e) => {
+              log(`AI sestřih: zastavený snímek - ${(e as Error).message}`);
+              return null;
+            });
+            if (image) {
+              if (image.drawFailed) drawFailed++;
+              const target = join(tmp, `cut-${partNo}.mp4`);
+              const frozen = await renderFreeze(image.file, target, { width: frame.w, height: frame.h, fps: 30, seconds: freeze.dur, overlays: watermarkFor(clip) });
+              parts.push({ file: target, durationSeconds: frozen.durationSeconds });
+              actual += frozen.durationSeconds;
+              result = frozen;
+              partNo++;
+            }
+          }
         }
-        result = await trimClip(
-          clip.file,
-          target,
-          {
-            start: cut.start,
-            end: cut.end,
-            mute: false,
-            videoMbps: s.videoMbps,
-            audio: 'mix',
-            audioTracks: clip.audioTracks,
-            speed,
-            look: Object.keys(look).length > 0 ? look : null,
-            overlay: null,
-            overlays: watermarkFor(clip),
-            camera: this.cameraBakeFor(clip),
-            pip: this.pipBakeFor(clip),
-            firstAudioOnly: true,
-            subtitles,
-          },
-          (p) => progress(((i + p / 100) / plan.cuts.length) * (single ? 100 : 85))
-        );
-        parts.push({ file: target, durationSeconds: result.durationSeconds });
+        if (fx.sfx) sfxEvents.push({ source: sfxSource(fx.sfx), at: cutStartOut + sfxStart({ ...fx, speed }) });
       }
-      if (parts.length > 1) result = await mergeClips(parts, out, (p) => progress(85 + p * 0.15));
+      const merged = needsMix ? join(tmp, 'spojeno.mp4') : out;
+      if (parts.length > 1) result = await mergeClips(parts, merged, (p) => progress(80 + p * (needsMix ? 0.1 : 0.2)));
+      else if (parts.length === 1 && !directOut) {
+        if (needsMix) result = { ...result!, file: parts[0].file };
+        else {
+          copyFileSync(parts[0].file, out);
+          result = { ...result!, file: out };
+        }
+      }
       if (!result) throw new Error('ai-empty-plan');
+      if (needsMix) {
+        const input = parts.length > 1 ? merged : parts[0].file;
+        const info = await probe(input).catch(() => null);
+        const duration = info?.durationSeconds ?? result.durationSeconds;
+        result = await finalMix(
+          input,
+          out,
+          {
+            durationSeconds: duration,
+            hasAudio: info?.hasAudio !== false,
+            music: music ? { file: music.file, offset: music.offset, volume: music.volume } : null,
+            gameVolume: music ? music.gameVolume : 1,
+            sfx: sfxEvents,
+          },
+          (p) => progress(90 + p * 0.1)
+        );
+      }
       const thumbsDir = join(app.getPath('userData'), 'thumbs');
       mkdirSync(thumbsDir, { recursive: true });
       const thumb = join(thumbsDir, `${basename(out, '.mp4')}.jpg`);
@@ -4335,7 +4533,7 @@ class KineApp {
         sessionId: sources[sources.length - 1].sessionId,
         subsBurned: burnedAny || undefined,
         upload: null,
-        aiProject: { plan, planAi, createdAt: now.toISOString() },
+        aiProject: { plan, planAi, createdAt: now.toISOString(), ...(drawFailed > 0 ? { drawFailed } : {}) },
       };
       this.library.add(clip);
       progress(100);
@@ -5524,6 +5722,8 @@ class KineApp {
     ipc.handle('ai:plan', (_e, ids: unknown, opts: unknown) => this.aiPlan(Array.isArray(ids) ? ids.map(String) : [], opts));
     ipc.handle('ai:preview', (_e, ids: unknown) => this.aiPreview(Array.isArray(ids) ? ids.map(String) : []));
     ipc.handle('ai:render', (_e, plan: unknown, opts: unknown) => this.aiRender(plan, opts));
+    ipc.handle('ai:pickMusic', () => this.aiPickMusic());
+    ipc.handle('ai:beatSnap', (_e, plan: unknown) => this.aiBeatSnap(plan));
     ipc.handle('ai:keyStatus', () => this.aiKeyStatus());
     ipc.handle('ai:kineState', () => this.aiKineInfo());
     ipc.handle('ai:kineConsent', (_e, patch: unknown) => this.aiKineConsent(patch));

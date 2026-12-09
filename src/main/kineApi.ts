@@ -201,6 +201,11 @@ export type KineApi = {
   aiWatch(body: unknown, signal?: AbortSignal): Promise<{ watch: unknown; pro: { usedMinutes: number; limitMinutes: number; trial: boolean } }>;
   /** Vzorek pro zlepšování AI (jen se souhlasem); vrátí adresy, kam nahrát video a snímky. */
   aiSample(body: unknown): Promise<{ id: string; uploads: { video: string | null; frames: string | null } }>;
+  /**
+   * Dokreslení do zastaveného snímku (Kine AI Pro, 0.26.0): snímek (JPEG v base64) a co dokreslit;
+   * vrátí upravený obrázek (base64 + typ). Server hlídá, kolik dokreslení hráč smí.
+   */
+  aiDraw(body: { jpeg: string; prompt: string; language: string }, signal?: AbortSignal): Promise<{ image: string; mime: string }>;
 };
 
 const VISIBILITY_VALUES: readonly Visibility[] = ['public', 'subscribers', 'private'];
@@ -330,6 +335,13 @@ export function createKineApi(deps: {
         watch: data?.watch ?? null,
         pro: { usedMinutes: Math.max(0, Number(pro.usedMinutes) || 0), limitMinutes: Math.max(0, Number(pro.limitMinutes) || 0), trial: pro.trial === true },
       };
+    },
+    async aiDraw(body, signal) {
+      const data = await post('/api/desktop/ai-draw', body, 90000, signal);
+      const image = typeof data?.image === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(data.image) ? data.image : '';
+      const mime = data?.mime === 'image/jpeg' || data?.mime === 'image/webp' ? data.mime : 'image/png';
+      if (!image) throw new KineApiError('ai-bad-answer', 502, false, 'ai-bad-answer');
+      return { image, mime };
     },
     async aiSample(body) {
       const data = await post('/api/desktop/ai-sample', body, 30000);

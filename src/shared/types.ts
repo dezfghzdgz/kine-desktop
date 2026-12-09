@@ -461,7 +461,8 @@ export type Clip = {
    * návrh AI. Podle toho jde sestřih kdykoli znovu otevřít, upravit a vyrobit znovu - a rozdíl
    * mezi návrhem AI a konečným plánem jde (se sdílením dat) do zlepšování AI.
    */
-  aiProject?: { plan: import('./aiEdit').AiPlan; planAi: import('./aiEdit').AiPlan | null; createdAt: string };
+  /** AI sestřih: plán (k pozdější úpravě), původní návrh AI; `drawFailed` = kolik dokreslení zastavených snímků se nepovedlo. */
+  aiProject?: { plan: import('./aiEdit').AiPlan; planAi: import('./aiEdit').AiPlan | null; createdAt: string; drawFailed?: number };
   /** V koši od (ISO) - soubor leží ve složce .trash, po TRASH_DAYS dnech se smaže nadobro. */
   deletedAt?: string;
   /** S čím se klip nahrává / nahrál (ať se po restartu appky neztratí hashtagy a spol.). */

@@ -7,6 +7,7 @@ import type { SpeechStatus } from '../shared/speech';
 /** Průběh AI sestřihu: přepis řeči, snímky, Kine AI Pro sleduje klip (po částech), ladění časů titulků, AI vybírá. */
 type AiProgress = { stage: 'speech' | 'frames' | 'watch' | 'timing' | 'ai'; index: number; total: number; part?: number; parts?: number };
 import type { AiPlan, AiFeedback, KineAiState } from '../shared/aiEdit';
+import type { AiMusic } from '../shared/aiMusic';
 
 /** Úhel pro okno Víc úhlů (jako angleEditor.AngleInfo). */
 type AngleInfo = AngleInput & { startedAt: number | null };
@@ -103,9 +104,11 @@ const kine = {
   subsCancel: (): Promise<void> => ipcRenderer.invoke('subs:cancel'),
   onSubsProgress: (cb: (p: { id: string; percent: number }) => void) => on<{ id: string; percent: number }>('subs:progress', cb),
   // AI sestřih: plán střihů z přepisu a jeho vyrenderování (průběh renderu jako onTrimProgress s id "ai").
-  aiPlan: (ids: string[], opts: { skipSpeech?: boolean }): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> => ipcRenderer.invoke('ai:plan', ids, opts),
+  aiPlan: (ids: string[], opts: { skipSpeech?: boolean; music?: AiMusic | null }): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> => ipcRenderer.invoke('ai:plan', ids, opts),
   aiPreview: (ids: string[]): Promise<string> => ipcRenderer.invoke('ai:preview', ids),
-  aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
+  aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array> }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
+  aiPickMusic: (): Promise<{ file: string; name: string; durationSeconds: number | null } | null> => ipcRenderer.invoke('ai:pickMusic'),
+  aiBeatSnap: (plan: AiPlan): Promise<AiPlan> => ipcRenderer.invoke('ai:beatSnap', plan),
   /** Klíč k vlastní AI se jen ukládá (zašifrovaně) - zpátky do okna se nevrací. */
   aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean; keys?: Record<string, boolean> }> => ipcRenderer.invoke('ai:keyStatus'),
   aiSetKey: (key: string | null, provider?: string): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean; keys?: Record<string, boolean> }> => ipcRenderer.invoke('ai:setKey', key, provider),

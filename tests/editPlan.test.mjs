@@ -788,3 +788,68 @@ test('efekty AI doopravdy: ffmpeg zvládne najetí, otřes, filtr i záblesk se 
     assert.equal(info.height, 360);
   }
 });
+
+// ---- 0.26.0: zastavený snímek, hudba a zvukové efekty, plynulé překryvy -------------------------
+import { freezeArgs, finalMixArgs } from '../dist/esm/editPlan.js';
+import { sfxSource } from '../dist/esm/aiEffects.js';
+
+test('překryv s plynulým naskočením: průhlednost ve filtru, časy z enable', () => {
+  const [item] = normalizeOverlays([{ kind: 'image', file: 'r.png', cx: 0.3, cy: 0.4, w: 0.2, from: 1, to: 2.5, fade: true }]);
+  assert.equal(item.fade, true);
+  const f = overlayFilter(item, 1, '[v]', '[o]', 'x', 1280);
+  assert.match(f, /scale=w=256:h=-2,fade=t=in:st=1\.000:d=0\.15:alpha=1,fade=t=out:st=2\.300:d=0\.2:alpha=1\[xs\]/);
+  assert.match(f, /enable='between\(t,1\.000,2\.500\)'/);
+  assert.equal('fade' in normalizeOverlays([{ kind: 'image', file: 'r.png', fade: 'ano' }])[0], false);
+});
+
+test('hudba a efekty: obraz se kopíruje, zvuk hry ztišený, hudba od offsetu, efekty na časech', () => {
+  const args = finalMixArgs('in.mp4', 'out.mp4', { durationSeconds: 12, hasAudio: true, music: { file: 'song.mp3', offset: 32.5, volume: 0.9 }, gameVolume: 0.25, sfx: [{ source: 'S1', at: 2.5 }, { source: 'S2', at: -0.5 }, { source: 'S3', at: 20 }] });
+  assert.deepEqual(args.slice(0, 7), ['-y', '-i', 'in.mp4', '-ss', '32.500', '-i', 'song.mp3']);
+  assert.equal(args.filter((a) => a === 'S1' || a === 'S2').length, 2);
+  assert.equal(args.includes('S3'), false, 'efekt za koncem videa vypadne');
+  const graph = args[args.indexOf('-filter_complex') + 1];
+  assert.match(graph, /\[0:a:0\][^;]*volume=0\.250\[g\]/);
+  assert.match(graph, /\[1:a:0\][^;]*atrim=0:12\.000,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0\.25,afade=t=out:st=10\.500:d=1\.500,volume=0\.900\[m\]/);
+  assert.match(graph, /\[2:a\]adelay=2500\|2500\[s0\]/);
+  assert.match(graph, /\[3:a\]atrim=start=0\.500,asetpts=PTS-STARTPTS,adelay=0\|0\[s1\]/);
+  assert.match(graph, /\[g\]\[m\]\[s0\]\[s1\]amix=inputs=4:duration=first/);
+  assert.equal(args[args.indexOf('-c:v') + 1], 'copy');
+  assert.equal(args[args.indexOf('-t') + 1], '12.000');
+  // Video bez zvuku: ticho pod hudbu.
+  assert.match(finalMixArgs('in.mp4', 'o.mp4', { durationSeconds: 5, hasAudio: false, music: null, gameVolume: 1, sfx: [{ source: 'S', at: 1 }] }).join(' '), /anullsrc=r=48000:cl=stereo,atrim=0:5\.000\[g\]/);
+});
+
+test('zastavený snímek, hudba a zvuky doopravdy: ffmpeg vyrobí kousek se snímkem a smíchá zvuk', { skip: !existsSync(FFMPEG) && 'ffmpeg-static chybí' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kine-mix-'));
+  const run = (args) => execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { stdio: 'pipe', timeout: 120000 });
+  const probe = (file) => {
+    try {
+      execFileSync(FFMPEG, ['-hide_banner', '-i', file], { stdio: 'pipe' });
+    } catch (e) {
+      return parseProbe(String(e.stderr ?? ''));
+    }
+    return parseProbe('');
+  };
+  const png = join(dir, 'frame.png');
+  const logo = join(dir, 'logo.png');
+  run(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=1:duration=1', '-frames:v', '1', png]);
+  run(['-f', 'lavfi', '-i', 'color=c=red@0.8:size=60x60:rate=1:duration=1', '-frames:v', '1', '-pix_fmt', 'rgba', logo]);
+  const freeze = join(dir, 'freeze.mp4');
+  const fz = freezeArgs(png, freeze, { width: 640, height: 360, fps: 30, seconds: 1.5, overlays: normalizeOverlays([{ kind: 'image', file: logo, cx: 0.9, cy: 0.1, w: 0.1 }]) });
+  run(fz.args.filter((x, i, arr) => !(x === '-progress' || arr[i - 1] === '-progress' || x === '-nostats' || x === '-y')));
+  const f = probe(freeze);
+  assert.ok(Math.abs(f.durationSeconds - 1.5) < 0.15, `zastavení 1,5 s (je ${f.durationSeconds})`);
+  assert.equal(f.width, 640);
+  assert.equal(f.hasAudio, true);
+  const video = join(dir, 'video.mp4');
+  const song = join(dir, 'song.m4a');
+  run(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=6', '-f', 'lavfi', '-i', 'sine=frequency=300:duration=6', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', video]);
+  run(['-f', 'lavfi', '-i', 'sine=frequency=880:duration=20', '-c:a', 'aac', song]);
+  const out = join(dir, 'mixed.mp4');
+  const args = finalMixArgs(video, out, { durationSeconds: 6, hasAudio: true, music: { file: song, offset: 3, volume: 0.8 }, gameVolume: 0.3, sfx: [{ source: sfxSource('boom'), at: 1 }, { source: sfxSource('riser'), at: -0.8 }, { source: sfxSource('whoosh'), at: 4.2 }] });
+  run(args.filter((x, i, arr) => !(x === '-progress' || arr[i - 1] === '-progress' || x === '-nostats' || x === '-y')));
+  const m = probe(out);
+  assert.ok(Math.abs(m.durationSeconds - 6) < 0.15, `délka videa zůstala (je ${m.durationSeconds})`);
+  assert.equal(m.width, 640);
+  assert.equal(m.hasAudio, true);
+});

@@ -71,6 +71,8 @@ export type SubtitleDoc = {
   events?: SubEvent[];
   /** Co se děje v obraze (Kine AI Pro) - jen pro plán sestřihu. */
   scenes?: SubScene[];
+  /** Co se v klipu děje, krátce (od AI, která ho zhlédla) - jen pro plán sestřihu. */
+  summary?: string;
   /** Kterou verzí rozpoznávání titulky vznikly (SUB_ENGINE); starší nemají nic. */
   engine?: number;
   /** Hráč je ručně upravil (text, čas, mluvčí) - takové se samy nepřepisují znovu. */
@@ -216,6 +218,7 @@ export function sanitizeSubtitleDoc(value: unknown): SubtitleDoc | null {
     burn: v.burn !== false,
     ...(events.length > 0 ? { events } : {}),
     ...(scenes.length > 0 ? { scenes } : {}),
+    ...(typeof v.summary === 'string' && v.summary.trim() ? { summary: v.summary.replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1200) } : {}),
     ...(Number.isInteger(v.engine) && (v.engine as number) >= 1 && (v.engine as number) <= 99 ? { engine: v.engine } : {}),
     ...(v.edited === true ? { edited: true } : {}),
   };
@@ -303,6 +306,8 @@ export type AssOptions = {
   height: number;
   /** Jméno písma v systému (Segoe UI, DejaVu Sans...); když chybí, vezme se nejbližší. */
   font: string;
+  /** Velké nápisy přes obraz (efekt AI sestřihu "text") - nahoře, tučně, s krátkým naskočením. */
+  titles?: { t0: number; t1: number; text: string }[];
 };
 
 /**
@@ -337,6 +342,16 @@ export function buildAss(doc: SubtitleDoc, o: AssOptions): string {
     const text = l.fx ? `{\\i1}${plain}` : plain;
     const style = known.has(l.speaker) ? l.speaker : doc.speakers[0]?.id ?? SUB_OTHERS;
     events.push(`Dialogue: 0,${assTime(l.t0)},${assTime(l.t1)},s_${style},,0,0,0,,${text}`);
+  }
+  // Nápisy AI sestřihu: vlastní styl (velké, tučné, žluté s tlustým obrysem) nahoře, s naskočením.
+  const titleSize = Math.round(fontSize * 1.9);
+  if (o.titles && o.titles.length > 0) {
+    styles.push(`Style: t_title,${font},${titleSize},${assColor('#ffe14a')},&H000000FF,${assColor('#000000', 0)},${assColor('#000000', 0x50)},-1,0,0,0,100,100,0,0,1,${Math.max(2, Math.round(titleSize * 0.1))},${Math.max(1, Math.round(titleSize * 0.05))},8,${marginH},${marginH},${Math.round(H * 0.1)},1`);
+    for (const ti of o.titles) {
+      const plain = assText(ti.text);
+      if (!plain || ti.t1 <= ti.t0) continue;
+      events.push(`Dialogue: 1,${assTime(ti.t0)},${assTime(ti.t1)},t_title,,0,0,0,,{\\fad(120,180)\\fscx130\\fscy130\\t(0,160,\\fscx100\\fscy100)}${plain}`);
+    }
   }
   return [
     '[Script Info]',

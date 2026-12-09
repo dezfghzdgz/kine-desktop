@@ -27,6 +27,12 @@ export type SubsApi = {
   language?: { get: () => string; set: (value: string) => void; options: () => { value: string; label: string }[] };
   /** Vtipné hlášky tam, kde není rozumět (nastavení). Bez tohohle zaškrtávátko v záložce není. */
   funny?: { get: () => boolean; set: (value: boolean) => void };
+  /**
+   * Přesné titulky přes Kine AI Pro (Gemini klip zhlédne i se zvukem; stojí minuty Pro). `proInfo`
+   * řekne, jestli to jde (null = Pro tu není / hráč není přihlášený) - bez toho tlačítko chybí.
+   */
+  generatePro?: (id: string) => Promise<SubtitleDoc>;
+  proInfo?: () => Promise<{ allowed: boolean; usedMinutes: number; limitMinutes: number; trial: boolean } | null>;
 };
 
 export type SubsPane = {
@@ -185,6 +191,43 @@ export function createSubsPane(deps: {
   function renderProgress(): void {
     if (progressText) progressText.textContent = busy === 'download' ? t('subsDownloading', { percent }) : t('subsWorking', { percent });
     if (progressBar) progressBar.style.width = `${Math.max(2, Math.min(100, percent))}%`;
+  }
+
+  /** Stav Kine AI Pro pro tlačítko "přesně přes Kine AI Pro" (zjistí se jednou za otevření klipu). */
+  let pro: { allowed: boolean; usedMinutes: number; limitMinutes: number; trial: boolean } | null = null;
+  async function startPro(): Promise<void> {
+    if (!clip || busy || !api.generatePro) return;
+    const id = clip.id;
+    error = '';
+    busy = 'generate';
+    percent = 0;
+    render();
+    try {
+      const made = await api.generatePro(id);
+      if (clip?.id !== id) return;
+      doc = sanitizeSubtitleDoc(made);
+      busy = null;
+      render();
+      deps.onChange();
+      paint(true);
+      void api.proInfo?.().then((p) => (pro = p), () => undefined);
+    } catch (e) {
+      busy = null;
+      const raw = e instanceof Error ? e.message : String(e);
+      const code = /ai-kine-pro-([a-z0-9-]+)/.exec(raw)?.[1];
+      const key: Key | null = !code ? null : code === 'plus' ? 'kineProPlus' : code === 'quota' ? 'kineProQuota' : code === 'consent' ? 'kineProNeedShare' : code === 'busy' || code === 'rate' ? 'kineProBusy' : code === 'login' || code === '401' ? 'kineAiLogin' : code === 'adult' ? 'kineAiNeedAdult' : 'kineAiFailed';
+      error = /cancelled/.test(raw) ? '' : key ? t(key, { limit: pro?.limitMinutes ?? 0, plan: t('planClips') }) : t('subsFailed', { message: errorText(e, t).slice(0, 200) });
+      if (clip?.id === id) render();
+    }
+  }
+  function proButton(quiet: boolean): HTMLElement | null {
+    if (!api.generatePro || !pro) return null;
+    return h(
+      'button',
+      { class: `small ${quiet ? 'quiet ' : ''}subs-pro`, disabled: !pro.allowed, title: t('subsProHint', { used: pro.usedMinutes, limit: pro.limitMinutes }), onclick: () => void startPro() },
+      icon('sparkle', 12),
+      t('subsPro')
+    );
   }
 
   async function start(): Promise<void> {
@@ -356,6 +399,7 @@ export function createSubsPane(deps: {
         h('span', { class: 'grow' }),
         h('button', { class: 'small quiet subs-add', onclick: addLine }, icon('plus', 12), t('subsAddLine')),
         h('button', { class: 'small quiet subs-redo', onclick: () => void start() }, icon('refresh', 12), t('subsRegenerate')),
+        proButton(true),
         h(
           'button',
           {
@@ -394,10 +438,10 @@ export function createSubsPane(deps: {
   function renderIntro(): void {
     const missing = status && status.state !== 'ready' ? megabytes(status.missingBytes) : 0;
     const select = h('select', { class: 'subs-people' }) as HTMLSelectElement;
-    select.append(h('option', { value: '' }, t('subsPeopleAuto')));
+    select.append(h('option', { value: '' }, t('subsPeopleAuto')), h('option', { value: '0' }, t('subsPeopleOnlyMe')));
     for (let n = 1; n <= 8; n++) select.append(h('option', { value: String(n) }, String(n)));
-    select.value = people ? String(people) : '';
-    select.addEventListener('change', () => (people = select.value ? Number(select.value) : null));
+    select.value = people === null ? '' : String(people);
+    select.addEventListener('change', () => (people = select.value === '' ? null : Number(select.value)));
     if (busy) {
       progressText = h('span', { class: 'subs-progress-text' });
       progressBar = h('i', {});
@@ -431,6 +475,7 @@ export function createSubsPane(deps: {
         'div',
         { class: 'row', style: 'gap:12px;align-items:center;flex-wrap:wrap' },
         h('button', { class: 'small subs-create', onclick: () => void start() }, icon('sparkle', 14), missing ? t('subsCreateDownload', { size: missing }) : t('subsCreate')),
+        proButton(false),
         langLabel,
         h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('subsPeople')), select),
         funnyLabel
@@ -465,6 +510,15 @@ export function createSubsPane(deps: {
       status = s;
       if (clip?.id === id && !doc && !busy) render();
     });
+    if (api.proInfo && pro === null) {
+      void api.proInfo().then(
+        (p) => {
+          pro = p;
+          if (p && clip?.id === id && !busy) render();
+        },
+        () => undefined
+      );
+    }
     void api.get(id).then((d) => {
       if (clip?.id !== id || busy) return;
       doc = d ? sanitizeSubtitleDoc(d) : null;

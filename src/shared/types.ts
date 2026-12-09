@@ -330,6 +330,8 @@ export type Settings = {
   /** AI sestřih: cílová délka (vteřiny) a jestli do něj vypálit titulky. */
   aiTargetSeconds: number;
   aiSubtitles: boolean;
+  /** Styl AI sestřihu (předvolba: profi, TikTok, filmový, meme, klidný) - shared/aiEffects. */
+  aiStyle: import('./aiEffects').AiStyle;
   /**
    * Ikona (zástupce) na ploše: po instalaci a po každé aktualizaci se vytvoří
    * znovu, když chybí; vypnutí ji smaže. Zástupce v nabídce Start je vždycky.
@@ -454,6 +456,12 @@ export type Clip = {
   markers?: { time: number; label: string }[];
   /** V obraze klipu už jsou vypálené titulky (AI sestřih je přes ně nepálí podruhé). */
   subsBurned?: boolean;
+  /**
+   * Klip je AI sestřih: plán, ze kterého vznikl (střihy ze zdrojových klipů i s efekty), a původní
+   * návrh AI. Podle toho jde sestřih kdykoli znovu otevřít, upravit a vyrobit znovu - a rozdíl
+   * mezi návrhem AI a konečným plánem jde (se sdílením dat) do zlepšování AI.
+   */
+  aiProject?: { plan: import('./aiEdit').AiPlan; planAi: import('./aiEdit').AiPlan | null; createdAt: string };
   /** V koši od (ISO) - soubor leží ve složce .trash, po TRASH_DAYS dnech se smaže nadobro. */
   deletedAt?: string;
   /** S čím se klip nahrává / nahrál (ať se po restartu appky neztratí hashtagy a spol.). */

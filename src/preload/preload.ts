@@ -98,12 +98,14 @@ const kine = {
   subsSave: (id: string, doc: SubtitleDoc): Promise<SubtitleDoc | null> => ipcRenderer.invoke('subs:save', id, doc),
   subsRemove: (id: string): Promise<void> => ipcRenderer.invoke('subs:remove', id),
   subsGenerate: (id: string, opts: { people: number | null }): Promise<SubtitleDoc> => ipcRenderer.invoke('subs:generate', id, opts),
+  /** Přesné titulky přes Kine AI Pro (stojí minuty Pro). */
+  subsGeneratePro: (id: string): Promise<SubtitleDoc> => ipcRenderer.invoke('subs:generatePro', id),
   subsCancel: (): Promise<void> => ipcRenderer.invoke('subs:cancel'),
   onSubsProgress: (cb: (p: { id: string; percent: number }) => void) => on<{ id: string; percent: number }>('subs:progress', cb),
   // AI sestřih: plán střihů z přepisu a jeho vyrenderování (průběh renderu jako onTrimProgress s id "ai").
   aiPlan: (ids: string[], opts: { skipSpeech?: boolean }): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> => ipcRenderer.invoke('ai:plan', ids, opts),
   aiPreview: (ids: string[]): Promise<string> => ipcRenderer.invoke('ai:preview', ids),
-  aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
+  aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
   /** Klíč k vlastní AI se jen ukládá (zašifrovaně) - zpátky do okna se nevrací. */
   aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean; keys?: Record<string, boolean> }> => ipcRenderer.invoke('ai:keyStatus'),
   aiSetKey: (key: string | null, provider?: string): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean; keys?: Record<string, boolean> }> => ipcRenderer.invoke('ai:setKey', key, provider),

@@ -288,10 +288,21 @@ export function soundScores(events: readonly { name?: unknown; prob?: unknown }[
  * nepozná ("Aha" mu zní jako nástroj) a zahozenou řeč už nic nevrátí - nejistý úsek se radši přepíše.
  * Úsek kratší než SOUND_WINDOW_SECONDS se proto posuzuje i s okolím (viz speechWorker).
  */
+/**
+ * Smích, nebo řev? Model na zvuky je u smíchu často nejistý a "Whoop" / "Cheering" (řev) dává
+ * smíchu taky body - proto má smích přednost: stačí mu menší jistota a řev musí být zřetelně
+ * silnější. null = ani jedno.
+ */
+export function laughOrShout(scores: Pick<SoundScores, 'laugh' | 'shout'>): 'laugh' | 'shout' | null {
+  if (scores.laugh >= 0.2 && scores.laugh >= scores.shout * 0.75) return 'laugh';
+  if (scores.shout >= 0.35 && scores.shout > scores.laugh * 1.6) return 'shout';
+  return null;
+}
+
 export function classifyVoiceRange(scores: SoundScores, mic = false): 'speech' | 'laugh' | 'shout' | 'drop' {
   if (scores.speech >= 0.25) return 'speech';
-  if (scores.laugh >= 0.3 && scores.laugh >= scores.shout) return 'laugh';
-  if (scores.shout >= 0.3) return 'shout';
+  const reaction = laughOrShout(scores);
+  if (reaction) return reaction;
   if (mic) return 'speech';
   if (scores.gunfire >= 0.3 || scores.explosion >= 0.3) return 'drop';
   return scores.speech < 0.1 && scores.laugh < 0.15 && scores.shout < 0.15 ? 'drop' : 'speech';
@@ -314,9 +325,8 @@ export function soundEventsFrom(windows: readonly { t0: number; t1: number; scor
   for (const kind of kinds) {
     let cur: SubEvent | null = null;
     for (const w of [...windows].sort((a, b) => a.t0 - b.t0)) {
-      // Smích se od křiku liší málo - okno patří tomu, co je silnější.
-      const rival = kind === 'laugh' ? w.scores.shout : kind === 'shout' ? w.scores.laugh : 0;
-      const hit = w.scores[kind] >= threshold && w.scores[kind] >= rival;
+      // Smích se od křiku liší málo - rozhodne laughOrShout (smích má přednost).
+      const hit = kind === 'laugh' || kind === 'shout' ? laughOrShout(w.scores) === kind && w.scores[kind] >= Math.min(threshold, kind === 'laugh' ? 0.25 : threshold) : w.scores[kind] >= threshold;
       if (!hit) continue;
       const edge = Math.min(0.25, (w.t1 - w.t0) / 4);
       const t0 = w.t0 + edge;
@@ -536,8 +546,10 @@ export function buildSubtitleDoc(tracks: readonly SpeechTrackResult[], o: BuildD
     if (!o.funny || seg.t1 - seg.t0 < 0.7 || seg.t0 < lastFxEnd + 2.5) return;
     const raw = seg.text.trim();
     const described = /^[*([♪]/.test(raw) ? raw.replace(/^[*([♪\s]+|[*)\]♪\s.]+$/g, '') : '';
-    // Smích a křik pozná model na zvuky; úsek řeči beze slov = "všichni naráz"; starší přepis bez druhu zvuku = řev.
-    const kind: FunnyKind = seg.sound === 'laugh' ? 'laugh' : seg.sound === 'shout' ? 'shout' : seg.noise ? 'shout' : 'voices';
+    // Smích a křik pozná model na zvuky; úsek řeči beze slov = "všichni naráz". Hlas mimo řeč bez
+    // modelu na zvuky (nevíme, jestli je to smích, nebo řev) hlášku nedostane - "řev opic" na smích nesedí.
+    if (seg.noise && seg.sound !== 'laugh' && seg.sound !== 'shout') return;
+    const kind: FunnyKind = seg.sound === 'laugh' ? 'laugh' : seg.sound === 'shout' ? 'shout' : 'voices';
     const text = described.length >= 2 && described.length <= 40 ? described.toLocaleLowerCase() : funnySound(o.language, kind, fxCount[kind]++ + Math.floor(seg.t0));
     lines.push({ id: `l${counter++}`, t0: seg.t0, t1: Math.min(seg.t1, seg.t0 + 4), text: `*${text}*`, speaker: SUB_FX, fx: true });
     lastFxEnd = seg.t1;
@@ -573,6 +585,12 @@ export function buildSubtitleDoc(tracks: readonly SpeechTrackResult[], o: BuildD
     }
     return { kind: t.kind, segments };
   });
+  // "Mluvím jen já" (people 0): s mikrofonem se řeč z ostatních stop zahodí (bývá to hra - postavy,
+  // hlasatel, video); bez mikrofonu (jedna stopa) je všechna řeč hráčova.
+  const onlyMe = o.people === 0;
+  const hasMic = tracks.some((t) => t.kind === 'mic');
+  if (onlyMe && hasMic) tracks = tracks.map((t) => (t.kind === 'mic' ? t : { kind: t.kind, segments: t.segments.filter((seg) => seg.noise && seg.sound !== undefined) }));
+  if (onlyMe && !hasMic) tracks = tracks.map((t) => ({ kind: 'mic' as const, segments: t.segments }));
   const mic = tracks.filter((t) => t.kind === 'mic').flatMap((t) => t.segments);
   if (mic.some((s) => !isNotSpeech(s.text))) {
     speakers.push({ id: SUB_ME, name: o.names.me, color: speakerColor(0), voice: null });

@@ -2,6 +2,7 @@ import { DEFAULT_SUB_STYLE, sanitizeSubStyle } from './subtitles';
 import { SPEECH_LANGUAGES } from './speech';
 import { aiInstructionsOf, aiTargetOf } from './aiEdit';
 import { aiProviderOf, sanitizeAiRef } from './aiProviders';
+import { aiStyleOf } from './aiEffects';
 import { type FrameStyle, CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
 import { isHotkey } from './hotkeys';
 import { LIVE_QUALITIES, liveBitrate } from './live';
@@ -114,6 +115,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiOwnFallback: null,
   aiTargetSeconds: 60,
   aiSubtitles: true,
+  aiStyle: 'auto',
   desktopShortcut: true,
   toast: true,
   autoUpdate: true,
@@ -316,6 +318,7 @@ export function sanitizeSettings(input: unknown): Settings {
     aiOwnFallback: sanitizeAiRef(raw.aiOwnFallback),
     aiTargetSeconds: aiTargetOf(raw.aiTargetSeconds ?? d.aiTargetSeconds),
     aiSubtitles: bool(raw.aiSubtitles, d.aiSubtitles),
+    aiStyle: aiStyleOf(raw.aiStyle),
     desktopShortcut: bool(raw.desktopShortcut, d.desktopShortcut),
     toast: bool(raw.toast, d.toast),
     autoUpdate: bool(raw.autoUpdate, d.autoUpdate),

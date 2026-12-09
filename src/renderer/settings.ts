@@ -4881,6 +4881,12 @@ function showClip(clip: Clip, edit = false) {
         },
         onDone: (made) => showClip(made),
       }),
+    // AI sestřih jde upravit i později: plán je uložený u videa.
+    onAiProject: (c) => {
+      const current = clips.find((x) => x.id === c.id) ?? c;
+      player?.close();
+      openAiEditFor([], false, current);
+    },
     // Kamera zvlášť přetažená v obraze - poloha se uloží ke klipu (i mimo úpravy).
     onCameraLayout: (c, layout) => kine.setClipCamera(c.id, layout),
     // Obraz v obraze a kamera: poloha, vyhodit z klipu / vrátit, prohodit s hlavním obrazem.
@@ -4908,6 +4914,13 @@ function showClip(clip: Clip, edit = false) {
         },
         remove: (id) => kine.subsRemove(id),
         generate: (id, opts) => kine.subsGenerate(id, opts),
+        // Přesné titulky přes Kine AI Pro (jen přihlášenému, když ji server nabízí).
+        generatePro: (id) => kine.subsGeneratePro(id),
+        proInfo: async () => {
+          const info = await kine.aiKineState().catch(() => null);
+          const p = info?.state?.pro;
+          return p?.configured ? { allowed: p.allowed && !!info?.state?.kineAi, usedMinutes: p.usedMinutes, limitMinutes: p.limitMinutes, trial: p.trial } : null;
+        },
         cancel: () => kine.subsCancel(),
         onProgress: (cb) => kine.onSubsProgress(cb),
         // Jazyk řeči jde přepnout přímo v záložce (bez překreslení knihovny pod přehrávačem).
@@ -5237,12 +5250,13 @@ function kineAiPanel(): HTMLElement {
  * AI sestřih (src/renderer/aiEditDialog.ts): z vybraných klipů, nebo - bez výběru - si klipy
  * hráč vybere až v okně (předvybrané je poslední hraní).
  */
-function openAiEditFor(ids: string[], options: boolean) {
+function openAiEditFor(ids: string[], options: boolean, project?: Clip) {
   openAiEdit({
     t,
     ids,
     clips: () => clips,
     options: options && ids.length > 0,
+    project,
     settings: () => settings,
     saveSettings: (patch) => update(patch),
     api: {
@@ -5278,6 +5292,12 @@ function openAiEditFor(ids: string[], options: boolean) {
     },
     // Hotovo: výběr už není potřeba (stejně jako po obyčejném sestřihu).
     onMade: () => {
+      selected.clear();
+      render();
+    },
+    // Okno zavřené i bez videa: klipy zůstávaly vybrané a lišta visela - teď se výběr zruší vždy.
+    onClose: () => {
+      if (selected.size === 0) return;
       selected.clear();
       render();
     },

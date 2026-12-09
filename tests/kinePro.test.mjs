@@ -181,3 +181,14 @@ test('dokument titulků: bez mikrofonu hráč podle AI, bez hlášek a bez řeč
   assert.equal(quiet.scenes.length, 1);
   assert.ok(sanitizeSubtitleDoc(quiet));
 });
+
+test('co se v klipu děje: shrnutí od AI se uloží, spojí po kouscích a dostane se do titulků', () => {
+  const only = proWatchFrom({ summary: '  Hráč\u0007 vyhraje kolo   na poslední chvíli. ' }, 30);
+  assert.ok(only, 'samotné shrnutí stačí');
+  assert.equal(only.summary, 'Hráč vyhraje kolo na poslední chvíli.');
+  assert.equal(proWatchFrom({ summary: 'x'.repeat(900), lines: [{ t0: 1, t1: 2, speaker: 'A', text: 'ahoj' }] }, 30).summary.length, 400);
+  const w = (summary) => ({ language: 'cs', speakers: [], lines: [], sounds: [], scenes: [], summary });
+  assert.equal(mergeProWatch([{ offset: 0, watch: w('Začátek kola.') }]).summary, 'Začátek kola.');
+  assert.equal(mergeProWatch([{ offset: 0, watch: w('Začátek.') }, { offset: 60, watch: w('Konec.') }]).summary, '[from 0 s] Začátek. [from 60 s] Konec.');
+  assert.equal(mergeProWatch([{ offset: 0, watch: { ...w(''), summary: undefined } }]).summary, undefined);
+});

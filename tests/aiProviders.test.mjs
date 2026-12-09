@@ -119,6 +119,11 @@ test('zadání: snímky po klipech s časy, bez snímků jen text; sledování v
   assert.match(text, /Plan A[^\n]*\n- clip 1: 0.5-4 s \(vtip\)/);
   assert.match(text, /Plan B[^\n]*\n- clip 2: 1-5 s/);
   assert.match(text, /hlavně akce/);
+  // 0.25.0: sledování popíše, co se děje (summary); druhý názor vidí i efekty a smí je měnit.
+  assert.match(w.system, /"summary": string/);
+  const fx = aiJudgePrompt(plain.user, [{ title: 'A', cuts: [{ clip: 1, start: 0, end: 4, speed: 0.5, filter: 'bw', note: '' }] }], 30, 'Czech');
+  assert.match(fx.parts.map((p) => p.text).join('\n'), /- clip 1: 0-4 s effects \{"speed":0\.5,"filter":"bw"\}/);
+  assert.match(fx.system, /keep, change or drop the effects/);
 });
 
 test('poznámky ze sledování: časy i jako MM:SS (vlastní AI to tak občas napíše)', () => {

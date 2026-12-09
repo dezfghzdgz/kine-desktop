@@ -309,3 +309,11 @@ test('AI sestřih: kdo stříhá (i Kine AI Pro), přání hráče jako jeden ř
   assert.equal(bad.aiProviderChosen, false);
   assert.equal(bad.aiInstructions.length, 600);
 });
+
+test('AI sestřih: styl (Profi, TikTok...) jen ze seznamu, jinak Auto', () => {
+  assert.equal(DEFAULT_SETTINGS.aiStyle, 'auto');
+  assert.equal(sanitizeSettings({ aiStyle: 'pro' }).aiStyle, 'pro');
+  assert.equal(sanitizeSettings({ aiStyle: 'cinematic' }).aiStyle, 'cinematic');
+  assert.equal(sanitizeSettings({ aiStyle: 'hollywood' }).aiStyle, 'auto');
+  assert.equal(sanitizeSettings({}).aiStyle, 'auto');
+});

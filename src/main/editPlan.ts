@@ -6,6 +6,7 @@
 import { cameraRect, pipRect, type CameraRect } from '../shared/liveLayout';
 import { SOCIAL_OUTRO_SECONDS, socialFrameSize, socialWatermarkLayout, type SocialCorner, type SocialTarget } from '../shared/social';
 import type { LiveCameraShape } from '../shared/types';
+import { fxAudioFilters, fxFilters, type AiCutFx } from '../shared/aiEffects';
 
 /** Co o vstupním klipu víme (z knihovny a z hlavičky souboru). */
 export type MergeInput = {
@@ -565,6 +566,8 @@ export type TrimPlanOptions = {
   /** Roztmívačka na začátku / zatmívačka na konci (obraz i zvuk, FADE_SECONDS). */
   fadeIn?: boolean;
   fadeOut?: boolean;
+  /** Efekty AI sestřihu (přiblížení, otřes, filtr, přechod) - shared/aiEffects. Rychlost je `speed`. */
+  look?: AiCutFx | null;
   webm: boolean;
 };
 
@@ -815,8 +818,14 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   const audio: { maps: string[]; tracks: AudioTrackKind[] | null; mix?: string } = o.firstAudioOnly && !o.mute ? { maps: ['-map', '0:a:0?'], tracks: (o.audioTracks ?? []).slice(0, 1) } : trimAudioPlan(o.audioTracks, o.mute ? 'none' : o.audio);
   const tempo = atempoChain(speed);
   const fades = fadeFilters(outputSeconds, o.fadeIn, o.fadeOut);
+  // Efekty AI sestřihu: na obraz hry (rozměr po výřezu na výšku), přechod až na hotový obraz.
+  const lookSrcW = o.sourceWidth && o.sourceWidth > 0 ? o.sourceWidth : 1920;
+  const lookSrcH = o.sourceHeight && o.sourceHeight > 0 ? o.sourceHeight : 1080;
+  const lookW = o.vertical ? Math.max(2, Math.floor(Math.min(lookSrcW, (lookSrcH * 9) / 16) / 2) * 2) : lookSrcW;
+  const look = o.look ? fxFilters(o.look, { w: lookW, h: lookSrcH }, o.sourceFps ?? 60, outputSeconds) : { base: [], end: [] };
+  const endVideo = [...look.end, ...fades.video];
   // Zvuk: rychlost -> hlasitost -> roztmívačka / zatmívačka (v tomhle pořadí, časy už ve výsledku).
-  const audioFilters = [tempo, volumeFilter(o.volume), ...fades.audio].filter((f): f is string => !!f);
+  const audioFilters = [tempo, volumeFilter(o.volume), ...(o.look ? fxAudioFilters(o.look, outputSeconds) : []), ...fades.audio].filter((f): f is string => !!f);
   const audioMix = audio.mix ? (audioFilters.length ? audio.mix.replace(/\[amix\]$/, `,${audioFilters.join(',')}[amix]`) : audio.mix) : null;
   const layered = !!(o.overlay || overlays.length > 0 || camera || pip);
   // Jen bezpečné jméno souboru - do zápisu filtru se nesmí dostat nic, co má ve filtrech význam.
@@ -831,6 +840,10 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
     if (speedFilters.length) {
       chains.push(`${label}${speedFilters.join(',')}[vs]`);
       label = '[vs]';
+    }
+    if (look.base.length) {
+      chains.push(`${label}${look.base.join(',')}[vlk]`);
+      label = '[vlk]';
     }
     // Šířka výsledného obrazu (po výřezu na výšku) - podle ní se překryvy zmenší.
     const srcW = o.sourceWidth && o.sourceWidth > 0 ? o.sourceWidth : 1920;
@@ -885,13 +898,13 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
     }
     // Poslední řetěz končí štítkem výsledku [vout]; roztmívačka / zatmívačka až úplně nakonec (i přes překryvy).
     const last = chains[chains.length - 1];
-    if (fades.video.length) chains.push(`${label}${fades.video.join(',')}[vout]`);
+    if (endVideo.length) chains.push(`${label}${endVideo.join(',')}[vout]`);
     else if (last && last.endsWith(label)) chains[chains.length - 1] = last.slice(0, -label.length) + '[vout]';
     else chains.push(`${label}null[vout]`);
     if (audioMix) chains.push(audioMix);
     args.push('-filter_complex', chains.join(';'), '-map', '[vout]');
   } else {
-    const vf = [crop, ...speedFilters, subsFilter, ...fades.video].filter((f): f is string => !!f);
+    const vf = [crop, ...speedFilters, ...look.base, subsFilter, ...endVideo].filter((f): f is string => !!f);
     if (vf.length) args.push('-vf', vf.join(','));
     // Dva zdroje zvuku smíchané do jedné stopy (třeba bez chatu) - zvuk má vlastní složitý filtr.
     if (audioMix) args.push('-filter_complex', audioMix);

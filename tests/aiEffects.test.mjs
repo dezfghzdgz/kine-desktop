@@ -1,0 +1,79 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { AI_FX_PROMPT, AI_STYLES, AI_STYLE_PROMPTS, aiStyleOf, cutOutputSeconds, focusPoint, fxAudioFilters, fxFilters, fxPreview, fxTitle, hasFx, sanitizeCutFx } from '../dist/esm/aiEffects.js';
+
+test('efekty z cizích dat: jen známé hodnoty v mezích, zbytek vypadne', () => {
+  assert.deepEqual(sanitizeCutFx(null), {});
+  assert.deepEqual(sanitizeCutFx('x'), {});
+  // Rychlost na nejbližší nabízenou; 1 = žádný efekt.
+  assert.equal(sanitizeCutFx({ speed: 0.6 }).speed, 0.5);
+  assert.equal(sanitizeCutFx({ speed: 1.9 }).speed, 2);
+  assert.equal(sanitizeCutFx({ speed: 5 }).speed, 2);
+  assert.equal(sanitizeCutFx({ speed: 1.05 }).speed, undefined);
+  assert.equal(sanitizeCutFx({ speed: -1 }).speed, undefined);
+  assert.equal(sanitizeCutFx({ speed: 'fast' }).speed, undefined);
+  // Přiblížení: od 1,05, po 0,05, nejvýš 1,8; kam a najetí jen s přiblížením.
+  assert.deepEqual(sanitizeCutFx({ zoom: 1.33, focus: 'top', push: true }), { zoom: 1.35, focus: 'top', push: true });
+  assert.deepEqual(sanitizeCutFx({ zoom: 4 }), { zoom: 1.8 });
+  assert.deepEqual(sanitizeCutFx({ zoom: 1.01, focus: 'top', push: true }), {});
+  assert.deepEqual(sanitizeCutFx({ zoom: 1.2, focus: 'center' }), { zoom: 1.2 });
+  assert.deepEqual(sanitizeCutFx({ zoom: 1.2, focus: 'nowhere', push: 'yes' }), { zoom: 1.2 });
+  // Filtr, přechod, otřes jen ze seznamu / přesně true.
+  assert.deepEqual(sanitizeCutFx({ filter: 'bw', transition: 'flash', shake: true }), { filter: 'bw', transition: 'flash', shake: true });
+  assert.deepEqual(sanitizeCutFx({ filter: 'sepia', transition: 'wipe', shake: 1 }), {});
+  // Nápis: bez řídicích znaků a znaků ASS ({ } \), mezery srovnané, nejvýš 40 znaků.
+  assert.equal(sanitizeCutFx({ text: '  Co\n{\\b1}to   bylo?! ' }).text, 'Co b1 to bylo?!');
+  assert.equal(sanitizeCutFx({ text: 'x'.repeat(80) }).text.length, 40);
+  assert.equal(sanitizeCutFx({ text: '   ' }).text, undefined);
+  assert.equal(hasFx({ speed: 1 }), false);
+  assert.equal(hasFx({ filter: 'warm' }), true);
+});
+
+test('délka střihu ve výsledku se zrychlením i zpomalením', () => {
+  assert.equal(cutOutputSeconds({ start: 2, end: 8 }), 6);
+  assert.equal(cutOutputSeconds({ start: 2, end: 8, speed: 2 }), 3);
+  assert.equal(cutOutputSeconds({ start: 2, end: 8, speed: 0.5 }), 12);
+  assert.equal(cutOutputSeconds({ start: 8, end: 2 }), 0);
+});
+
+test('filtry ffmpeg: přiblížení, najetí, otřes, barvy a přechody', () => {
+  assert.deepEqual(fxFilters({}, { w: 1280, h: 720 }, 30, 5), { base: [], end: [] });
+  const zoom = fxFilters({ zoom: 1.5, focus: 'top' }, { w: 1280, h: 720 }, 30, 5);
+  assert.deepEqual(zoom.base, ['crop=w=trunc(iw/1.5/2)*2:h=trunc(ih/1.5/2)*2:x=(iw-ow)*0.5:y=(ih-oh)*0.12', 'scale=1280:720']);
+  const push = fxFilters({ zoom: 1.4, push: true }, { w: 1281, h: 721 }, 59.94, 4);
+  assert.equal(push.base.length, 1);
+  assert.match(push.base[0], /^zoompan=z='1\+0\.400\*min\(it\/4\.00\\,1\)':x='\(iw-iw\/zoom\)\*0\.5':y='\(ih-ih\/zoom\)\*0\.5':d=1:s=1280x720:fps=60$/);
+  const shake = fxFilters({ shake: true }, { w: 1920, h: 1080 }, 30, 3).base;
+  assert.equal(shake.length, 2);
+  assert.match(shake[0], /^crop=w=iw-46:h=ih-26:x='23\+23\*sin\(37\*t\)\*exp\(-3\*t\)':y='13\+13\*cos\(29\*t\)\*exp\(-3\*t\)'$/);
+  assert.equal(shake[1], 'scale=1920:1080');
+  assert.deepEqual(fxFilters({ filter: 'bw' }, { w: 640, h: 360 }, 30, 3).base, ['hue=s=0,eq=contrast=1.12']);
+  assert.deepEqual(fxFilters({ transition: 'fade' }, { w: 640, h: 360 }, 30, 3).end, ['fade=t=in:st=0:d=0.40']);
+  assert.deepEqual(fxFilters({ transition: 'fade' }, { w: 640, h: 360 }, 30, 0.6).end, ['fade=t=in:st=0:d=0.20']);
+  assert.deepEqual(fxFilters({ transition: 'flash' }, { w: 640, h: 360 }, 30, 3).end, ['fade=t=in:st=0:d=0.20:color=white']);
+  // Pořadí: přiblížení, otřes, filtr.
+  const all = fxFilters({ zoom: 1.2, shake: true, filter: 'warm' }, { w: 640, h: 360 }, 30, 3).base;
+  assert.equal(all.length, 5);
+  assert.match(all[0], /^crop=w=trunc\(iw\/1\.2/);
+  assert.match(all[2], /^crop=w=iw-/);
+  assert.match(all[4], /^colorbalance=/);
+  assert.deepEqual(fxAudioFilters({ transition: 'fade' }, 3), ['afade=t=in:st=0:d=0.40']);
+  assert.deepEqual(fxAudioFilters({ transition: 'flash' }, 3), []);
+  assert.deepEqual(focusPoint('left'), { x: 0.12, y: 0.5 });
+});
+
+test('nápis střihu, náhled v okně a styly sestřihu', () => {
+  assert.equal(fxTitle({}, 5), null);
+  assert.deepEqual(fxTitle({ text: 'GG' }, 5), { t0: 0.1, t1: 1.9, text: 'GG' });
+  assert.deepEqual(fxTitle({ text: 'GG' }, 1.2), { t0: 0.1, t1: 1.1, text: 'GG' });
+  assert.deepEqual(fxTitle({ text: 'GG' }, 0.4), { t0: 0.1, t1: 0.6, text: 'GG' });
+  assert.deepEqual(fxPreview({}), { filter: '', transform: '', origin: '50% 50%', rate: 1 });
+  assert.deepEqual(fxPreview({ zoom: 1.3, focus: 'right', filter: 'bw', speed: 0.5 }), { filter: 'grayscale(1) contrast(1.12)', transform: 'scale(1.3)', origin: '88% 50%', rate: 0.5 });
+  assert.deepEqual([...AI_STYLES], ['auto', 'pro', 'tiktok', 'cinematic', 'meme', 'calm']);
+  assert.equal(AI_STYLE_PROMPTS.auto, '');
+  for (const s of AI_STYLES.slice(1)) assert.match(AI_STYLE_PROMPTS[s], /^Style: /);
+  assert.equal(aiStyleOf('pro'), 'pro');
+  assert.equal(aiStyleOf('hack'), 'auto');
+  assert.equal(aiStyleOf(undefined), 'auto');
+  for (const word of ['"speed"', '"zoom"', '"focus"', '"push"', '"filter"', '"transition"', '"shake"', '"text"']) assert.ok(AI_FX_PROMPT.includes(word), word);
+});

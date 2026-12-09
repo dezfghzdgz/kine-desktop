@@ -42,6 +42,8 @@ export type ProWatch = {
   lines: { t0: number; t1: number; speaker: string; text: string }[];
   sounds: { t0: number; t1: number; kind: 'laugh' | 'shout' | 'gunfire' | 'explosion' }[];
   scenes: { t0: number; t1: number; text: string; interest: number }[];
+  /** Co se v kousku děje, krátce (od AI) - podklad pro plán, ať AI chápe děj. */
+  summary?: string;
 };
 
 const SOUND_KINDS = ['laugh', 'shout', 'gunfire', 'explosion'] as const;
@@ -96,9 +98,10 @@ export function proWatchFrom(data: unknown, durationSeconds: number): ProWatch |
     const interest = typeof x?.interest === 'number' && Number.isFinite(x.interest) ? Math.max(0, Math.min(3, Math.round(x.interest))) : 1;
     if (t && value) scenes.push({ t0: t[0], t1: t[1], text: value, interest });
   }
-  if (lines.length === 0 && sounds.length === 0 && scenes.length === 0) return null;
+  if (lines.length === 0 && sounds.length === 0 && scenes.length === 0 && !text(d.summary, 400)) return null;
   const language = typeof d.language === 'string' && /^[a-z]{2,3}$/.test(d.language) ? d.language : null;
-  return { language, speakers, lines, sounds, scenes };
+  const summary = text(d.summary, 400);
+  return { language, speakers, lines, sounds, scenes, ...(summary ? { summary } : {}) };
 }
 
 /** Poznámky z kousků jednoho klipu dohromady: časy od začátku klipu, mluvčí bez opakování. */
@@ -119,6 +122,9 @@ export function mergeProWatch(parts: readonly { offset: number; watch: ProWatch 
   }
   // Jazyk: ten, ve kterém bylo nejvíc řečeno.
   out.language = [...languages.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  // Shrnutí po kouscích za sebou (s časem, kde kousek začíná), nejvýš ~1200 znaků.
+  const summaries = parts.filter((p) => p.watch.summary).map((p) => (parts.length > 1 ? `[from ${Math.round(p.offset)} s] ${p.watch.summary}` : p.watch.summary!));
+  if (summaries.length > 0) out.summary = summaries.join(' ').slice(0, 1200);
   const byTime = <T extends { t0: number }>(a: T, b: T) => a.t0 - b.t0;
   out.lines.sort(byTime);
   out.sounds.sort(byTime);
@@ -279,6 +285,7 @@ export function buildProSubtitleDoc(watch: ProWatch, ranges: { mic: Range[] | nu
     burn: true,
     ...(events.length > 0 ? { events } : {}),
     ...(scenes.length > 0 ? { scenes } : {}),
+    ...(watch.summary ? { summary: watch.summary } : {}),
     engine: SUB_ENGINE_GEMINI,
   };
 }

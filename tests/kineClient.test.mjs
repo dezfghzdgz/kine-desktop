@@ -110,7 +110,7 @@ test2('víc úhlů: id videa z odkazu na Kine (watch / embed / samotné id), jin
 test('Kine AI: stav, souhlas, smazání, chyba s kódem a adresy pro nahrání jen do úložiště', async () => {
   const { createKineApi, KineApiError } = await import('../dist/esm/kineApi.js');
   const calls = [];
-  const state = { adult: true, share: true, plus: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 1 }, pro: { configured: true, allowed: true, reason: 'ok', limitMinutes: 5, usedMinutes: 1.5, trial: true } };
+  const state = { adult: true, share: true, plus: false, admin: false, kineAi: { configured: true, allowed: true, reason: 'ok', limit: 5, used: 1 }, pro: { configured: true, allowed: true, reason: 'ok', limitMinutes: 5, usedMinutes: 1.5, trial: true } };
   const api = createKineApi({
     siteUrl: () => 'https://www.playkine.com',
     getToken: async () => 'token',

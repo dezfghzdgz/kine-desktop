@@ -1,21 +1,38 @@
-MIT License
+Kine – licence k software / Software licence
 
-Copyright (c) 2026 Kine
+Copyright (c) 2026 Kine. Všechna práva vyhrazena. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+ČESKY
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. Tento software – zdrojový kód, sestavené programy, grafika a texty v tomto
+   repozitáři – je chráněn autorským právem a patří projektu Kine.
+2. Bez předchozího písemného souhlasu je zakázáno software nebo jeho části
+   kopírovat, upravovat, šířit, prodávat, pronajímat, sublicencovat, vydávat
+   pod jiným jménem nebo z něj vytvářet odvozená díla.
+3. To, že je kód veřejně vidět, neznamená žádné povolení k jeho použití.
+4. Oficiální instalačky stažené z https://www.playkine.com smí každý používat
+   pro sebe podle podmínek služby Kine.
+5. Software se poskytuje „tak, jak je“, bez jakékoli záruky. Autor neodpovídá
+   za škody vzniklé jeho používáním, pokud to zákon dovoluje.
+6. Verze vydané dříve pod licencí MIT zůstávají pod licencí MIT. Tato licence
+   platí od verze 0.25.0.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Žádosti o svolení: kinesupport@gmail.com
+
+ENGLISH
+
+1. This software – the source code, built programs, graphics and texts in this
+   repository – is protected by copyright and belongs to the Kine project.
+2. Without prior written permission you may not copy, modify, distribute,
+   sell, rent, sublicense, republish under another name or create derivative
+   works from the software or any part of it.
+3. The code being publicly visible does not grant any permission to use it.
+4. Official installers downloaded from https://www.playkine.com may be used
+   by anyone for themselves under the Kine terms of service.
+5. The software is provided "as is", without warranty of any kind. To the
+   extent permitted by law, the author is not liable for any damages arising
+   from its use.
+6. Versions released earlier under the MIT licence remain under the MIT
+   licence. This licence applies from version 0.25.0.
+
+Permission requests: kinesupport@gmail.com

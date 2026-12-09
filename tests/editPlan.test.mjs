@@ -738,3 +738,53 @@ test('přidání cizího videa: co jde tak, jak je, co se přebalí a co se mus�
   assert.equal(importPlan('.mov', info), 'transcode');
 });
 
+
+// ---- efekty AI sestřihu (0.25.0): přiblížení, otřes, filtr, přechod -----------------------------
+
+test('efekty AI v úpravě: po výřezu a rychlosti, přechod na konci řetězu, roztmívačka zvuku', () => {
+  const plan = trimArgs('in.mp4', 'out.mp4', { start: 0, end: 6, mute: false, videoMbps: 20, webm: false, speed: 2, sourceFps: 30, sourceWidth: 1280, sourceHeight: 720, look: { zoom: 1.5, filter: 'bw', transition: 'fade' } });
+  assert.equal(plan.outputSeconds, 3);
+  const vf = plan.args[plan.args.indexOf('-vf') + 1];
+  assert.equal(vf, 'setpts=(PTS-STARTPTS)/2,fps=30,crop=w=trunc(iw/1.5/2)*2:h=trunc(ih/1.5/2)*2:x=(iw-ow)*0.5:y=(ih-oh)*0.5,scale=1280:720,hue=s=0,eq=contrast=1.12,fade=t=in:st=0:d=0.40');
+  assert.equal(plan.args[plan.args.indexOf('-af') + 1], 'atempo=2,afade=t=in:st=0:d=0.40');
+  // Na výšku: rozměr pro přiblížení je výřez 9:16.
+  const vert = trimArgs('in.mp4', 'out.mp4', { start: 0, end: 2, mute: true, videoMbps: 20, webm: false, sourceWidth: 1920, sourceHeight: 1080, vertical: 'center', look: { zoom: 1.2 } });
+  assert.match(vert.args[vert.args.indexOf('-vf') + 1], /scale=606:1080/);
+  // S překryvy: efekty na obraz hry před překryvy (štítek [vlk]).
+  const layered = trimArgs('in.mp4', 'out.mp4', { start: 0, end: 4, mute: false, videoMbps: 20, webm: false, speed: 1, sourceWidth: 1280, sourceHeight: 720, overlays: normalizeOverlays([{ kind: 'image', file: 'a.png', cx: 0.5, cy: 0.5, w: 0.2 }]), look: { shake: true, transition: 'flash' } });
+  const graph = layered.args[layered.args.indexOf('-filter_complex') + 1];
+  assert.match(graph, /\[vlk\]/);
+  assert.ok(graph.indexOf('[vlk]') < graph.indexOf('overlay'), 'efekty před překryvem');
+  assert.match(graph, /fade=t=in:st=0:d=0\.20:color=white/);
+  // Bez efektů beze změny.
+  const plain = trimArgs('in.mp4', 'out.mp4', { start: 0, end: 4, mute: true, videoMbps: 20, webm: false, look: {} });
+  assert.equal(plain.args.includes('-vf'), false);
+});
+
+test('efekty AI doopravdy: ffmpeg zvládne najetí, otřes, filtr i záblesk se zrychlením', { skip: !existsSync(FFMPEG) && 'ffmpeg-static chybí' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kine-fx-'));
+  const video = join(dir, 'in.mp4');
+  const run = (args) => execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...args], { stdio: 'pipe', timeout: 120000 });
+  run(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=4', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=4', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', video]);
+  const probe = (file) => {
+    try {
+      execFileSync(FFMPEG, ['-hide_banner', '-i', file], { stdio: 'pipe' });
+    } catch (e) {
+      return parseProbe(String(e.stderr ?? ''));
+    }
+    return parseProbe('');
+  };
+  for (const [name, look, speed, want] of [
+    ['push', { zoom: 1.4, push: true, focus: 'top', filter: 'cinematic', transition: 'flash' }, 2, 1.5],
+    ['shake', { shake: true, zoom: 1.2, filter: 'vintage', transition: 'fade' }, 0.5, 6],
+  ]) {
+    const out = join(dir, `${name}.mp4`);
+    const plan = trimArgs(video, out, { start: 0.5, end: 3.5, mute: false, videoMbps: 8, webm: false, speed, sourceFps: 30, sourceWidth: 640, sourceHeight: 360, look });
+    const args = plan.args.filter((x, i, arr) => !(x === '-progress' || arr[i - 1] === '-progress' || x === '-nostats'));
+    run(args.filter((x) => x !== '-y'));
+    const info = probe(out);
+    assert.ok(info.durationSeconds !== null && Math.abs(info.durationSeconds - want) < 0.35, `${name}: délka ${want} s (je ${info.durationSeconds})`);
+    assert.equal(info.width, 640, `${name}: rozměr zůstal`);
+    assert.equal(info.height, 360);
+  }
+});

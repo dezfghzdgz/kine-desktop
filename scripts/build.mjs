@@ -137,6 +137,7 @@ await build({
     aiEdit: 'src/shared/aiEdit.ts',
     kinePro: 'src/shared/kinePro.ts',
     aiProviders: 'src/shared/aiProviders.ts',
+    aiEffects: 'src/shared/aiEffects.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

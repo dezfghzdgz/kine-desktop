@@ -119,8 +119,9 @@ import { SubtitleStore } from './subtitleStore';
 import { AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, aiEndpoints, aiJudgePrompt, aiModelsFrom, aiModelsHeaders, aiProviderAnswer, aiProviderOf, aiProviderRequest, aiWatchPrompt, sanitizeAiRef, type AiModelInfo, type AiPart, type AiProviderId, type AiRef, type AiThinking } from '../shared/aiProviders';
+import { aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx } from '../shared/aiEffects';
 import { PRO_MAX_CHUNK_BYTES, PRO_PROXY, PRO_PROXY_SMALL, buildProSubtitleDoc, mergeProWatch, proChunks, proWatchFrom, type ProSpeaker, type ProWatch } from '../shared/kinePro';
-import { SUB_ENGINE, SUB_ENGINE_ACCURATE, SUB_ENGINE_GEMINI, buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subtitlesOutdated, type SubtitleDoc } from '../shared/subtitles';
+import { DEFAULT_SUB_STYLE, SUB_ENGINE, SUB_ENGINE_ACCURATE, SUB_ENGINE_GEMINI, buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subtitlesOutdated, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
 import { LIVE_QUALITIES, cleanLiveError, liveElapsed, liveErrorTextKey, looksLikeLiveThumbnail } from '../shared/live';
 import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, choiceSources, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type AudioChoice, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition, importPlan } from './editPlan';
@@ -3774,7 +3775,7 @@ class KineApp {
         if (made) doc = made;
       }
       // Řeč se jmény mluvčích a zvuky (smích, křik, střelba) věcně popsané - vtipná hláška z titulků by AI mátla.
-      infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc) });
+      infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc), ...(doc?.summary ? { summary: doc.summary } : {}) });
     }
     return infos;
   }
@@ -3829,7 +3830,7 @@ class KineApp {
    * dodá přesné časy řeči a pozná hráče podle mikrofonu. Výsledek se uloží jako titulky klipu;
    * ručně upravené titulky zůstanou, přibude jen popis dění.
    */
-  private async aiProWatch(c: Clip, index: number, total: number, watcher: ProWatcher): Promise<SubtitleDoc> {
+  private async aiProWatch(c: Clip, index: number, total: number, watcher: ProWatcher, opts: { force?: boolean; onPart?: (done: number, total: number) => void } = {}): Promise<SubtitleDoc> {
     const s = this.settings.get();
     // Jazyk řeči jen když ho hráč zadal; jinak ho Gemini pozná sama (jazyk appky by ji mohl svést k překladu).
     const wanted = speechLanguageOf(s.speechLanguage);
@@ -3845,6 +3846,7 @@ class KineApp {
       const chunk = queue.shift()!;
       const count = done + 1 + queue.length;
       this.broadcast('ai:progress', { stage: 'watch', index, total, part: done + 1, parts: count });
+      opts.onPart?.(done, count);
       let mp4 = await this.aiProProxy(c, chunk.start, chunk.seconds, false);
       if (mp4.length > PRO_MAX_CHUNK_BYTES) mp4 = await this.aiProProxy(c, chunk.start, chunk.seconds, true);
       if (mp4.length > PRO_MAX_CHUNK_BYTES) {
@@ -3887,7 +3889,7 @@ class KineApp {
       names: { me: this.auth.current()?.username || this.t('subsMe'), voice: (n) => this.t('subsVoiceN', { n }), others: this.t('subsOthers') },
     });
     log(`Kine AI Pro: ${basename(c.file)} - ${parts.length} kousků, ${built.lines.length} řádků, ${built.scenes?.length ?? 0} popisů dění, mluvčí ${built.speakers.length}${mic ? ', hráč podle mikrofonu' : ''}`);
-    if (prev?.edited) {
+    if (prev?.edited && !opts.force) {
       const kept: SubtitleDoc = { ...prev, ...(built.scenes ? { scenes: built.scenes } : {}), ...(built.events ? { events: built.events } : {}) };
       return this.subs.save(c.id, kept) ?? kept;
     }
@@ -3908,7 +3910,7 @@ class KineApp {
   async aiPreview(ids: string[]): Promise<string> {
     const infos = await this.aiClipInfos(ids, false);
     const s = this.settings.get();
-    const prompt = aiPrompt(infos, aiTargetOf(s.aiTargetSeconds), this.aiLanguageName(), aiInstructionsOf(s.aiInstructions));
+    const prompt = aiPrompt(infos, aiTargetOf(s.aiTargetSeconds), this.aiLanguageName(), aiInstructionsOf(s.aiInstructions), aiStyleOf(s.aiStyle));
     const main = this.aiOwnRef('main');
     const extras = [
       main && s.aiOwnFrames && AI_PROVIDERS[main.provider].images && !this.aiOwnRef('watch') ? '[+ downscaled still frames from the clips, each labelled with its time]' : '',
@@ -3957,7 +3959,7 @@ class KineApp {
       this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
       let answer: { plan: unknown };
       try {
-        answer = await this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, instructions, clips: infos.map((c) => ({ ...c, frames: frames.find((f) => f.id === c.id)?.frames ?? [] })) });
+        answer = await this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), clips: infos.map((c) => ({ ...c, frames: frames.find((f) => f.id === c.id)?.frames ?? [] })) });
       } catch (e) {
         if (e instanceof KineApiError) {
           log(`AI sestřih: Kine AI odpověděla ${e.status} ${e.code ?? ''}`);
@@ -3994,8 +3996,9 @@ class KineApp {
       this.broadcast('ai:progress', { stage: 'frames', index: 1, total: 1 });
       frames = await this.aiFrames(infos, AI_FRAME_BUDGET);
     }
-    const withFrames = aiOwnPrompt(infos, o.target, language, o.instructions, frames);
-    const textOnly = aiOwnPrompt(infos, o.target, language, o.instructions);
+    const style = aiStyleOf(s.aiStyle);
+    const withFrames = aiOwnPrompt(infos, o.target, language, o.instructions, frames, style);
+    const textOnly = aiOwnPrompt(infos, o.target, language, o.instructions, [], style);
     const promptFor = (ref: AiRef) => (AI_PROVIDERS[ref.provider].images && withFrames.frames > 0 ? withFrames : textOnly);
     const ask = async (ref: AiRef): Promise<AiPlan> => {
       const prompt = promptFor(ref);
@@ -4029,7 +4032,7 @@ class KineApp {
     }
     // Rozhodčí (hlavní AI, jinak záloha): přepis bez snímků + oba plány s čísly klipů.
     const number = new Map(infos.map((c, i) => [c.id, i + 1]));
-    const numbered = (p: AiPlan) => ({ title: p.title, cuts: p.cuts.map((c) => ({ clip: number.get(c.clip) ?? 0, start: c.start, end: c.end, note: c.note })) });
+    const numbered = (p: AiPlan) => ({ title: p.title, cuts: p.cuts.map((c) => ({ ...c, clip: number.get(c.clip) ?? 0 })) });
     const judgePrompt = aiJudgePrompt(textOnly.user, [numbered(planA), numbered(planB)], o.target, language);
     for (const judge of [main, fallback].filter((r): r is AiRef => !!r)) {
       try {
@@ -4224,10 +4227,14 @@ class KineApp {
 
   /** Plán (od AI nebo upravený hráčem) vystříhá a spojí do nového klipu. Všechno v počítači. */
   async aiRender(planRaw: unknown, opts: unknown): Promise<Clip> {
-    const o = (opts && typeof opts === 'object' ? opts : {}) as { subtitles?: unknown; watermark?: unknown };
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { subtitles?: unknown; watermark?: unknown; planAi?: unknown };
     const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
-    const plan = sanitizeAiPlan(planRaw, known, 'local');
+    const sourceRaw = (planRaw as { source?: unknown } | null)?.source;
+    const source = sourceRaw === 'kine' || sourceRaw === 'kinePro' || sourceRaw === 'own' ? sourceRaw : 'local';
+    const plan = sanitizeAiPlan(planRaw, known, source);
     if (!plan) throw new Error('ai-empty-plan');
+    // Původní návrh AI (před úpravami hráčem) - uloží se k sestřihu kvůli pozdějším úpravám a zlepšování AI.
+    const planAi = o.planAi ? sanitizeAiPlan(o.planAi, known, source) : null;
     const s = this.settings.get();
     const dir = this.settings.clipsDir();
     mkdirSync(dir, { recursive: true });
@@ -4270,13 +4277,20 @@ class KineApp {
         const single = plan.cuts.length === 1;
         const target = single ? out : join(tmp, `cut-${i}.mp4`);
         let subtitles: { dir: string; file: string } | null = null;
+        // Efekty střihu (shared/aiEffects): rychlost a vzhled pro ffmpeg, nápis do titulků.
+        const fx = sanitizeCutFx(cut);
+        const speed = fx.speed ?? 1;
+        const title = fxTitle(fx, cutOutputSeconds(cut));
+        const { speed: _speed, text: _text, ...look } = fx;
         // Klip, který už titulky v obraze má, je podruhé nedostane.
         const doc = o.subtitles !== false && !clip.subsBurned ? this.subs.get(clip.id) : null;
-        const shifted = doc ? shiftSubtitleDoc(doc, cut.start, cut.end, 1) : null;
-        if (shifted && shifted.lines.some((l) => l.text.trim() !== '') && (await ffmpegHasFilter('ass'))) {
-          writeFileSync(join(tmp, `cut-${i}.ass`), buildAss(shifted, { width: clip.width || 1920, height: clip.height || 1080, font: subtitleFont() }));
+        const shifted = doc ? shiftSubtitleDoc(doc, cut.start, cut.end, speed) : null;
+        const hasLines = !!shifted && shifted.lines.some((l) => l.text.trim() !== '');
+        if ((hasLines || title) && (await ffmpegHasFilter('ass'))) {
+          const assDoc: SubtitleDoc = hasLines && shifted ? shifted : { version: 1, language: s.lang, lines: [], speakers: [], style: { ...DEFAULT_SUB_STYLE }, burn: true };
+          writeFileSync(join(tmp, `cut-${i}.ass`), buildAss(assDoc, { width: clip.width || 1920, height: clip.height || 1080, font: subtitleFont(), titles: title ? [title] : [] }));
           subtitles = { dir: tmp, file: `cut-${i}.ass` };
-          burnedAny = true;
+          if (hasLines) burnedAny = true;
         }
         result = await trimClip(
           clip.file,
@@ -4288,7 +4302,8 @@ class KineApp {
             videoMbps: s.videoMbps,
             audio: 'mix',
             audioTracks: clip.audioTracks,
-            speed: 1,
+            speed,
+            look: Object.keys(look).length > 0 ? look : null,
             overlay: null,
             overlays: watermarkFor(clip),
             camera: this.cameraBakeFor(clip),
@@ -4320,6 +4335,7 @@ class KineApp {
         sessionId: sources[sources.length - 1].sessionId,
         subsBurned: burnedAny || undefined,
         upload: null,
+        aiProject: { plan, planAi, createdAt: now.toISOString() },
       };
       this.library.add(clip);
       progress(100);
@@ -4337,12 +4353,34 @@ class KineApp {
    * Titulky klipu z řeči: mikrofon = hráč, ostatní hlasy z chatu / herního zvuku rozdělené
    * podle otisku hlasu. Text se neupravuje. Výsledek se uloží ke klipu (subtitleStore).
    */
+  /**
+   * Přesné titulky přes Kine AI Pro: Gemini klip zhlédne i se zvukem (doslovný přepis, kdo mluví,
+   * hlasy hry pryč), počítač doladí časy. Stojí minuty Pro; ručně upravené titulky přepíše (hráč
+   * o to řekl tlačítkem). Průběh jde oknu jako u přepisu z počítače (subs:progress).
+   */
+  async generateSubtitlesPro(id: string): Promise<SubtitleDoc> {
+    const clip = this.library.get(id);
+    if (!clip) throw new Error('clip not found');
+    if (!this.auth.current()) throw new Error('ai-kine-pro-login');
+    this.aiProAbort = new AbortController();
+    try {
+      return await this.aiProWatch(clip, 1, 1, this.kineWatcher(), {
+        force: true,
+        onPart: (done, total) => this.broadcast('subs:progress', { id, percent: Math.round((done / Math.max(1, total)) * 90) }),
+      });
+    } finally {
+      this.aiProAbort = null;
+      this.broadcast('subs:progress', { id, percent: 100 });
+    }
+  }
+
   async generateSubtitles(id: string, opts: unknown): Promise<SubtitleDoc> {
     const clip = this.library.get(id);
     if (!clip) throw new Error('clip not found');
     const s = this.settings.get();
     const o = (opts && typeof opts === 'object' ? opts : {}) as { people?: unknown };
-    const people = Number.isFinite(Number(o.people)) && Number(o.people) > 0 ? Math.min(10, Math.floor(Number(o.people))) : null;
+    // 0 = mluvím jen já (řeč z ostatních stop se zahodí - bývá to hra), null = odhadnout.
+    const people = typeof o.people === 'number' && Number.isFinite(o.people) && o.people >= 0 ? Math.min(10, Math.floor(o.people)) : null;
     const wanted = speechLanguageOf(s.speechLanguage);
     let duration = clip.durationSeconds;
     if (!(duration > 0)) duration = (await probe(clip.file).catch(() => null))?.durationSeconds ?? 0;
@@ -5476,6 +5514,7 @@ class KineApp {
       if (typeof id === 'string') this.subs.remove(id);
     });
     ipc.handle('subs:generate', (_e, id: unknown, opts: unknown) => this.generateSubtitles(String(id ?? ''), opts));
+    ipc.handle('subs:generatePro', (_e, id: unknown) => this.generateSubtitlesPro(String(id ?? '')));
     ipc.handle('subs:cancel', () => {
       // Zavřené okno AI sestřihu: zastavit i Kine AI Pro (další kousky už se neposílají - stojí minuty).
       this.aiProAbort?.abort();

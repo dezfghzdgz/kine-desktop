@@ -131,6 +131,8 @@ export type PlayerOptions = {
   onSocialExport?: (clip: Clip, range: { start: number; end: number } | null) => void;
   /** Víc úhlů: klip kamaráda ze stejné chvíle na jedné časové ose (angles.ts). */
   onAngles?: (clip: Clip) => void;
+  /** AI sestřih: znovu otevřít jeho plán (střihy, titulky, efekty) - tlačítko jen u videí od AI. */
+  onAiProject?: (clip: Clip) => void;
   /** Zrušit rozjeté / čekající nahrávání klipu. */
   onCancelUpload?: (clip: Clip) => void;
   /** Rovnou otevřít úpravy (tlačítko Upravit na kartě). */
@@ -535,6 +537,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   }) as HTMLButtonElement;
   const uploadBtn = h('button', { class: 'small quiet player-upload', onclick: () => options.onUpload?.(clip) }) as HTMLButtonElement;
   const anglesBtn = h('button', { class: 'small quiet player-angles', title: t('anglesButtonHint'), onclick: () => { video.pause(); options.onAngles?.(clip); } }, icon('camera', 15), h('span', { class: 'lbl' }, t('anglesButton')));
+  const aiProjectBtn = h('button', { class: 'small quiet player-ai-project hidden', title: t('aiEditProjectHint'), onclick: () => { video.pause(); options.onAiProject?.(clip); } }, icon('sparkle', 15), h('span', { class: 'lbl' }, t('aiEditProject')));
   // Export na sítě: v úpravách s vybraným úsekem, jinak celý klip.
   const shareBtn = h(
     'button',
@@ -558,6 +561,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   ) as HTMLButtonElement;
   /** Hvězdička a Nahrát podle klipu (oblíbený? nahrává se / nahraný?). */
   function refreshHeadButtons() {
+    aiProjectBtn.classList.toggle('hidden', !clip.aiProject || !!clip.deletedAt);
     clear(favBtn);
     favBtn.append(icon(clip.favorite ? 'starFilled' : 'star', 15));
     favBtn.classList.toggle('on', !!clip.favorite);
@@ -606,6 +610,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
         options.onCopyLink ? copyBtn : null,
         options.onSocialExport ? shareBtn : null,
         options.onAngles ? anglesBtn : null,
+        options.onAiProject ? aiProjectBtn : null,
         edit ? editBtn : null,
         h('button', { class: 'small quiet player-open', title: t('playerOpenExternal'), 'aria-label': t('playerOpenExternal'), onclick: () => options.onOpenExternal(clip) }, icon('external', 15), h('span', { class: 'lbl' }, t('playerOpenExternal'))),
         h('button', { class: 'small quiet player-close', title: t('playerClose'), 'aria-label': t('playerClose'), onclick: () => close() }, icon('close', 16))

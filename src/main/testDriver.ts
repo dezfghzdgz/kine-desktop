@@ -3195,7 +3195,8 @@ export async function runTestDriver(kine: {
       };
       k.kineApi.aiEdit = async (body: any) => {
         edit = body;
-        return { plan: { title: 'AI edit kine', description: 'popis', hashtags: ['kine'], cuts: body.clips.slice(0, 2).map((c: any) => ({ clip: c.id, start: 0.5, end: 3, note: 'e2e' })) }, limit: 5, used: 2 };
+        // Efekty (0.25.0): první střih zrychlený, černobílý, se zábleskem a nápisem; druhý s pomalým najetím.
+        return { plan: { title: 'AI edit kine', description: 'popis', hashtags: ['kine'], cuts: body.clips.slice(0, 2).map((c: any, i: number) => ({ clip: c.id, start: 0.5, end: 3, note: 'e2e', ...(i === 0 ? { speed: 2, filter: 'bw', text: 'E2E', transition: 'flash' } : { zoom: 1.3, push: true }) })) }, limit: 5, used: 2 };
       };
       k.kineApi.aiSample = async (body: any) => {
         sample = body;
@@ -3244,7 +3245,10 @@ export async function runTestDriver(kine: {
         await sleep(900);
         const offered = await js(`(() => { const s = document.querySelector('.ai-dialog .ai-provider'); const o = s && s.querySelector('option[value="kine"]'); if (!o || o.disabled) return { ok: false, text: o ? o.textContent : null }; s.value = 'kine'; s.dispatchEvent(new Event('change')); return { ok: true, text: o.textContent }; })()`);
         await sleep(900);
-        const ready = await js(`(() => ({ box: !!document.querySelector('.ai-dialog .ai-kine .kine-ai-box'), go: !!document.querySelector('.ai-dialog .ai-go:not(:disabled)'), privacy: document.querySelector('.ai-dialog .ai-privacy')?.textContent ?? '' }))()`);
+        // Styl jedním klikem (Profi edit) - odejde na server s požadavkem.
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-style[data-style="pro"]'); if (b) b.click(); return !!b; })()`);
+        await sleep(300);
+        const ready = await js(`(() => ({ box: !!document.querySelector('.ai-dialog .ai-kine .kine-ai-box'), go: !!document.querySelector('.ai-dialog .ai-go:not(:disabled)'), privacy: document.querySelector('.ai-dialog .ai-privacy')?.textContent ?? '', badge: document.querySelector('.ai-dialog .ai-plan-badge')?.textContent ?? '', style: document.querySelector('.ai-dialog .ai-style.active')?.getAttribute('data-style') ?? '', prompt: !!document.querySelector('.ai-dialog .ai-prompt .ai-instructions'), about: !!document.querySelector('.ai-dialog details.ai-about .ai-privacy') }))()`);
         await shot(kw, 'settings-ai-kine');
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-go'); if (b) b.click(); return !!b; })()`);
         let planned: any = null;
@@ -3252,9 +3256,14 @@ export async function runTestDriver(kine: {
           await sleep(500);
           // Bez modelu řeči se appka zeptá - pokračovat bez něj.
           await js(`(() => { const b = document.querySelector('.ai-dialog .ai-skip'); if (b) b.click(); return !!b; })()`);
-          const p = await js(`(() => { const d = document.querySelector('.ai-dialog'); const cuts = d ? d.querySelectorAll('.ai-cut').length : 0; return cuts > 0 ? { cuts, title: d.querySelector('.ai-title')?.value ?? '', text: d.textContent ?? '' } : (d?.querySelector('.ai-error')?.textContent ? { error: d.querySelector('.ai-error').textContent } : null); })()`);
+          const p = await js(`(() => { const d = document.querySelector('.ai-dialog'); const cuts = d ? d.querySelectorAll('.ai-cut').length : 0; return cuts > 0 ? { cuts, title: d.querySelector('.ai-title')?.value ?? '', text: d.textContent ?? '', fx: d.querySelectorAll('.ai-cut-fx.has').length } : (d?.querySelector('.ai-error')?.textContent ? { error: d.querySelector('.ai-error').textContent } : null); })()`);
           if (p) planned = p;
         }
+        // Editor efektů prvního střihu: hodnoty od AI jdou přepnout.
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-cut-fx'); if (b) b.click(); return !!b; })()`);
+        await sleep(300);
+        const fxEdit = await js(`(() => { const e = document.querySelector('.ai-dialog .ai-fx-edit'); return e ? { speed: e.querySelector('.ai-fx-speed')?.value ?? '', filter: e.querySelector('.ai-fx-filter')?.value ?? '', transition: e.querySelector('.ai-fx-transition')?.value ?? '', text: e.querySelector('.ai-fx-text')?.value ?? '' } : null; })()`);
+        await shot(kw, 'settings-ai-kine-fx');
         const frames: any[] = edit ? edit.clips.flatMap((c: any) => c.frames ?? []) : [];
         const sent = edit ? { clips: edit.clips.length, frames: frames.length, jpegs: frames.every((f) => typeof f.jpeg === 'string' && f.jpeg.startsWith('/9j/') && f.jpeg.length > 500), times: frames.every((f) => typeof f.t === 'number'), language: edit.language, target: edit.targetSeconds, bytes: JSON.stringify(edit).length } : null;
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
@@ -3268,6 +3277,33 @@ export async function runTestDriver(kine: {
         await shot(kw, 'settings-ai-kine-done');
         await js(`(() => { const b = [...document.querySelectorAll('.ai-dialog .ai-actions button')][0]; if (b) b.click(); return !!b; })()`);
         for (let i = 0; i < 120 && !sample; i++) await sleep(500);
+        // Hotový AI sestřih jde otevřít znovu z přehrávače (plán i s efekty je uložený u videa).
+        const madeNow: any = made ? kine.library.get(made.id) : null;
+        let reopened: any = null;
+        if (made) {
+          await sleep(600);
+          await js(`(() => { const c = document.querySelector('.clips .clip[data-id="${made.id}"] .thumb'); if (c) { c.scrollIntoView({ block: 'center' }); c.click(); } return !!c; })()`);
+          await sleep(900);
+          const button = await js(`(() => { const b = document.querySelector('.player-head .player-ai-project:not(.hidden)'); if (b) b.click(); return !!b; })()`);
+          for (let i = 0; i < 20 && !reopened?.cuts; i++) {
+            await sleep(300);
+            reopened = await js(`(() => { const d = document.querySelector('.ai-dialog'); return d ? { cuts: d.querySelectorAll('.ai-cut').length, fx: d.querySelectorAll('.ai-cut-fx.has').length, redo: !!d.querySelector('.ai-redo-note'), title: d.querySelector('.ai-title')?.value ?? '' } : null; })()`);
+          }
+          reopened = { button, ...(reopened ?? {}) };
+          await shot(kw, 'settings-ai-reopen');
+          await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+          await sleep(500);
+          reopened.closed = await js(`!document.querySelector('.ai-dialog')`);
+        }
+        // Okno zavřené bez videa: výběr klipů se zruší (dřív zůstával).
+        await js(`(() => { const p = document.querySelector('.clips .clip[data-id="${freshA?.id}"] .pick'); if (p) p.click(); return !!p; })()`);
+        await sleep(400);
+        const selBefore = await js(`document.querySelectorAll('.clip.selected').length`);
+        await js(`(() => { const b = document.querySelector('.selection-bar .sel-ai-more'); if (b) b.click(); return !!b; })()`);
+        await sleep(700);
+        await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+        await sleep(500);
+        const selAfter = await js(`document.querySelectorAll('.clip.selected').length + (document.querySelector('.selection-bar .sel-ai') ? 100 : 0)`);
         // Smazání sdílených dat v Účtu: sdílení se vypne a appka řekne, kolik vzorků zmizelo.
         kine.openSettings('account');
         await sleep(900);
@@ -3277,16 +3313,20 @@ export async function runTestDriver(kine: {
         await sleep(700);
         const b3 = await box();
         result.kineAi = {
-          b0, b1, b2, b3, picked, offered, ready, planned: planned ? { cuts: planned.cuts, title: planned.title, error: planned.error, source: /picked by Kine AI/.test(planned.text ?? '') } : null, sent,
-          made: made ? `${made.durationSeconds} s` : null, rated,
+          b0, b1, b2, b3, picked, offered, ready, planned: planned ? { cuts: planned.cuts, title: planned.title, error: planned.error, source: /picked by Kine AI/.test(planned.text ?? ''), fx: planned.fx } : null, sent, style: edit?.style ?? null, fxEdit,
+          made: made ? `${made.durationSeconds} s` : null, project: madeNow?.aiProject ? { cuts: madeNow.aiProject.plan.cuts.length, speed: madeNow.aiProject.plan.cuts[0]?.speed ?? null, planAi: !!madeNow.aiProject.planAi } : null, reopened, selBefore, selAfter, rated,
           sample: sample ? { provider: sample.provider, rating: sample.rating, reasons: sample.reasons, planAi: sample.planAi?.cuts?.length ?? null, planFinal: sample.planFinal?.cuts?.length ?? null, clips: sample.clips?.length ?? null, video: sample.video, frames: sample.frames, appVersion: sample.appVersion } : null,
         };
         result.kineAiOk =
           b0.adult === false && b0.share === false && b0.shareDisabled === true && /18/.test(b0.status) && b0.privacy && b0.del &&
           b1.adult === true && b1.shareDisabled === false && b1.share === false &&
           b2.share === true && /ready/i.test(b2.status) && /1 of 5/.test(b2.status) &&
-          picked === 2 && offered.ok && ready.box && ready.go && /Kine server/.test(ready.privacy) &&
-          !!planned && planned.cuts === 2 && /picked by Kine AI/.test(planned.text ?? '') &&
+          picked === 2 && offered.ok && ready.box && ready.go && /Kine server/.test(ready.privacy) && /Free · 4\/5/.test(ready.badge) && ready.style === 'pro' && ready.prompt && ready.about && edit?.style === 'pro' &&
+          !!planned && planned.cuts === 2 && /picked by Kine AI/.test(planned.text ?? '') && planned.fx === 2 &&
+          !!fxEdit && fxEdit.speed === '2' && fxEdit.filter === 'bw' && fxEdit.transition === 'flash' && fxEdit.text === 'E2E' &&
+          !!madeNow?.aiProject && madeNow.aiProject.plan.cuts[0]?.speed === 2 && !!madeNow.aiProject.planAi && made.durationSeconds < 4.6 &&
+          !!reopened && reopened.button && reopened.cuts === 2 && reopened.fx === 2 && reopened.redo && reopened.closed &&
+          selBefore === 1 && selAfter === 0 &&
           !!sent && sent.clips === 2 && sent.frames >= 4 && sent.jpegs && sent.times && sent.target > 0 && sent.bytes < 3_800_000 &&
           !!made && made.durationSeconds > 3 && rated.feedback && rated.reasons === 7 && rated.active === 1 &&
           !!sample && sample.provider === 'kine' && sample.rating === -1 && sample.reasons.length === 1 && sample.planAi.cuts.length === 2 && sample.planFinal.cuts.length === 2 && sample.clips.length === 2 &&

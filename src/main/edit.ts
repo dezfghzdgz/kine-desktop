@@ -54,6 +54,8 @@ export type TrimOptions = {
   low?: boolean;
   /** Titulky k vypálení: soubor ASS `file` ve složce `dir` (ffmpeg poběží v ní). */
   subtitles?: { dir: string; file: string } | null;
+  /** Efekty AI sestřihu (přiblížení, otřes, filtr, přechod) - shared/aiEffects. */
+  look?: import('../shared/aiEffects').AiCutFx | null;
 };
 
 export type TrimResult = { file: string; durationSeconds: number; sizeBytes: number; width: number | null; height: number | null; audioTracks?: AudioTrackKind[] | null };
@@ -118,8 +120,9 @@ export async function trimClip(input: string, output: string, options: TrimOptio
   const overlays = options.overlays ?? [];
   // Po změně rychlosti se výsledek srovná na snímkovou frekvenci zdroje (zrychlení by ze 60 fps udělalo 120);
   // s překryvy je potřeba znát rozměr obrazu (velikost překryvů).
-  const info = speed !== 1 || overlays.length > 0 || options.camera || options.pip ? await probe(input).catch(() => null) : null;
-  const sourceFps = speed !== 1 ? info?.fps ?? null : null;
+  const hasLook = !!options.look && Object.keys(options.look).length > 0;
+  const info = speed !== 1 || overlays.length > 0 || options.camera || options.pip || hasLook ? await probe(input).catch(() => null) : null;
+  const sourceFps = speed !== 1 || hasLook ? info?.fps ?? null : null;
   const plan = trimArgs(input, output, {
     start: options.start,
     end: options.end,
@@ -140,6 +143,7 @@ export async function trimClip(input: string, output: string, options: TrimOptio
     fadeIn: options.fadeIn,
     fadeOut: options.fadeOut,
     subtitles: options.subtitles?.file ?? null,
+    look: hasLook ? options.look : null,
     sourceWidth: info?.width ?? null,
     sourceHeight: info?.height ?? null,
     webm: /\.webm$/i.test(output),

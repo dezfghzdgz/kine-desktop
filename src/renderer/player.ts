@@ -788,6 +788,10 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     end = duration;
     confirmReplace = false;
     if (editing) toggleEdit(false);
+    // Rychlost přehrávání patří ke klipu, na který se hráč dívá - další klip hraje zase normálně (1×).
+    viewRate = 1;
+    applyRate();
+    toggleRateMenu(false);
     titleEl.textContent = clip.title;
     titleEl.title = clip.title;
     showCopy();

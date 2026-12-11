@@ -1588,4 +1588,10 @@ export const pl: Record<Key, string> = {
   aiSfx_bass: 'Bas',
   aiSfx_buzzer: 'Brzęczyk (fail)',
   aiSfx_scratch: 'Zgrzyt płyty',
+  kineAiTimeout: 'Kine AI nie zdążyła – za dużo naraz (długie klipy, dużo klatek). Aplikacja spróbowała już ponownie z mniejszym zadaniem; wybierz mniej klipów lub krótszą długość.',
+  kineAiProviderBusy: 'Dostawca AI (Google Gemini) jest teraz przeciążony albo skończył się limit jego klucza. Spróbuj za kilka minut.',
+  toastClipCooldown: 'Klip już się zapisuje – następny liczy się dopiero po {seconds} s',
+  clipCooldown: 'Przerwa między klipami',
+  clipCooldownOff: 'Wyłączone (każde naciśnięcie = klip)',
+  clipCooldownHint: 'Drugie naciśnięcie zaraz po pierwszym (podwójne naciśnięcie, klawisz i pad, automatyczny klip w tej samej chwili) nie zapisze tego samego klipu dwa razy.',
 };

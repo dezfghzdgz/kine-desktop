@@ -63,6 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   storageLimitGb: 0,
   batterySaver: true,
   clipSeconds: 30,
+  clipCooldownSeconds: 3,
   maxHeight: 1080,
   fps: 60,
   codec: 'auto',
@@ -152,6 +153,8 @@ export const DEFAULT_SETTINGS: Settings = {
 export const CLIP_SECONDS_OPTIONS = [15, 30, 60, 90, 120] as const;
 export const CLIP_SECONDS_MIN = 5;
 export const CLIP_SECONDS_MAX = 300;
+/** Nabízené pauzy mezi klipy (s); 0 = vypnuto (každý stisk = klip). */
+export const CLIP_COOLDOWNS = [0, 2, 3, 5, 10, 15] as const;
 
 function oneOf<T extends string | number>(value: unknown, allowed: readonly T[], fallback: T): T {
   return (allowed as readonly unknown[]).includes(value) ? (value as T) : fallback;
@@ -263,6 +266,7 @@ export function sanitizeSettings(input: unknown): Settings {
     clipSound: bool(raw.clipSound, d.clipSound),
     storageLimitGb: oneOf(Number(raw.storageLimitGb), STORAGE_LIMITS_GB, 0),
     batterySaver: bool(raw.batterySaver, d.batterySaver),
+    clipCooldownSeconds: CLIP_COOLDOWNS.includes(Number(raw.clipCooldownSeconds) as (typeof CLIP_COOLDOWNS)[number]) ? Number(raw.clipCooldownSeconds) : d.clipCooldownSeconds,
     clipSeconds: Number.isFinite(clipSeconds)
       ? Math.min(CLIP_SECONDS_MAX, Math.max(CLIP_SECONDS_MIN, Math.round(clipSeconds)))
       : d.clipSeconds,

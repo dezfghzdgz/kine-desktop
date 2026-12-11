@@ -215,7 +215,7 @@ export function createSubsPane(deps: {
       busy = null;
       const raw = e instanceof Error ? e.message : String(e);
       const code = /ai-kine-pro-([a-z0-9-]+)/.exec(raw)?.[1];
-      const key: Key | null = !code ? null : code === 'plus' ? 'kineProPlus' : code === 'quota' ? 'kineProQuota' : code === 'consent' ? 'kineProNeedShare' : code === 'busy' || code === 'rate' ? 'kineProBusy' : code === 'login' || code === '401' ? 'kineAiLogin' : code === 'adult' ? 'kineAiNeedAdult' : 'kineAiFailed';
+      const key: Key | null = !code ? null : code === 'plus' ? 'kineProPlus' : code === 'quota' ? 'kineProQuota' : code === 'consent' ? 'kineProNeedShare' : code === 'busy' || code === 'rate' ? 'kineProBusy' : code === 'login' || code === '401' ? 'kineAiLogin' : code === 'adult' ? 'kineAiNeedAdult' : code === 'ai-timeout' ? 'kineAiTimeout' : code === 'ai-busy' ? 'kineAiProviderBusy' : 'kineAiFailed';
       error = /cancelled/.test(raw) ? '' : key ? t(key, { limit: pro?.limitMinutes ?? 0, plan: t('planClips') }) : t('subsFailed', { message: errorText(e, t).slice(0, 200) });
       if (clip?.id === id) render();
     }

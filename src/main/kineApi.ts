@@ -324,12 +324,13 @@ export function createKineApi(deps: {
       return { ...kineAiStateFrom(data), deleted: Number.isFinite(Number(data?.deleted)) ? Math.max(0, Math.round(Number(data.deleted))) : 0 };
     },
     async aiEdit(body, signal) {
-      const data = await post('/api/desktop/ai-edit', body, 75000, signal);
+      // Server má na plán až 2 minuty (velký sestřih s efekty) - appka čeká o chvilku déle.
+      const data = await post('/api/desktop/ai-edit', body, 140000, signal);
       return { plan: data?.plan ?? null, limit: Number(data?.limit) || 0, used: Number(data?.used) || 0 };
     },
     async aiWatch(body, signal) {
-      // Server má na odpověď Gemini 60 s; nahrání pár MB k tomu.
-      const data = await post('/api/desktop/ai-watch', body, 90000, signal);
+      // Server má na odpověď Gemini až 2 minuty; nahrání pár MB k tomu.
+      const data = await post('/api/desktop/ai-watch', body, 140000, signal);
       const pro = data?.pro ?? {};
       return {
         watch: data?.watch ?? null,

@@ -362,6 +362,18 @@ if (!app.isDefaultProtocolClient('kine')) {
 /** Kdo "zhlédne" kousek videa (Kine AI Pro na serveru, nebo vlastní AI hráče): vrací poznámky jako cizí data. */
 type ProWatcher = (body: { language: string | null; title: string; game: string | null; offset: number; seconds: number; index: number; total: number; speakers: { id: string; kind: string; description: string }[]; video: string }, signal: AbortSignal) => Promise<unknown>;
 
+
+/**
+ * Kód chyby od serveru Kine AI pro okno: kód ze serveru, a když ho odpověď nemá - Vercel funkci
+ * ukončil po čase (504) nebo appka nedočkala - "ai-timeout"; jinak HTTP stav.
+ */
+function kineErrorCode(e: KineApiError): string {
+  if (e.code) return e.code;
+  if (e.status === 504 || e.status === 408) return 'ai-timeout';
+  if (e.status === 429 || e.status === 503) return 'ai-busy';
+  return String(e.status);
+}
+
 class KineApp {
   settings!: SettingsStore;
   library!: ClipLibrary;
@@ -2330,9 +2342,20 @@ class KineApp {
    * série, třeba "Triple kill"). Klipy se řadí za sebe - dva rychlé stisky
    * = dva klipy. Automatický klip bez běžícího zásobníku se tiše vynechá.
    */
+  /** Kdy naposledy vznikl klip (pauza mezi klipy - viz onClipHotkey). */
+  private lastClipPress = 0;
   onClipHotkey(opts: { auto?: boolean; label?: string; voice?: VoicePhrase; test?: boolean } = {}): Promise<Clip | null> {
     // Čas stisku (klipy se řadí za sebe - značka v nahrávce patří ke stisku, ne k chvíli, kdy na klip přijde řada).
     const pressedAt = Date.now();
+    // Pauza mezi klipy: druhý stisk hned po prvním (dvojitý stisk, klávesa + ovladač, automatický klip
+    // ve stejnou chvíli) by uložil skoro stejný klip znovu - nepočítá se.
+    const cooldown = this.settings.get().clipCooldownSeconds;
+    if (!opts.test && cooldown > 0 && this.capture.state === 'on' && pressedAt - this.lastClipPress < cooldown * 1000) {
+      log(`klip: další stisk ${pressedAt - this.lastClipPress} ms po předchozím - vynechán (pauza mezi klipy ${cooldown} s)`);
+      if (!opts.auto) void this.toast.show(this.t('toastClipCooldown', { seconds: cooldown }), 'warn', { sound: false });
+      return Promise.resolve(null);
+    }
+    if (this.capture.state === 'on' && !opts.test) this.lastClipPress = pressedAt;
     // Okénko a zvuk HNED při stisku ("Ukládám klip…") - dřív přišly až s hotovým souborem, i za 10 s.
     // Výsledek (uloženo / chyba) pak jen přepíše totéž okénko.
     let pending: ToastHandle | null = null;
@@ -3806,8 +3829,8 @@ class KineApp {
       } catch (e) {
         if (signal.aborted) throw new Error('cancelled');
         if (e instanceof KineApiError) {
-          log(`Kine AI Pro: server odpověděl ${e.status} ${e.code ?? ''}`);
-          throw new Error(`ai-kine-pro-${e.code ?? e.status}`);
+          log(`Kine AI Pro: server odpověděl ${e.status} ${e.code ?? ''} (${e.message.slice(0, 120)})`);
+          throw new Error(`ai-kine-pro-${kineErrorCode(e)}`);
         }
         throw new Error(`ai-unreachable: ${(e as Error).message.slice(0, 120)}`);
       }
@@ -3842,6 +3865,8 @@ class KineApp {
     const abort = this.aiProAbort ?? new AbortController();
     let speakers: ProSpeaker[] = [];
     let done = 0;
+    /** Kousky, které už se jednou zkoušely znovu (podle začátku a délky). */
+    const retried = new Map<string, number>();
     while (queue.length > 0) {
       if (abort.signal.aborted) throw new Error('cancelled');
       const chunk = queue.shift()!;
@@ -3858,7 +3883,27 @@ class KineApp {
         continue;
       }
       if (abort.signal.aborted) throw new Error('cancelled');
-      const answer = await watcher({ language: expected, title: c.title, game: c.game ?? null, offset: chunk.start, seconds: chunk.seconds, index: done + 1, total: count, speakers, video: mp4.toString('base64') }, abort.signal);
+      let answer: unknown;
+      try {
+        answer = await watcher({ language: expected, title: c.title, game: c.game ?? null, offset: chunk.start, seconds: chunk.seconds, index: done + 1, total: count, speakers, video: mp4.toString('base64') }, abort.signal);
+      } catch (e) {
+        // AI nestihla / je přetížená / neodpověděla: dlouhý kousek napůl (kratší stihne), krátký jednou znovu.
+        const message = (e as Error).message;
+        const transient = /ai-kine-pro-(ai-timeout|ai-busy|ai-failed)|ai-unreachable/.test(message);
+        const key = `${chunk.start}|${chunk.seconds}`;
+        if (!transient || abort.signal.aborted || (retried.get(key) ?? 0) >= 1) throw e;
+        retried.set(key, (retried.get(key) ?? 0) + 1);
+        if (chunk.seconds >= 40 && !/ai-busy/.test(message)) {
+          const half = Math.round((chunk.seconds / 2) * 100) / 100;
+          log(`Kine AI Pro: kousek ${Math.round(chunk.seconds)} s neprošel (${message.slice(0, 60)}) - zkouším ho napůl`);
+          queue.unshift({ start: chunk.start, seconds: half }, { start: Math.round((chunk.start + half) * 100) / 100, seconds: Math.round((chunk.seconds - half) * 100) / 100 });
+        } else {
+          log(`Kine AI Pro: kousek neprošel (${message.slice(0, 60)}) - zkouším znovu`);
+          await new Promise((r) => setTimeout(r, /ai-busy/.test(message) ? 5000 : 2000));
+          queue.unshift(chunk);
+        }
+        continue;
+      }
       const watch = proWatchFrom(answer, chunk.seconds);
       if (watch) {
         parts.push({ offset: chunk.start, watch });
@@ -3971,16 +4016,27 @@ class KineApp {
         this.lastAiFrames = frames;
       }
       this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
-      let answer: { plan: unknown };
-      try {
-        answer = await this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, frames: frames.find((f) => f.id === c.id)?.frames ?? [] })) });
-      } catch (e) {
-        if (e instanceof KineApiError) {
-          log(`AI sestřih: Kine AI odpověděla ${e.status} ${e.code ?? ''}`);
-          throw new Error(`ai-kine-${e.code ?? e.status}`);
+      let answer: { plan: unknown } | null = null;
+      const ask = (useFrames: typeof frames) => this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
+      for (let attempt = 0; attempt < 2 && !answer; attempt++) {
+        try {
+          // Druhý pokus (AI nestihla / neodpověděla): s polovinou snímků - kratší zadání stihne dřív.
+          answer = await ask(attempt === 0 ? frames : frames.map((f) => ({ id: f.id, frames: f.frames.filter((_, i) => i % 2 === 0) })));
+        } catch (e) {
+          if (e instanceof KineApiError) {
+            const code = kineErrorCode(e);
+            log(`AI sestřih: Kine AI odpověděla ${e.status} ${code} (${e.message.slice(0, 120)})`);
+            if (attempt === 0 && (code === 'ai-timeout' || code === 'ai-failed' || code === 'ai-busy')) {
+              log('AI sestřih: zkouším Kine AI znovu');
+              await new Promise((r) => setTimeout(r, code === 'ai-busy' ? 5000 : 1500));
+              continue;
+            }
+            throw new Error(`ai-kine-${code}`);
+          }
+          throw new Error(`ai-unreachable: ${(e as Error).message.slice(0, 120)}`);
         }
-        throw new Error(`ai-unreachable: ${(e as Error).message.slice(0, 120)}`);
       }
+      if (!answer) throw new Error('ai-kine-ai-failed');
       const plan = sanitizeAiPlan(answer.plan, infos, pro ? 'kinePro' : 'kine');
       if (!plan) throw new Error('ai-bad-answer');
       if (!plan.title) plan.title = title;

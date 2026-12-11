@@ -1588,4 +1588,10 @@ export const sk: Record<Key, string> = {
   aiSfx_bass: 'Basy',
   aiSfx_buzzer: 'Bzučiak (fail)',
   aiSfx_scratch: 'Škrípnutie platne',
+  kineAiTimeout: 'Kine AI to nestihla včas – bolo toho na ňu priveľa (dlhé klipy, veľa záberov). Appka to už skúsila znova s menším zadaním; vyber menej klipov alebo kratšiu dĺžku.',
+  kineAiProviderBusy: 'Poskytovateľ AI (Google Gemini) je teraz preťažený, alebo došiel limit jeho kľúča. Skús to o pár minút.',
+  toastClipCooldown: 'Klip sa už ukladá – ďalší sa počíta až o {seconds} s',
+  clipCooldown: 'Pauza medzi klipmi',
+  clipCooldownOff: 'Vypnuté (každé stlačenie = klip)',
+  clipCooldownHint: 'Druhé stlačenie hneď po prvom (dvojité stlačenie, klávesa aj ovládač, automatický klip v rovnakej chvíli) neuloží ten istý klip dvakrát.',
 };

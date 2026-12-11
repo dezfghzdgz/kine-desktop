@@ -317,3 +317,11 @@ test('AI sestřih: styl (Profi, TikTok...) jen ze seznamu, jinak Auto', () => {
   assert.equal(sanitizeSettings({ aiStyle: 'hollywood' }).aiStyle, 'auto');
   assert.equal(sanitizeSettings({}).aiStyle, 'auto');
 });
+
+test('pauza mezi klipy: výchozí 3 s, jen nabízené hodnoty, 0 = vypnuto', () => {
+  assert.equal(DEFAULT_SETTINGS.clipCooldownSeconds, 3);
+  assert.equal(sanitizeSettings({ clipCooldownSeconds: 0 }).clipCooldownSeconds, 0);
+  assert.equal(sanitizeSettings({ clipCooldownSeconds: 10 }).clipCooldownSeconds, 10);
+  assert.equal(sanitizeSettings({ clipCooldownSeconds: 7 }).clipCooldownSeconds, 3);
+  assert.equal(sanitizeSettings({ clipCooldownSeconds: 'x' }).clipCooldownSeconds, 3);
+});

@@ -251,6 +251,8 @@ export function openAiEdit(deps: {
         : proCode === 'update-required' ? 'kineAiUpdate'
         : proCode === 'too-large' ? 'kineProTooLarge'
         : proCode === 'ai-bad-answer' ? 'aiErrorAnswer'
+        : proCode === 'ai-timeout' ? 'kineAiTimeout'
+        : proCode === 'ai-busy' ? 'kineAiProviderBusy'
         : 'kineAiFailed';
       return t(key, { limit: kine?.state?.pro?.limitMinutes ?? 0, plan: t('planClips') });
     }
@@ -265,6 +267,8 @@ export function openAiEdit(deps: {
         : kineCode === 'not-configured' || kineCode === 'not-ready' ? 'kineAiNotReady'
         : kineCode === 'update-required' ? 'kineAiUpdate'
         : kineCode === 'ai-bad-answer' ? 'aiErrorAnswer'
+        : kineCode === 'ai-timeout' ? 'kineAiTimeout'
+        : kineCode === 'ai-busy' ? 'kineAiProviderBusy'
         : 'kineAiFailed';
       return t(key, { limit: kine?.state?.kineAi.limit ?? 0, plan: t('planClips') });
     }

@@ -1588,4 +1588,10 @@ export const de: Record<Key, string> = {
   aiSfx_bass: 'Bass-Drop',
   aiSfx_buzzer: 'Summer (Fail)',
   aiSfx_scratch: 'Platten-Scratch',
+  kineAiTimeout: 'Kine AI wurde nicht rechtzeitig fertig – zu viel auf einmal (lange Clips, viele Bilder). Die App hat es schon mit weniger versucht; wähle weniger Clips oder eine kürzere Länge.',
+  kineAiProviderBusy: 'Der KI-Anbieter (Google Gemini) ist gerade überlastet, oder das Kontingent seines Schlüssels ist aufgebraucht. Versuch es in ein paar Minuten.',
+  toastClipCooldown: 'Clip wird schon gespeichert – der nächste zählt erst nach {seconds} s',
+  clipCooldown: 'Pause zwischen Clips',
+  clipCooldownOff: 'Aus (jeder Druck = Clip)',
+  clipCooldownHint: 'Ein zweiter Druck direkt nach dem ersten (Doppeldruck, Taste und Controller, automatischer Clip im selben Moment) speichert denselben Clip nicht zweimal.',
 };

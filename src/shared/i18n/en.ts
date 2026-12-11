@@ -1603,6 +1603,12 @@ export const en = {
   aiSfx_bass: 'Bass drop',
   aiSfx_buzzer: 'Buzzer (fail)',
   aiSfx_scratch: 'Record scratch',
+  kineAiTimeout: 'Kine AI did not finish in time – too much at once (long clips, many frames). The app already tried again with less; pick fewer clips or a shorter length.',
+  kineAiProviderBusy: 'The AI provider (Google Gemini) is overloaded right now, or its key ran out of quota. Try again in a few minutes.',
+  toastClipCooldown: 'Clip already saved – the next one counts after {seconds} s',
+  clipCooldown: 'Pause between clips',
+  clipCooldownOff: 'Off (every press = clip)',
+  clipCooldownHint: 'A second press right after the first (double press, key and controller, automatic clip at the same moment) does not save the same clip twice.',
 } as const;
 
 export type Key = keyof typeof en;

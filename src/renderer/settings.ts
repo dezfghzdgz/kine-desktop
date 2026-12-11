@@ -3,7 +3,7 @@ import type { AppNotice, AudioDevice, AudioLevels, Clip, DisplayInfo, GameSource
 import { CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, TRASH_DAYS, VISIBILITIES } from '../shared/types';
 import { LANG_NAMES, makeT, type Key } from '../shared/i18n';
 import { HotkeyRecorder, formatHotkey, hotkeyLabel } from '../shared/hotkeys';
-import { DISCORD_FILE_MAX_BYTES, isDiscordWebhook, suggestedMbps } from '../shared/settingsSchema';
+import { CLIP_COOLDOWNS, DISCORD_FILE_MAX_BYTES, isDiscordWebhook, suggestedMbps } from '../shared/settingsSchema';
 import { applyBrandColor, clipOptionsFor, clipsPlusActive, maxClipSecondsFor } from '../shared/plan';
 import { performanceProfile } from '../shared/performance';
 import { clear, clipMeta, errorText, fileUrl, formatBytes, formatDate, formatDuration, h, isPortrait, thumbImages } from './ui';
@@ -2796,6 +2796,16 @@ function hotkeysPanel(win: boolean) {
         icon: 'timer',
         help: t('clipSecondsHint') + ' ' + (clipsPlus() ? t('clipSecondsPlusHint', { max: limit }) : t('clipSecondsFreeHint', { max: limit })),
       }
+    ),
+    // Pauza mezi klipy: dvojitý stisk (nebo klávesa + automatický klip) nevytvoří dva skoro stejné klipy.
+    field(
+      t('clipCooldown'),
+      h(
+        'select',
+        { class: 'clip-cooldown', style: 'width:auto', 'aria-label': t('clipCooldown'), onchange: (e: Event) => update({ clipCooldownSeconds: Number((e.target as HTMLSelectElement).value) }) },
+        ...CLIP_COOLDOWNS.map((n) => h('option', { value: String(n), selected: n === settings.clipCooldownSeconds }, n === 0 ? t('clipCooldownOff') : `${n} s`))
+      ),
+      { id: 'clipCooldown', icon: 'timer', help: t('clipCooldownHint') }
     )
   );
 }

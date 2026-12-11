@@ -196,6 +196,11 @@ export type Settings = {
   batterySaver: boolean;
   /** Kolik sekund zpět klip sahá. */
   clipSeconds: number;
+  /**
+   * Pauza mezi klipy (s): další stisk zkratky (nebo automatický klip) dřív než za tolik vteřin
+   * od posledního se nepočítá - jinak vznikaly dva skoro stejné klipy (dvojitý stisk). 0 = vypnuto.
+   */
+  clipCooldownSeconds: number;
   /** Výška obrazu: 0 = jako obrazovka. */
   maxHeight: 0 | 720 | 1080 | 1440;
   fps: 30 | 60;

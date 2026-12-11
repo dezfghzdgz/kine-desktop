@@ -59,7 +59,8 @@ export async function runTestDriver(kine: {
     // Režim appky určuje varianta (Kine do PC / Kine Clipper), tady se nenastavuje.
     const clipperApp = (kine as any).variant === 'clipper';
     result.variant = clipperApp ? 'clipper' : 'full';
-    kine.settings.update({ detection: 'always', clipSeconds, onboarded: true, toast: true, afterGame: 'review' });
+    // Pauza mezi klipy vypnutá - zkouška dělá klipy rychle za sebou schválně (pauzu zkouší zvlášť níž).
+    kine.settings.update({ detection: 'always', clipSeconds, onboarded: true, toast: true, afterGame: 'review', clipCooldownSeconds: 0 });
     // KINE_TEST_FAKE_AUDIO=mix: hlasitost mikrofonu 50 % -> při uložení klipu jde mikrofon přes filtr hlasitosti v ffmpeg.
     if (process.env.KINE_TEST_FAKE_AUDIO === 'mix') kine.settings.update({ micGain: 0.5 });
 
@@ -245,6 +246,22 @@ export async function runTestDriver(kine: {
     result.clip2 = clip2;
     result.captureStateAfter = kine.capture.state;
     result.libraryCount = kine.library.list().length;
+    // Pauza mezi klipy (0.26.1): dva stisky hned po sobě = jeden klip; po pauze zase klip.
+    {
+      kine.settings.update({ clipCooldownSeconds: 3 });
+      await sleep(3200);
+      const before = kine.library.list().length;
+      const [a, b] = await Promise.all([kine.onClipHotkey(), kine.onClipHotkey()]);
+      const added = kine.library.list().length - before;
+      kine.settings.update({ clipCooldownSeconds: 0 });
+      result.clipCooldown = { first: !!a, second: b === null, added };
+      result.clipCooldownOk = !!a && b === null && added === 1;
+      for (const c of [a, b]) if (c?.id) {
+        (kine as any).library.remove(c.id);
+        (kine as any).library.purge(c.id);
+      }
+      result.libraryCountAfterCooldown = kine.library.list().length;
+    }
 
     if (clip1) {
       kine.openReview(clip1.sessionId);
@@ -1126,8 +1143,12 @@ export async function runTestDriver(kine: {
           await shot(win, 'settings-clips-player-tools-fullscreen');
           await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, cancelable: true }))`, true);
           await sleep(900);
-          result.playerSpeed = { r0, menu, r1, r2, full };
-          result.playerSpeedOk = r0.rate === 1 && r0.label === '1×' && menu === 7 && r1.rate === 0.5 && r2.rate === 0.75 && full.full && full.tools && (full.label === '0.75×' || full.label === '0,75×');
+          // Jiný klip (šipka vedle videa): rychlost zase 1× (0.26.1 - dřív zůstávala z předchozího klipu).
+          const navigated = await win.webContents.executeJavaScript(`(() => { const n = document.querySelector('.player-nav.next'); if (!n || n.disabled || n.classList.contains('hidden')) { const p = document.querySelector('.player-nav.prev'); if (!p || p.disabled || p.classList.contains('hidden')) return false; p.click(); return true; } n.click(); return true; })()`);
+          await sleep(900);
+          const r3 = await rate();
+          result.playerSpeed = { r0, menu, r1, r2, full, navigated, r3 };
+          result.playerSpeedOk = r0.rate === 1 && r0.label === '1×' && menu === 7 && r1.rate === 0.5 && r2.rate === 0.75 && full.full && full.tools && (full.label === '0.75×' || full.label === '0,75×') && (!navigated || (r3.rate === 1 && r3.label === '1×'));
           await win.webContents.executeJavaScript(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
           await sleep(300);
           // Hlasový chat jako čtvrtá stopa (0.17.0): tlačítko Chat, vypnutí = hra + mikrofon bez chatu -
@@ -3204,8 +3225,16 @@ export async function runTestDriver(kine: {
         fake.share = false;
         return { ...stateOf(), deleted: 2 };
       };
+      // 0.26.1: první pokus "nestihla včas" - appka to zkusí znovu sama, s polovinou snímků.
+      let editCalls = 0;
+      const editFrames: number[] = [];
       k.kineApi.aiEdit = async (body: any) => {
-        edit = body;
+        editCalls++;
+        editFrames.push(body.clips.reduce((n: number, c: any) => n + (c.frames?.length ?? 0), 0));
+        if (editCalls === 1) {
+          edit = body;
+          throw new KineApiError('AI nestihla odpovědět včas.', 502, false, 'ai-timeout');
+        }
         // Efekty (0.25.0): první střih zrychlený, černobílý, se zábleskem a nápisem; druhý s pomalým najetím.
         // 0.26.0: zvuky, efekty ve scéně a zastavený snímek s dokreslením.
         return {
@@ -3358,6 +3387,7 @@ export async function runTestDriver(kine: {
         const b3 = await box();
         result.kineAi = {
           b0, b1, b2, b3, picked, offered, ready, planned: planned ? { cuts: planned.cuts, title: planned.title, error: planned.error, source: /picked by Kine AI/.test(planned.text ?? ''), fx: planned.fx, times: planned.times, music: planned.music, bpm: planned.bpm } : null, sent, style: edit?.style ?? null, fxEdit, musicPicked, musicSent: typeof edit?.music === 'string' ? edit.music.slice(0, 120) : null, placed, drawCalls, audio: madeInfo?.hasAudio ?? null,
+          retry: { calls: editCalls, frames: editFrames },
           made: made ? `${made.durationSeconds} s` : null, project: madeNow?.aiProject ? { cuts: madeNow.aiProject.plan.cuts.length, speed: madeNow.aiProject.plan.cuts[0]?.speed ?? null, planAi: !!madeNow.aiProject.planAi } : null, reopened, selBefore, selAfter, rated,
           sample: sample ? { provider: sample.provider, rating: sample.rating, reasons: sample.reasons, planAi: sample.planAi?.cuts?.length ?? null, planFinal: sample.planFinal?.cuts?.length ?? null, clips: sample.clips?.length ?? null, video: sample.video, frames: sample.frames, appVersion: sample.appVersion } : null,
         };
@@ -3365,6 +3395,7 @@ export async function runTestDriver(kine: {
           b0.adult === false && b0.share === false && b0.shareDisabled === true && /18/.test(b0.status) && b0.privacy && b0.del &&
           b1.adult === true && b1.shareDisabled === false && b1.share === false &&
           b2.share === true && /ready/i.test(b2.status) && /1 of 5/.test(b2.status) &&
+          editCalls === 2 && editFrames[1] > 0 && editFrames[1] < editFrames[0] &&
           picked === 2 && offered.ok && ready.box && ready.go && /Kine server/.test(ready.privacy) && /Free · 4\/5/.test(ready.badge) && ready.style === 'pro' && ready.prompt && ready.about && edit?.style === 'pro' &&
           !!planned && planned.cuts === 2 && /picked by Kine AI/.test(planned.text ?? '') && planned.fx === 2 &&
           !!fxEdit && fxEdit.speed === '2' && fxEdit.filter === 'bw' && fxEdit.transition === 'flash' && fxEdit.text === 'E2E' && fxEdit.sfx === 'whoosh' && fxEdit.scene === 1 && fxEdit.sceneKind === 'ring' &&
@@ -3761,7 +3792,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'clipCooldownOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

@@ -1588,4 +1588,10 @@ export const fr: Record<Key, string> = {
   aiSfx_bass: 'Basse',
   aiSfx_buzzer: 'Buzzer (raté)',
   aiSfx_scratch: 'Scratch de vinyle',
+  kineAiTimeout: 'Kine AI n’a pas fini à temps – trop d’un coup (clips longs, beaucoup d’images). L’appli a déjà réessayé avec moins ; choisis moins de clips ou une durée plus courte.',
+  kineAiProviderBusy: 'Le fournisseur d’IA (Google Gemini) est surchargé, ou le quota de sa clé est épuisé. Réessaie dans quelques minutes.',
+  toastClipCooldown: 'Clip déjà en cours – le suivant compte après {seconds} s',
+  clipCooldown: 'Pause entre les clips',
+  clipCooldownOff: 'Désactivée (chaque appui = clip)',
+  clipCooldownHint: 'Un second appui juste après le premier (double appui, touche et manette, clip automatique au même moment) n’enregistre pas deux fois le même clip.',
 };

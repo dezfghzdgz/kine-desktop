@@ -889,6 +889,16 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.26.1
+
+- **„Kine AI did not answer“**: větší sestřih trval AI déle, než server (60 s) a appka (75 s) čekaly. Appka teď
+  čeká až 140 s (server web 0161 má 2 minuty), rozumí kódům ai-timeout / ai-busy (a 504 od Vercelu bere
+  jako „nestihla“) a sama to jednou zkusí znovu - plán s polovinou snímků, kousek videa u Pro napůl.
+  Hráči napíše, co se stalo (nestihla to / přetížená nebo došel limit klíče).
+- **Rychlost v přehrávači** se při přepnutí na jiný klip vrátí na 1×.
+- **Pauza mezi klipy** (Nastavení → Zkratky, výchozí 3 s): druhý stisk hned po prvním (dvojitý stisk,
+  klávesa + ovladač, automatický klip ve stejné chvíli) neuloží stejný klip dvakrát.
+
 ## Novinky 0.26.0
 
 - **Edit na hudbu** (`src/shared/aiMusic.ts`): hráč vybere vlastní písničku z PC (MP3/WAV/M4A/OGG/FLAC)

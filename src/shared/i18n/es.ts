@@ -1588,4 +1588,10 @@ export const es: Record<Key, string> = {
   aiSfx_bass: 'Bajo',
   aiSfx_buzzer: 'Zumbador (fallo)',
   aiSfx_scratch: 'Rayado de disco',
+  kineAiTimeout: 'Kine AI no terminó a tiempo: demasiado de una vez (clips largos, muchas imágenes). La app ya lo reintentó con menos; elige menos clips o una duración más corta.',
+  kineAiProviderBusy: 'El proveedor de IA (Google Gemini) está saturado ahora o su clave se quedó sin cuota. Inténtalo en unos minutos.',
+  toastClipCooldown: 'El clip ya se está guardando: el siguiente cuenta tras {seconds} s',
+  clipCooldown: 'Pausa entre clips',
+  clipCooldownOff: 'Desactivada (cada pulsación = clip)',
+  clipCooldownHint: 'Una segunda pulsación justo después de la primera (doble pulsación, tecla y mando, clip automático a la vez) no guarda el mismo clip dos veces.',
 };

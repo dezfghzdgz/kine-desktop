@@ -4180,6 +4180,18 @@ async function runPipTest(kine: any, result: Record<string, unknown>, sleep: (ms
   out.swapped = !!swapped?.pip?.swapped;
   out.swapUi = await js(`!!document.querySelector('.player-pip.swapped') && !document.querySelector('.player-pip-bg').classList.contains('hidden')`);
   await shot(win, 'pip-player-swapped');
+  // 0.30.1: po změně velikosti okna (stejně jako na celé obrazovce) prohozený obraz dál přesně kryje video
+  // a okénko zůstává uvnitř něj - dřív zůstaly na staré velikosti.
+  const fitNow = () => js(`(() => { const v = document.querySelector('.player-stage video'), bg = document.querySelector('.player-pip-bg'), pp = document.querySelector('.player-pip'); if (!v || !bg || !pp || !v.videoWidth) return null; const b = v.getBoundingClientRect(); const k = Math.min(b.width / v.videoWidth, b.height / v.videoHeight); const w = v.videoWidth * k, hh = v.videoHeight * k; const x = b.left + (b.width - w) / 2, y = b.top + (b.height - hh) / 2; const r = bg.getBoundingClientRect(), q = pp.getBoundingClientRect(); return { w: Math.round(w), cover: Math.abs(r.left - x) < 2 && Math.abs(r.top - y) < 2 && Math.abs(r.width - w) < 2 && Math.abs(r.height - hh) < 2, inside: q.left >= x - 2 && q.top >= y - 2 && q.right <= x + w + 2 && q.bottom <= y + hh + 2 }; })()`);
+  const fitBefore = await fitNow();
+  const boundsBefore = win.getBounds();
+  win.setBounds({ ...boundsBefore, width: boundsBefore.width + 260, height: boundsBefore.height + 150 });
+  await sleep(900);
+  const fitAfter = await fitNow();
+  win.setBounds(boundsBefore);
+  await sleep(500);
+  out.resizeFit = { before: fitBefore, after: fitAfter };
+  out.resizeOk = !!fitBefore && !!fitAfter && fitBefore.cover && fitAfter.cover && fitAfter.inside && fitAfter.w !== fitBefore.w;
   // Kopie k nahrání: zapečený prohozený obraz v obraze.
   const baked = await kine.bakedFileFor(swapped);
   const bakedInfo = await probe(baked.file);
@@ -4271,6 +4283,7 @@ async function runPipTest(kine: any, result: Record<string, unknown>, sleep: (ms
     !!info.width &&
     (out.ui as any)?.pip === true &&
     out.swapped === true &&
+    out.resizeOk === true &&
     out.swapUi === true &&
     !!bakedInfo.width &&
     bakedInfo.width === clip.width &&

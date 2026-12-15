@@ -2354,8 +2354,16 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   const onResize = () => {
     layoutCrop();
     layoutOverlays();
+    // Kamera a obraz v obraze leží nad videem v pixelech - po zvětšení okna / celé obrazovce se musí
+    // přepočítat taky (dřív zůstaly na staré velikosti: druhý obraz "ujel" a prohozený nevyplnil plochu).
+    layoutCamera();
+    layoutPip();
   };
   window.addEventListener('resize', onResize);
+  // Velikost videa se mění i bez změny okna (celá obrazovka, panel úprav, lišta) - hlídat přímo ji.
+  const sizeWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => onResize()) : null;
+  sizeWatch?.observe(video);
+  sizeWatch?.observe(stage);
 
   function layout() {
     range.style.left = pct(start);
@@ -2731,6 +2739,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       options.setWindowFullscreen?.(false);
     }
     window.removeEventListener('resize', onResize);
+    sizeWatch?.disconnect();
     if (raf) cancelAnimationFrame(raf);
     if (guard) clearTimeout(guard);
     if (confirmTimer) clearTimeout(confirmTimer);

@@ -889,6 +889,15 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.30.1
+
+- **Oprava: druhý obraz / kamera po zvětšení přehrávače**: okénko a prohozený velký obraz leží nad videem
+  v pixelech a po zvětšení okna nebo na celé obrazovce se nepřepočítaly (zůstaly na staré velikosti - druhý
+  obraz „ujel", prohozený nevyplnil plochu). `onResize` teď přepočítá i `layoutCamera` / `layoutPip` a
+  velikost videa hlídá `ResizeObserver`. Test: e2e obrazu v obraze `resizeOk`.
+- Štítky souborů na kartě klipu mají vlastní třídu (`file-chip`) - dřív sdílely styl s přepínači vrstev
+  v přehrávači.
+
 ## Novinky 0.30.0
 
 - **Živě - panely do vlastního okna a přetahování**: každý panel pravého sloupce má tlačítko „Otevřít ve

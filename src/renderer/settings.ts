@@ -6101,8 +6101,8 @@ function clipCard(clip: Clip): HTMLElement {
         ? h(
             'div',
             { class: 'row clip-layers', style: 'gap:6px' },
-            clip.camera ? h('button', { class: 'layer-chip layer-camera', title: t('clipLayerRevealHint'), onclick: (e: Event) => { e.stopPropagation(); void kine.revealFile(clip.camera!.file); } }, icon('camera', 12), t('clipLayerCamera')) : null,
-            clip.pip ? h('button', { class: 'layer-chip layer-pip', title: t('clipLayerRevealHint'), onclick: (e: Event) => { e.stopPropagation(); void kine.revealFile(clip.pip!.file); } }, icon('pip', 12), t('clipLayerPip')) : null
+            clip.camera ? h('button', { class: 'file-chip layer-camera', title: t('clipLayerRevealHint'), onclick: (e: Event) => { e.stopPropagation(); void kine.revealFile(clip.camera!.file); } }, icon('camera', 12), t('clipLayerCamera')) : null,
+            clip.pip ? h('button', { class: 'file-chip layer-pip', title: t('clipLayerRevealHint'), onclick: (e: Event) => { e.stopPropagation(); void kine.revealFile(clip.pip!.file); } }, icon('pip', 12), t('clipLayerPip')) : null
           )
         : null,
       clip.deletedAt ? h('div', { class: 'meta trash-meta' }, t('trashDeletedAt', { date: formatDate(clip.deletedAt, settings.lang), days: daysLeftInTrash(clip.deletedAt) })) : null,

@@ -354,8 +354,8 @@ html[data-ui='simple'] .live-page .quick-toggle, html[data-ui='simple'] .live-co
 .panel.foldable.folded .fold-btn svg { transform: rotate(-90deg); }
 .panel.foldable.folded > :not(.panel-title) { display: none; }
 /* Karta klipu: soubory nahrané zvlášť (kamera, druhý obraz) - klik je ukáže ve složce. */
-.layer-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: transparent; background-image: none; box-shadow: none; color: var(--text-dim); font-size: var(--fs-2xs); cursor: pointer; }
-.layer-chip:hover { color: var(--text); border-color: var(--text-faint); }
+.file-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: transparent; background-image: none; box-shadow: none; color: var(--text-dim); font-size: var(--fs-2xs); cursor: pointer; }
+.file-chip:hover { color: var(--text); border-color: var(--text-faint); }
 .ai-music-library, .ai-music-cloud { max-width: 220px; }
 .page > .panel + .panel { margin-top: 14px; }
 .plan-pill {

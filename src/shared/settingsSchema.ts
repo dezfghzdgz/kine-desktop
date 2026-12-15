@@ -167,6 +167,9 @@ export function isDiskLow(freeBytes: number): boolean {
   return Number.isFinite(freeBytes) && freeBytes >= 0 && freeBytes < DISK_LOW_BYTES;
 }
 
+/** Panely záložky Živě, které jdou sbalit, přesunout a odpojit do vlastního okna. */
+export const LIVE_PANEL_IDS: readonly string[] = ['liveInfo', 'liveChat', 'liveBrb', 'liveHow'];
+
 /** Nejvíc tolik písniček si knihovna hudby pamatuje (nejnovější první). */
 export const MUSIC_LIBRARY_MAX = 24;
 

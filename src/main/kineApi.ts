@@ -113,6 +113,8 @@ export function kineVideoIdFrom(text: string): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
+export type CloudSound = { id: string; name: string; sizeBytes: number; durationSeconds: number | null };
+
 export type KineApi = {
   siteUrl(): string;
   /** Hledání GIFů (stejný zdroj jako GIFy na Kine); prázdný dotaz = trendy. */
@@ -201,6 +203,12 @@ export type KineApi = {
   aiWatch(body: unknown, signal?: AbortSignal): Promise<{ watch: unknown; pro: { usedMinutes: number; limitMinutes: number; trial: boolean } }>;
   /** Vzorek pro zlepšování AI (jen se souhlasem); vrátí adresy, kam nahrát video a snímky. */
   aiSample(body: unknown): Promise<{ id: string; uploads: { video: string | null; frames: string | null } }>;
+  /** Hudba v cloudu (Klipy Plus): seznam, adresa ke stažení, začátek a potvrzení nahrání, smazání. */
+  sounds(): Promise<{ sounds: CloudSound[]; plus: boolean; maxBytes: number }>;
+  soundUrl(id: string): Promise<{ url: string; name: string; ext: string; durationSeconds: number | null }>;
+  soundUploadStart(body: { name: string; sizeBytes: number; durationSeconds: number | null }): Promise<{ id: string; url: string }>;
+  soundUploadDone(id: string): Promise<void>;
+  soundDelete(id: string): Promise<void>;
   /**
    * Dokreslení do zastaveného snímku (Kine AI Pro, 0.26.0): snímek (JPEG v base64) a co dokreslit;
    * vrátí upravený obrázek (base64 + typ). Server hlídá, kolik dokreslení hráč smí.
@@ -296,6 +304,32 @@ export function createKineApi(deps: {
     return data;
   }
 
+  /** PATCH / DELETE s přihlášením (stejné zacházení s chybami jako get / post). */
+  async function send(method: 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<any> {
+    const token = await deps.getToken();
+    if (!token) throw new KineApiError('Nejsi přihlášený.', 401);
+    const res = await fetchImpl(`${deps.siteUrl()}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new KineApiError(typeof data?.error === 'string' ? data.error : `Kine odpověděla ${res.status}.`, res.status, false, typeof data?.code === 'string' ? data.code : undefined);
+    return data;
+  }
+
+  /** Adresa ke stažení písničky: jen https a jen úložiště Supabase. */
+  const downloadUrl = (v: unknown): string | null => {
+    if (typeof v !== 'string') return null;
+    try {
+      const u = new URL(v);
+      return u.protocol === 'https:' && /\.supabase\.co$/i.test(u.hostname) && u.pathname.startsWith('/storage/v1/object/sign/') ? u.toString() : null;
+    } catch {
+      return null;
+    }
+  };
+
   /** Adresa pro nahrání souboru vzorku: jen https a jen úložiště Supabase (jinam appka nic nepošle). */
   const uploadUrl = (v: unknown): string | null => {
     const url = (v as { url?: unknown } | null)?.url;
@@ -347,6 +381,36 @@ export function createKineApi(deps: {
     async aiSample(body) {
       const data = await post('/api/desktop/ai-sample', body, 30000);
       return { id: typeof data?.id === 'string' ? data.id : '', uploads: { video: uploadUrl(data?.uploads?.video), frames: uploadUrl(data?.uploads?.frames) } };
+    },
+    async sounds() {
+      const data = await get('/api/desktop/sounds');
+      const list = Array.isArray(data?.sounds) ? data.sounds : [];
+      return {
+        sounds: list
+          .filter((x: any) => x && typeof x.id === 'string' && typeof x.name === 'string')
+          .map((x: any) => ({ id: x.id, name: String(x.name).slice(0, 200), sizeBytes: Math.max(0, Number(x.sizeBytes) || 0), durationSeconds: Number(x.durationSeconds) > 0 ? Number(x.durationSeconds) : null })),
+        plus: data?.plus === true,
+        maxBytes: Number(data?.limits?.maxBytes) > 0 ? Number(data.limits.maxBytes) : 20 * 1024 * 1024,
+      };
+    },
+    async soundUrl(id) {
+      const data = await get(`/api/desktop/sounds?id=${encodeURIComponent(id)}`);
+      const url = downloadUrl(data?.url);
+      const ext = typeof data?.ext === 'string' && /^[a-z0-9]{2,5}$/.test(data.ext) ? data.ext : '';
+      if (!url || !ext) throw new KineApiError('sound-bad-answer', 502, false, 'sound-bad-answer');
+      return { url, ext, name: typeof data?.name === 'string' ? data.name.slice(0, 200) : `hudba.${ext}`, durationSeconds: Number(data?.durationSeconds) > 0 ? Number(data.durationSeconds) : null };
+    },
+    async soundUploadStart(body) {
+      const data = await post('/api/desktop/sounds', body, 30000);
+      const url = uploadUrl(data?.upload);
+      if (typeof data?.id !== 'string' || !url) throw new KineApiError('sound-bad-answer', 502, false, 'sound-bad-answer');
+      return { id: data.id, url };
+    },
+    async soundUploadDone(id) {
+      await send('PATCH', '/api/desktop/sounds', { id });
+    },
+    async soundDelete(id) {
+      await send('DELETE', `/api/desktop/sounds?id=${encodeURIComponent(id)}`);
     },
     siteUrl: deps.siteUrl,
     async searchGifs(query, offset = 0) {

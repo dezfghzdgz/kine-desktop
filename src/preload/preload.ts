@@ -108,6 +108,10 @@ const kine = {
   aiPreview: (ids: string[]): Promise<string> => ipcRenderer.invoke('ai:preview', ids),
   aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array> }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
   aiPickMusic: (): Promise<{ file: string; name: string; durationSeconds: number | null } | null> => ipcRenderer.invoke('ai:pickMusic'),
+  aiCloudMusicList: (): Promise<{ sounds: { id: string; name: string; sizeBytes: number; durationSeconds: number | null }[]; plus: boolean; loggedIn: boolean }> => ipcRenderer.invoke('ai:cloudMusicList'),
+  aiCloudMusicUpload: (file: string): Promise<{ id: string; name: string; sizeBytes: number; durationSeconds: number | null }> => ipcRenderer.invoke('ai:cloudMusicUpload', file),
+  aiCloudMusicUse: (id: string): Promise<{ file: string; name: string; durationSeconds: number | null }> => ipcRenderer.invoke('ai:cloudMusicUse', id),
+  aiCloudMusicDelete: (id: string): Promise<void> => ipcRenderer.invoke('ai:cloudMusicDelete', id),
   aiBeatSnap: (plan: AiPlan): Promise<AiPlan> => ipcRenderer.invoke('ai:beatSnap', plan),
   /** Klíč k vlastní AI se jen ukládá (zašifrovaně) - zpátky do okna se nevrací. */
   aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean; keys?: Record<string, boolean> }> => ipcRenderer.invoke('ai:keyStatus'),
@@ -209,6 +213,7 @@ const kine = {
   liveHidePip: (hidden: boolean): Promise<boolean> => ipcRenderer.invoke('live:hidePip', hidden),
   /** Rychlý ovladač vysílání v malém okně navrchu. */
   openQuickWindow: (): Promise<void> => ipcRenderer.invoke('live:quickWindow'),
+  openPanelWindow: (id: string): Promise<boolean> => ipcRenderer.invoke('live:panelWindow', id),
   /** Přepnout scénu vysílání (během vysílání hned; jinak scéna, kterou vysílání začne). */
   setLiveScene: (id: string): Promise<boolean> => ipcRenderer.invoke('live:scene', id),
   /** Monitory a otevřené aplikace s náhledy (okno "Co nahrávat", jako sdílení na Discordu). */

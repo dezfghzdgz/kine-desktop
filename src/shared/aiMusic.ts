@@ -13,6 +13,8 @@
  */
 
 export const AI_MUSIC_EXTENSIONS = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac'] as const;
+/** Typ souboru pro nahrání písničky do cloudu (úložiště Kine bere jen tyhle). */
+export const CLOUD_SOUND_TYPES: Record<string, string> = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac' };
 /** Vzorkování pro rozbor (mono) - na rytmus stačí, a je to rychlé. */
 export const MUSIC_SAMPLE_RATE = 11025;
 const HOP = 256;

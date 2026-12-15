@@ -889,12 +889,29 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.30.0
+
+- **Živě - panely do vlastního okna a přetahování**: každý panel pravého sloupce má tlačítko „Otevřít ve
+  vlastním okně" (`openPanelWindow`, stejná stránka s `?view=panel&panel=…`, okno vždy navrchu; z postavené
+  záložky se vezme jen ten panel - žádná druhá kopie kódu). Panel jde přetáhnout myší za nadpis na jiný
+  panel (zařadí se před něj), šipka nahoru zůstává. Povolené panely: `LIVE_PANEL_IDS`.
+- **Hudba na Kine (Klipy Plus)**: v AI sestřihu výběr „Hudba na Kine" a u vybrané písničky „Uložit na Kine"
+  / „Z Kine" (smazat). Appka soubor nahraje přímo do soukromého úložiště na podepsanou adresu
+  (`aiCloudMusicUpload`), při použití ho jednou stáhne do `userData/cloud-music` (`aiCloudMusicUse`).
+  Server: web `/api/desktop/sounds`, migrace `supabase-migration-zvuky.sql`.
+- **Jednoduchý režim schovává víc** (`html[data-ui]`, style.css): položku Hry v menu, výběr hry a období
+  u klipů, na kartě klipu nastavení nahrání / přejmenování / Discord / štítky vrstev, v AI sestřihu délku,
+  titulky a efekty jednotlivých střihů, v Živě panely „Hned jsem zpět" a kvalitu, rychlé ovládání,
+  posouvání a odpojování panelů. Přepnutí do Jednoduchého vynuluje filtr hry a období.
+- Testy: e2e `liveStudioOk` (odpojené okno má jen jeden panel, neznámý panel se neotevře).
+
 ## Novinky 0.29.0
 
 - **Živě jako studio**: na širokém okně (od 1200 px) jsou vedle sebe dva sloupce - vlevo stav vysílání,
   rychlé ovládání a náhled se scénami, vpravo nastavení (`.live-studio-grid`). Na úzkém okně pod sebou
   jako dřív. Panely vpravo jdou sbalit šipkou v nadpisu (`foldable`, pamatuje si to `kine-live-folded`).
-  Okno chatu se dál odpojuje tlačítkem „Okno chatu" (vždy navrchu). Volně přesouvatelné panely zatím ne.
+  Šipka nahoru v nadpisu posune panel o jedno výš (`orderedPanels`, `kine-live-order`). Do vlastního okna
+  jdou odpojit Rychlé ovládání (`openQuickWindow`) a chat („Okno chatu", vždy navrchu).
 - **Dochází místo na disku**: pod 3 GB volného místa ve složce klipů appka upozorní v levém panelu
   (`checkDiskSpace`, `isDiskLow`; kontrola po startu a každých 5 minut, klik vede do Úložiště).
 - Testy: e2e `liveStudioOk`; unit test `isDiskLow`.

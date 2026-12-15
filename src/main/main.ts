@@ -70,7 +70,7 @@ import { hexToRgbTriplet } from '../shared/plan';
 import { makeT, type Key } from '../shared/i18n';
 import { hotkeyLabel } from '../shared/hotkeys';
 import { clipFileBase, defaultClipTitle, formatBytes, safeFilePart } from '../shared/clipNaming';
-import { DISCORD_FILE_MAX_BYTES, isDiskLow, musicLibraryAdd } from '../shared/settingsSchema';
+import { DISCORD_FILE_MAX_BYTES, LIVE_PANEL_IDS, isDiskLow, musicLibraryAdd } from '../shared/settingsSchema';
 import { clipsPlusActive, maxClipSecondsFor } from '../shared/plan';
 import { kineAppHeader, withKineHeader } from '../shared/kineClient';
 import { redactStreamKeys } from '../shared/redact';
@@ -89,7 +89,7 @@ import { GameEvents } from './gameEvents';
 import { KNOWN_GAMES } from './gamesParse';
 import { Auth } from './auth';
 import { checkSiteMove } from './siteMove';
-import { createKineApi, KineApiError, type KineApi, type GifHit } from './kineApi';
+import { createKineApi, KineApiError, type CloudSound, type KineApi, type GifHit } from './kineApi';
 import { UPLOAD_ERROR_LINK, UPLOAD_ERROR_LOGIN, Uploader } from './uploader';
 import { Toast, type ToastHandle, type ToastOptions } from './toast';
 import {
@@ -113,7 +113,7 @@ import { ANGLES_MAX, angleExportArgs, defaultRange, normalizeCuts, type AngleInp
 import { ClipCompressor } from './compress';
 import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/compress';
 import { decodeAudioMono, exportSocial, extractFrame, finalMix, makeGif, makeThumbnail, mergeClips, renderFreeze, trimClip } from './edit';
-import { AI_MUSIC_EXTENSIONS, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitToBeats, musicSummary, sanitizeAiMusic, type AiMusic, type MusicInfo } from '../shared/aiMusic';
+import { AI_MUSIC_EXTENSIONS, CLOUD_SOUND_TYPES, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitToBeats, musicSummary, sanitizeAiMusic, type AiMusic, type MusicInfo } from '../shared/aiMusic';
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
 import { SubtitleStore } from './subtitleStore';
@@ -2017,6 +2017,43 @@ class KineApp {
    * mikrofon, kamera, obraz v obraze, klip) - pro hraní na jednom monitoru.
    * Stejná stránka jako hlavní okno, jen s ?view=quick.
    */
+  /**
+   * Panel ze záložky Živě ve vlastním okně (0.30.0): stejná stránka appky, jen s jedním panelem
+   * (?view=panel&panel=…). Okno je vždy navrchu, ať jde mít vedle hry; jeden panel = jedno okno.
+   */
+  private panelWindows = new Map<string, BrowserWindow>();
+  openPanelWindow(idRaw: unknown): boolean {
+    const id = String(idRaw ?? '');
+    if (!LIVE_PANEL_IDS.includes(id)) return false;
+    const open = this.panelWindows.get(id);
+    if (open && !open.isDestroyed()) {
+      open.show();
+      open.focus();
+      return true;
+    }
+    const win = new BrowserWindow({
+      width: 420,
+      height: 520,
+      minWidth: 300,
+      minHeight: 220,
+      title: this.t('tabLive'),
+      backgroundColor: '#050506',
+      autoHideMenuBar: true,
+      icon: this.appIcon(),
+      webPreferences: { preload: PRELOAD, contextIsolation: true, sandbox: true, spellcheck: false },
+    });
+    win.setMenuBarVisibility(false);
+    win.setAlwaysOnTop(true, 'floating');
+    this.panelWindows.set(id, win);
+    win.on('closed', () => {
+      if (this.panelWindows.get(id) === win) this.panelWindows.delete(id);
+    });
+    win.on('page-title-updated', (e) => e.preventDefault());
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    void win.loadFile(join(RENDERER_DIR, 'settings.html'), { query: { view: 'panel', panel: id } });
+    return true;
+  }
+
   private quickWindow: BrowserWindow | null = null;
   openQuickWindow(): void {
     if (this.quickWindow && !this.quickWindow.isDestroyed()) {
@@ -4158,6 +4195,79 @@ class KineApp {
     return picked;
   }
 
+  // ---- hudba v cloudu (Klipy Plus, 0.30.0) ------------------------------------------------
+
+  /** Složka se staženými písničkami z cloudu (userData/cloud-music/<id>.<přípona>). */
+  private cloudMusicDir(): string {
+    return join(app.getPath('userData'), 'cloud-music');
+  }
+
+  /** Seznam písniček v cloudu; nepřihlášený = prázdný seznam bez Plus. */
+  async aiCloudMusicList(): Promise<{ sounds: CloudSound[]; plus: boolean; loggedIn: boolean }> {
+    if (!this.auth.current()) return { sounds: [], plus: false, loggedIn: false };
+    const data = await this.kineApi.sounds();
+    return { sounds: data.sounds, plus: data.plus, loggedIn: true };
+  }
+
+  /** Nahraje písničku (soubor z počítače, který hráč vybral do sestřihu) do cloudu. */
+  async aiCloudMusicUpload(fileRaw: unknown): Promise<CloudSound> {
+    const file = String(fileRaw ?? '');
+    const ext = extname(file).slice(1).toLowerCase();
+    if (!file || !existsSync(file) || !(AI_MUSIC_EXTENSIONS as readonly string[]).includes(ext)) throw new Error('ai-music-missing');
+    const size = statSync(file).size;
+    const info = await probe(file).catch(() => null);
+    if (!info || !info.hasAudio) throw new Error('ai-music-missing');
+    const { maxBytes } = await this.kineApi.sounds();
+    if (size > maxBytes) throw new Error('sound-too-large');
+    const started = await this.kineApi.soundUploadStart({ name: basename(file), sizeBytes: size, durationSeconds: info.durationSeconds ?? null });
+    const res = await net.fetch(started.url, { method: 'PUT', headers: { 'content-type': CLOUD_SOUND_TYPES[ext] ?? 'audio/mpeg', 'x-upsert': 'true' }, body: readFileSync(file) as unknown as BodyInit, signal: AbortSignal.timeout(180_000) });
+    if (!res.ok) throw new Error(`sound-upload-failed:${res.status}`);
+    await this.kineApi.soundUploadDone(started.id);
+    // Soubor už v počítači je - rovnou do mezipaměti, ať se při použití z cloudu nestahuje zpátky.
+    try {
+      mkdirSync(this.cloudMusicDir(), { recursive: true });
+      copyFileSync(file, join(this.cloudMusicDir(), `${started.id}.${ext}`));
+    } catch {
+      // nevadí - stáhne se, až bude potřeba
+    }
+    log(`hudba v cloudu: nahráno (${Math.round(size / 1024)} kB)`);
+    return { id: started.id, name: basename(file), sizeBytes: size, durationSeconds: info.durationSeconds ?? null };
+  }
+
+  /** Písnička z cloudu do sestřihu: stáhne se jednou do mezipaměti a vrátí se jako obyčejný soubor. */
+  async aiCloudMusicUse(idRaw: unknown): Promise<{ file: string; name: string; durationSeconds: number | null }> {
+    const id = String(idRaw ?? '');
+    if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('ai-music-missing');
+    const meta = await this.kineApi.soundUrl(id);
+    const target = join(this.cloudMusicDir(), `${id}.${meta.ext}`);
+    if (!existsSync(target)) {
+      const res = await net.fetch(meta.url, { signal: AbortSignal.timeout(180_000) });
+      if (!res.ok) throw new Error(`sound-download-failed:${res.status}`);
+      const bytes = Buffer.from(await res.arrayBuffer());
+      if (bytes.length === 0 || bytes.length > 25 * 1024 * 1024) throw new Error('sound-download-failed:size');
+      mkdirSync(this.cloudMusicDir(), { recursive: true });
+      writeFileSync(`${target}.part`, bytes);
+      renameSync(`${target}.part`, target);
+    }
+    const info = await probe(target).catch(() => null);
+    if (!info || !info.hasAudio) {
+      rmSync(target, { force: true });
+      throw new Error('ai-music-missing');
+    }
+    return { file: target, name: meta.name, durationSeconds: info.durationSeconds ?? meta.durationSeconds };
+  }
+
+  async aiCloudMusicDelete(idRaw: unknown): Promise<void> {
+    const id = String(idRaw ?? '');
+    if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+    await this.kineApi.soundDelete(id);
+    try {
+      for (const f of readdirSync(this.cloudMusicDir())) if (f.startsWith(`${id}.`)) rmSync(join(this.cloudMusicDir(), f), { force: true });
+    } catch {
+      // složka ještě není
+    }
+  }
+
   /** "Do rytmu": střihy upraveného plánu znovu přesně na doby hudby (stejný rozbor jako při návrhu). */
   async aiBeatSnap(planRaw: unknown): Promise<AiPlan> {
     const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
@@ -5619,6 +5729,7 @@ class KineApp {
     ipc.handle('live:muteMic', (_e, muted: unknown) => this.setLiveMicMuted(Boolean(muted)));
     ipc.handle('live:hidePip', (_e, hidden: unknown) => this.setLivePipHidden(Boolean(hidden)));
     ipc.handle('live:quickWindow', () => this.openQuickWindow());
+    ipc.handle('live:panelWindow', (_e, id: unknown) => this.openPanelWindow(id));
     ipc.handle('app:usage', () => this.resourceUsage());
     ipc.handle('notice:dismiss', (_e, id: unknown) => this.dismissNotice(String(id ?? '')));
     ipc.on('capture:event', (e, event: CaptureEvent) => {
@@ -5816,6 +5927,10 @@ class KineApp {
     ipc.handle('ai:preview', (_e, ids: unknown) => this.aiPreview(Array.isArray(ids) ? ids.map(String) : []));
     ipc.handle('ai:render', (_e, plan: unknown, opts: unknown) => this.aiRender(plan, opts));
     ipc.handle('ai:pickMusic', () => this.aiPickMusic());
+    ipc.handle('ai:cloudMusicList', () => this.aiCloudMusicList());
+    ipc.handle('ai:cloudMusicUpload', (_e, file: unknown) => this.aiCloudMusicUpload(file));
+    ipc.handle('ai:cloudMusicUse', (_e, id: unknown) => this.aiCloudMusicUse(id));
+    ipc.handle('ai:cloudMusicDelete', (_e, id: unknown) => this.aiCloudMusicDelete(id));
     ipc.handle('ai:beatSnap', (_e, plan: unknown) => this.aiBeatSnap(plan));
     ipc.handle('ai:keyStatus', () => this.aiKeyStatus());
     ipc.handle('ai:kineState', () => this.aiKineInfo());

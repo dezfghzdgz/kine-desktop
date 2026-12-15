@@ -353,11 +353,12 @@ export async function runTestDriver(kine: {
       const simpleChips: string = await chipsNow();
       const simpleMore = await sw.webContents.executeJavaScript(`!!document.querySelector('.simple-more-btn') && !!document.querySelector('.side-mode-btn.active[data-mode="simple"]')`);
       const simpleSaved = kine.settings.get().uiMode === 'simple';
+      const simpleGames = await sw.webContents.executeJavaScript(`(() => { const g = document.querySelector('.side .tab[data-tab="games"]'); return !!g && getComputedStyle(g).display === 'none'; })()`);
       await sw.webContents.executeJavaScript(`(() => { const b = document.querySelector('.simple-more-btn'); if (b) b.click(); return !!b; })()`);
       await sleep(400);
       const proChips: string = await chipsNow();
-      result.uiModeOk = simpleChips === 'hotkeys,quality,audio,camera,storage' && simpleMore && simpleSaved && proChips === captureChips && kine.settings.get().uiMode === 'pro';
-      if (!result.uiModeOk) log(`uiMode: simple=${simpleChips} more=${simpleMore} saved=${simpleSaved} pro=${proChips}`);
+      result.uiModeOk = simpleChips === 'hotkeys,quality,audio,camera,storage' && simpleMore && simpleGames && simpleSaved && proChips === captureChips && kine.settings.get().uiMode === 'pro';
+      if (!result.uiModeOk) log(`uiMode: simple=${simpleChips} games=${simpleGames} more=${simpleMore} saved=${simpleSaved} pro=${proChips}`);
       await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.side .tab[data-tab="app"]'); if (c) c.click(); return !!c; })()`);
       await sleep(300);
       await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.section-chip[data-section="general"]'); if (c) c.click(); return !!c; })()`);
@@ -2200,7 +2201,36 @@ export async function runTestDriver(kine: {
           await liveWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.panel[data-fold="liveBrb"] .fold-btn'); if (b) b.click(); return !!b; })()`);
           await sleep(250);
           const unfolded = await liveWin.webContents.executeJavaScript(`!document.querySelector('.panel[data-fold="liveBrb"]').classList.contains('folded')`);
-          result.liveStudioOk = !!studio && studio.folds === 4 && (studio.wide ? studio.beside : studio.below) && foldedNow && unfolded;
+          // Pořadí panelů: šipka nahoru posune druhý panel na první místo a pořadí vydrží překreslení; pak zpátky.
+          const orderNow = () => liveWin.webContents.executeJavaScript(`[...document.querySelectorAll('.live-col-side .panel[data-fold]')].map((p) => p.dataset.fold).join(',')`);
+          const orderBefore: string = await orderNow();
+          await liveWin.webContents.executeJavaScript(`(() => { const b = document.querySelectorAll('.live-col-side .panel[data-fold] .move-btn')[1]; if (b) b.click(); return !!b; })()`);
+          await sleep(250);
+          (kine as any).pushStatus();
+          await sleep(250);
+          const orderAfter: string = await orderNow();
+          await liveWin.webContents.executeJavaScript(`(() => { const b = document.querySelectorAll('.live-col-side .panel[data-fold] .move-btn')[1]; if (b) b.click(); return !!b; })()`);
+          await sleep(250);
+          const orderBack: string = await orderNow();
+          const moved = orderBefore === 'liveInfo,liveChat,liveBrb,liveHow' && orderAfter === 'liveChat,liveInfo,liveBrb,liveHow' && orderBack === orderBefore;
+          if (!moved) log(`live pořadí: ${orderBefore} -> ${orderAfter} -> ${orderBack}`);
+          // Odpojený panel (0.30.0): tlačítko otevře okno jen s tím panelem, změna v něm se uloží; neznámý panel se neotevře.
+          await liveWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.panel[data-fold="liveBrb"] .detach-btn'); if (b) b.click(); return !!b; })()`);
+          let panelWin: any = null;
+          for (let i = 0; i < 30 && !panelWin; i++) {
+            await sleep(200);
+            panelWin = (kine as any).panelWindows.get('liveBrb') ?? null;
+          }
+          let detached: any = null;
+          for (let i = 0; i < 30 && panelWin && !detached?.panels; i++) {
+            await sleep(200);
+            detached = await panelWin.webContents.executeJavaScript(`({ panels: document.querySelectorAll('.main.panel-only .panel').length, side: !!document.querySelector('.side'), buttons: document.querySelectorAll('.fold-btn, .move-btn, .detach-btn').length, check: !!document.querySelector('.main.panel-only input[type="checkbox"]') })`).catch(() => null);
+          }
+          const refused = (kine as any).openPanelWindow('cokoli') === false;
+          if (panelWin && !panelWin.isDestroyed()) panelWin.close();
+          const detachOk = !!detached && detached.panels === 1 && !detached.side && detached.buttons === 0 && detached.check && refused;
+          if (!detachOk) log(`live odpojený panel: ${JSON.stringify(detached)} refused=${refused}`);
+          result.liveStudioOk = !!studio && studio.folds === 4 && (studio.wide ? studio.beside : studio.below) && foldedNow && unfolded && moved && detachOk;
           if (!result.liveStudioOk) log(`live studio: ${JSON.stringify(studio)} folded=${foldedNow} unfolded=${unfolded}`);
           // Psaní do názvu: stav z hlavního procesu (překreslení) nesmí sebrat kurzor ani rozepsaný text.
           await liveWin.webContents.executeJavaScript(`(() => { const i = document.querySelector('input.live-title'); i.focus(); i.value = 'E2E li'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);

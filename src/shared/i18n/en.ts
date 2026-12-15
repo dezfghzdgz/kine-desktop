@@ -1616,7 +1616,7 @@ export const en = {
   uiMode: 'App mode',
   uiModeSimple: 'Simple',
   uiModePro: 'Pro',
-  uiModeHint: 'Simple shows only the essentials. Pro shows every setting and fine-tuning. Nothing gets switched off.',
+  uiModeHint: "Simple shows only the essentials: fewer menu items, fewer settings, fewer buttons on clips, in the AI edit and in Live. Pro shows everything. Nothing gets switched off.",
   uiModeMore: 'Simple mode: {count} advanced sections are hidden.',
   uiModeShowAll: 'Show everything (Pro)',
   aiMusicLibrary: 'My music…',
@@ -1628,6 +1628,18 @@ export const en = {
   diskLowNotice: "Only {free} left on the disk with your clips – new clips may fail to save. Free up space or pick another folder.",
   panelFold: 'Collapse',
   panelUnfold: 'Expand',
+  panelMoveUp: 'Move up',
+  panelDetach: 'Open in its own window',
+  aiMusicCloud: "Music on Kine",
+  aiMusicCloudHint: "Your songs saved on Kine (Clips Plus) – available on every computer. Only you can get to them.",
+  aiMusicCloudEmpty: "Nothing saved yet",
+  aiMusicCloudPlus: "Part of Clips Plus",
+  aiMusicCloudSave: "Save to Kine",
+  aiMusicCloudSaveHint: "Uploads this song to your private music on Kine (up to 20 MB) so you have it on other computers too.",
+  aiMusicCloudRemove: "Delete this song from Kine (it stays in this edit)",
+  aiMusicCloudRemoveShort: "From Kine",
+  aiMusicCloudTooLarge: "This song is over 20 MB – music on Kine takes smaller files.",
+  aiMusicCloudFailed: "Music on Kine did not work this time. Try again in a moment.",
 } as const;
 
 export type Key = keyof typeof en;

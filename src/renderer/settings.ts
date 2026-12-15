@@ -3,7 +3,7 @@ import type { AppNotice, AudioDevice, AudioLevels, Clip, DisplayInfo, GameSource
 import { CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, TRASH_DAYS, VISIBILITIES } from '../shared/types';
 import { LANG_NAMES, makeT, type Key } from '../shared/i18n';
 import { HotkeyRecorder, formatHotkey, hotkeyLabel } from '../shared/hotkeys';
-import { CLIP_COOLDOWNS, DISCORD_FILE_MAX_BYTES, isDiscordWebhook, suggestedMbps } from '../shared/settingsSchema';
+import { CLIP_COOLDOWNS, DISCORD_FILE_MAX_BYTES, LIVE_PANEL_IDS, isDiscordWebhook, suggestedMbps } from '../shared/settingsSchema';
 import { applyBrandColor, clipOptionsFor, clipsPlusActive, maxClipSecondsFor } from '../shared/plan';
 import { performanceProfile } from '../shared/performance';
 import { clear, clipMeta, errorText, fileUrl, formatBytes, formatDate, formatDuration, h, isPortrait, thumbImages } from './ui';
@@ -125,10 +125,13 @@ const t = (key: Key, vars?: Record<string, string | number>) => makeT(settings.l
 
 /** Malé okno rychlého ovladače vysílání (settings.html?view=quick) - jen velká tlačítka. */
 let quickOnly = false;
+/** Okno jen s jedním panelem záložky Živě (odpojený panel) - id panelu, jinak null. */
+let panelOnly: string | null = null;
 
 async function init() {
   const params = new URLSearchParams(location.search);
   quickOnly = params.get('view') === 'quick';
+  panelOnly = params.get('view') === 'panel' && LIVE_PANEL_IDS.includes(params.get('panel') ?? '') ? params.get('panel') : null;
   let allClips: Clip[];
   [settings, status, allClips, displays] = await Promise.all([kine.getSettings(), kine.getStatus(), kine.listClips(), kine.listDisplays()]);
   clips = allClips.filter((c) => !c.deletedAt);
@@ -636,6 +639,9 @@ function applyLook() {
 
 function render() {
   applyBrandColor(document.documentElement, settings.brandColor || null);
+  // Jednoduchý / Pro režim: co Jednoduchý schovává jen vzhledem, řídí styl podle tohohle (style.css, html[data-ui]).
+  document.documentElement.dataset.ui = settings.uiMode;
+  document.documentElement.dataset.tab = tab;
   applyLook();
   const main = app.querySelector('.main');
   const scrollTop = main ? main.scrollTop : 0;
@@ -649,6 +655,22 @@ function render() {
   clear(app);
   if (quickOnly) {
     app.append(h('div', { class: 'main quick-only' }, quickPanel(true)));
+    return;
+  }
+  if (panelOnly) {
+    // Odpojený panel: celá záložka Živě se sestaví stejně jako v hlavním okně a vezme se z ní jen ten panel
+    // (ovládací prvky si nesou své obsluhy s sebou) - žádná druhá kopie kódu panelů.
+    const scroll = app.querySelector('.main')?.scrollTop ?? 0;
+    const panel = renderLive().querySelector(`.panel[data-fold="${panelOnly}"]`) as HTMLElement | null;
+    if (panel) {
+      panel.classList.remove('folded');
+      panel.querySelectorAll('.fold-btn, .move-btn, .detach-btn').forEach((b) => b.remove());
+      document.title = panel.querySelector('.panel-title h2')?.textContent ?? t('tabLive');
+    }
+    const main = h('div', { class: 'main panel-only' }, panel ?? h('p', { class: 'hint' }, t('loading')));
+    app.append(main);
+    main.scrollTop = scroll;
+    if (keep) restoreField(keep);
     return;
   }
   if (wizardStep !== null) {
@@ -2053,6 +2075,7 @@ function renderLive() {
     h(
     'div',
     { class: 'stack live-col-side' },
+    ...orderedPanels([
     foldable('liveInfo', h(
       'div',
       { class: 'panel stack' },
@@ -2163,6 +2186,7 @@ function renderLive() {
       checkbox('liveOpenPage', t('liveOpenPage'), { icon: 'external' }),
       checkbox('liveCompat', t('liveCompatSetting'), { icon: 'gauge', disabled: locked, help: t('liveCompatHint') })
     )),
+    ]),
 
     h('div', {}, h('button', { class: 'small quiet live-studio', onclick: () => void kine.openKine('/live') }, icon('external', 14), t('liveDialogStudio')))
     )
@@ -2183,6 +2207,83 @@ function foldedPanels(): Set<string> {
     return new Set();
   }
 }
+/**
+ * Pořadí panelů v pravém sloupci Živě: šipka nahoru v nadpisu posune panel o jedno výš, appka si
+ * pořadí pamatuje. Neznámé / nové panely jdou na konec v původním pořadí.
+ */
+const ORDER_STORE = 'kine-live-order';
+let draggedPanel: string | null = null;
+function savedPanelOrder(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ORDER_STORE) ?? '[]');
+    return Array.isArray(raw) ? raw.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+function orderedPanels(panels: HTMLElement[]): HTMLElement[] {
+  const saved = savedPanelOrder();
+  const rank = (el: HTMLElement, i: number) => {
+    const at = saved.indexOf(el.dataset.fold ?? '');
+    return at >= 0 ? at : saved.length + i;
+  };
+  const sorted = panels.map((el, i) => ({ el, r: rank(el, i) })).sort((a, b) => a.r - b.r).map((x) => x.el);
+  sorted.forEach((el, i) => {
+    const title = el.querySelector('.panel-title');
+    const fold = el.querySelector('.fold-btn');
+    if (!title || !fold) return;
+    const up = h('button', { class: 'small quiet icon-btn move-btn', title: t('panelMoveUp'), 'aria-label': t('panelMoveUp'), disabled: i === 0 }, icon('chevronDown', 14));
+    up.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const ids = sorted.map((x) => x.dataset.fold ?? '');
+      [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]];
+      try {
+        localStorage.setItem(ORDER_STORE, JSON.stringify(ids));
+      } catch {
+        // nevadí - pořadí zůstane výchozí
+      }
+      render();
+    });
+    title.insertBefore(up, fold);
+    // Do vlastního okna (vždy navrchu) - panel zůstane i tady, nastavení se mezi okny samo srovná.
+    const id = el.dataset.fold ?? '';
+    const detach = h('button', { class: 'small quiet icon-btn detach-btn', title: t('panelDetach'), 'aria-label': t('panelDetach'), onclick: (e: Event) => { e.stopPropagation(); void kine.openPanelWindow(id); } }, icon('external', 14));
+    title.insertBefore(detach, up);
+    // Přetažení myší za nadpis: pustit na jiný panel = zařadit se před něj.
+    const head = title.querySelector('h2') as HTMLElement | null;
+    if (head) {
+      head.draggable = true;
+      head.classList.add('drag-handle');
+      head.addEventListener('dragstart', (e) => {
+        draggedPanel = id;
+        e.dataTransfer?.setData('text/plain', id);
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+      });
+      head.addEventListener('dragend', () => { draggedPanel = null; });
+    }
+    el.addEventListener('dragover', (e) => {
+      if (!draggedPanel || draggedPanel === id) return;
+      e.preventDefault();
+      el.classList.add('drop-target');
+    });
+    el.addEventListener('dragleave', () => el.classList.remove('drop-target'));
+    el.addEventListener('drop', (e) => {
+      if (!draggedPanel || draggedPanel === id) return;
+      e.preventDefault();
+      const ids = sorted.map((x) => x.dataset.fold ?? '').filter((x) => x !== draggedPanel);
+      ids.splice(ids.indexOf(id), 0, draggedPanel);
+      draggedPanel = null;
+      try {
+        localStorage.setItem(ORDER_STORE, JSON.stringify(ids));
+      } catch {
+        // nevadí - pořadí zůstane výchozí
+      }
+      render();
+    });
+  });
+  return sorted;
+}
+
 function foldable(id: string, panel: HTMLElement): HTMLElement {
   const title = panel.querySelector('.panel-title');
   if (!title) return panel;
@@ -2217,7 +2318,12 @@ function isSimple(): boolean {
 }
 function modeSwitch(): HTMLElement {
   const btn = (mode: 'simple' | 'pro', label: string) =>
-    h('button', { class: `side-mode-btn ${settings.uiMode === mode ? 'active' : ''}`, 'data-mode': mode, role: 'radio', 'aria-checked': String(settings.uiMode === mode), onclick: () => { if (settings.uiMode !== mode) update({ uiMode: mode }); } }, label);
+    h('button', { class: `side-mode-btn ${settings.uiMode === mode ? 'active' : ''}`, 'data-mode': mode, role: 'radio', 'aria-checked': String(settings.uiMode === mode), onclick: () => {
+      if (settings.uiMode === mode) return;
+      // Jednoduchý schová výběr hry a období - ať nezůstane zapnutý filtr, který není vidět.
+      if (mode === 'simple') { filters.game = 'all'; filters.date = 'all'; }
+      update({ uiMode: mode });
+    } }, label);
   return h('div', { class: 'side-mode', role: 'radiogroup', 'aria-label': t('uiMode'), title: t('uiModeHint') }, btn('simple', t('uiModeSimple')), btn('pro', t('uiModePro')));
 }
 
@@ -5352,6 +5458,7 @@ function openAiEditFor(ids: string[], options: boolean, project?: Clip) {
       preview: (list) => kine.aiPreview(list),
       render: (plan, opts) => kine.aiRender(plan, opts),
       pickMusic: () => kine.aiPickMusic(),
+      cloudMusic: { list: () => kine.aiCloudMusicList(), use: (id) => kine.aiCloudMusicUse(id), upload: (file) => kine.aiCloudMusicUpload(file), remove: (id) => kine.aiCloudMusicDelete(id) },
       beatSnap: (plan) => kine.aiBeatSnap(plan),
       keyStatus: () => kine.aiKeyStatus(),
       setKey: (key, provider) => kine.aiSetKey(key, provider),

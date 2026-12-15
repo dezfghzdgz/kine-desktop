@@ -39,6 +39,13 @@ export type AiEditApi = {
   render: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array> }) => Promise<Clip>;
   /** Hudba do sestřihu: výběr souboru (dialog v hlavním procesu). */
   pickMusic?: () => Promise<{ file: string; name: string; durationSeconds: number | null } | null>;
+  /** Hudba v cloudu (Klipy Plus): seznam, použití (stáhne do PC), nahrání vybraného souboru, smazání. */
+  cloudMusic?: {
+    list: () => Promise<{ sounds: { id: string; name: string; sizeBytes: number; durationSeconds: number | null }[]; plus: boolean; loggedIn: boolean }>;
+    use: (id: string) => Promise<{ file: string; name: string; durationSeconds: number | null }>;
+    upload: (file: string) => Promise<{ id: string; name: string }>;
+    remove: (id: string) => Promise<void>;
+  };
   /** Střihy plánu znovu přesně na doby hudby. */
   beatSnap?: (plan: AiPlan) => Promise<AiPlan>;
   /** Obrázek vodoznaku Kine (verze zdarma); null = hlavní proces vezme ikonu appky. */
@@ -118,6 +125,10 @@ export function openAiEdit(deps: {
   let missingMb = 0;
   /** Hudba pod sestřihem (vlastní soubor hráče) - před návrhem; v plánu žije v result.plan.music. */
   let music: AiMusic | null = null;
+  // Hudba v cloudu: seznam se načte jednou za otevření okna; cloudIds = soubor v PC -> id písničky v cloudu.
+  let cloud: { sounds: { id: string; name: string; sizeBytes: number; durationSeconds: number | null }[]; plus: boolean; loggedIn: boolean } | null = null;
+  let cloudLoading = false;
+  const cloudIds = new Map<string, string>();
   // Titulky klipů v plánu (náhled a oprava textu) a který střih má rozbalené řádky.
   const docs = new Map<string, SubtitleDoc | null>();
   const openSubs = new Set<AiCut>();
@@ -320,6 +331,8 @@ export function openAiEdit(deps: {
     if (noKey) return t('aiErrorNoKey', { provider: (AI_PROVIDER_IDS as readonly string[]).includes(noKey) ? providerLabel(noKey as AiProviderId) : noKey });
     if (/ai-not-set/.test(raw)) return t('aiErrorNotSet');
     if (/ai-music-missing/.test(raw)) return t('aiMusicMissing');
+    if (/sound-too-large/.test(raw)) return t('aiMusicCloudTooLarge');
+    if (/sound-(upload|download)-failed|sound-bad-answer/.test(raw)) return t('aiMusicCloudFailed');
     if (/ai-music-short/.test(raw)) return t('aiMusicShort');
     if (/ai-http-401|ai-http-403/.test(raw)) return t('aiErrorKey');
     if (/ai-http-(\d+)/.test(raw)) return t('aiErrorHttp', { status: raw.match(/ai-http-(\d+)/)![1] });
@@ -569,9 +582,38 @@ export function openAiEdit(deps: {
           if (inPlan) void snap();
           else draw();
         });
+        // Hudba v cloudu (Klipy Plus): písničky uložené na Kine - po výběru se stáhne do PC a použije.
+        const cloudSelect = h('select', { class: 'ai-music-cloud', title: t('aiMusicCloudHint'), 'aria-label': t('aiMusicCloud') }) as HTMLSelectElement;
+        const fillCloud = () => {
+          clear(cloudSelect);
+          cloudSelect.append(h('option', { value: '' }, cloud === null ? `${t('aiMusicCloud')} …` : t('aiMusicCloud')));
+          for (const x of cloud?.sounds ?? []) cloudSelect.append(h('option', { value: x.id }, x.durationSeconds ? `${x.name} · ${formatMusicTime(x.durationSeconds)}` : x.name));
+          if (cloud && cloud.sounds.length === 0) cloudSelect.append(h('option', { value: '', disabled: 'true' }, t(cloud.plus ? 'aiMusicCloudEmpty' : 'aiMusicCloudPlus')));
+        };
+        fillCloud();
+        if (api.cloudMusic && cloud === null && !cloudLoading) {
+          cloudLoading = true;
+          void api.cloudMusic.list().then((c) => { cloud = c; }, () => { cloud = { sounds: [], plus: false, loggedIn: false }; }).finally(() => { cloudLoading = false; if (!closed) fillCloud(); });
+        }
+        cloudSelect.addEventListener('change', () => {
+          const id = cloudSelect.value;
+          if (!id || !api.cloudMusic) return;
+          box.classList.add('busy');
+          void api.cloudMusic.use(id).then((x) => {
+            if (closed) return;
+            const m = sanitizeAiMusic({ file: x.file, name: x.name, durationSeconds: x.durationSeconds, offset: 0 });
+            if (!m) return;
+            cloudIds.set(m.file, id);
+            error = '';
+            setCurrent(m);
+            if (inPlan) void snap();
+            else { box.classList.remove('busy'); draw(); }
+          }, (e) => { error = failText(e); if (!closed) render(); });
+        });
         box.append(
           h('button', { class: 'small quiet ai-music-add', disabled: !api.pickMusic, onclick: () => void pick() }, icon('music', 13), t('aiMusicAdd')),
           ...(lib.length > 0 ? [library] : []),
+          ...(api.cloudMusic && cloud?.loggedIn !== false ? [cloudSelect] : []),
           h('span', { class: 'faint ai-music-hint' }, t('aiMusicHint'))
         );
         return;
@@ -596,6 +638,12 @@ export function openAiEdit(deps: {
         slider('ai-music-volume', t('aiMusicVolume'), m.volume, (v) => (m.volume = v)),
         slider('ai-music-game', t('aiMusicGame'), m.gameVolume, (v) => (m.gameVolume = v)),
         ...(inPlan && api.beatSnap ? [h('button', { class: 'small quiet ai-music-snap', title: t('aiMusicSnapHint'), onclick: () => void snap() }, t('aiMusicSnap'))] : []),
+        // Cloud: vybraný soubor z PC jde uložit na Kine (Klipy Plus); písničku z cloudu jde z cloudu smazat.
+        ...(api.cloudMusic && cloud?.loggedIn && cloudIds.has(m.file)
+          ? [h('button', { class: 'small quiet ai-music-cloud-remove', title: t('aiMusicCloudRemove'), onclick: () => { const id = cloudIds.get(m.file)!; void api.cloudMusic!.remove(id).then(() => { cloudIds.delete(m.file); if (cloud) cloud.sounds = cloud.sounds.filter((x) => x.id !== id); if (!closed) draw(); }, (e) => { error = failText(e); if (!closed) render(); }); } }, icon('trash', 12), t('aiMusicCloudRemoveShort'))]
+          : api.cloudMusic && cloud?.loggedIn && cloud.plus
+            ? [h('button', { class: 'small quiet ai-music-cloud-save', title: t('aiMusicCloudSaveHint'), onclick: (e: Event) => { const b = e.currentTarget as HTMLButtonElement; b.disabled = true; void api.cloudMusic!.upload(m.file).then((x) => { cloudIds.set(m.file, x.id); cloud?.sounds.unshift({ id: x.id, name: x.name, sizeBytes: 0, durationSeconds: m.durationSeconds ?? null }); if (!closed) draw(); }, (err) => { error = failText(err); if (!closed) render(); }); } }, icon('upload', 12), t('aiMusicCloudSave'))]
+            : []),
         h('button', { class: 'small quiet ai-music-remove', title: t('aiMusicRemove'), 'aria-label': t('aiMusicRemove'), onclick: () => { setCurrent(null); if (inPlan) render(); else draw(); } }, icon('close', 11))
       );
     };
@@ -903,8 +951,8 @@ export function openAiEdit(deps: {
     const out: HTMLElement[] = [
       h('div', { class: 'row', style: 'gap:16px;align-items:center;flex-wrap:wrap' },
         h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiProvider')), provider),
-        targetControl(() => undefined),
-        h('label', { class: 'check', style: 'align-items:center' }, subs, t('aiSubtitles'))
+        // Jednoduchý režim: délka a titulky se berou z posledního nastavení (mění se v Pro).
+        ...(simple() ? [] : [targetControl(() => undefined), h('label', { class: 'check', style: 'align-items:center' }, subs, t('aiSubtitles'))])
       ),
     ];
     out.push(musicControl(false));
@@ -1383,7 +1431,7 @@ export function openAiEdit(deps: {
               h('button', { class: 'small quiet ai-cut-del', title: t('aiCutRemove'), 'aria-label': t('aiCutRemove'), disabled: r.plan.cuts.length <= 1, onclick: () => { stop(); openSubs.delete(cut); r.plan.cuts.splice(i, 1); drawCuts(); } }, icon('close', 12))
             ),
             ...(cut.note ? [h('div', { class: 'faint ai-cut-note' }, cut.note)] : []),
-            h('div', { class: 'ai-cut-times' }, num('start'), h('span', { class: 'faint' }, '–'), num('end'), h('span', { class: 'faint' }, 's'), h('span', { class: 'grow' }), fxBtn, ...(subsBtn ? [subsBtn] : []))
+            h('div', { class: 'ai-cut-times' }, num('start'), h('span', { class: 'faint' }, '–'), num('end'), h('span', { class: 'faint' }, 's'), h('span', { class: 'grow' }), ...(simple() ? [] : [fxBtn]), ...(subsBtn ? [subsBtn] : []))
           )
         );
         list.append(row);

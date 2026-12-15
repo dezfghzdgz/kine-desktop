@@ -327,6 +327,11 @@ kbd {
 .side-mode-btn:hover { color: var(--text); }
 .side-mode-btn.active { background: var(--panel-raised); color: var(--text); box-shadow: var(--shadow-sm, none); }
 .simple-more { margin: 4px 0 0; }
+/* Jednoduchý režim (html[data-ui="simple"]): míň položek v menu, na klipech a v Živě. V Pro je vidět všechno. */
+html[data-ui='simple'] .side .tab[data-tab='games']:not(.active) { display: none; }
+html[data-ui='simple'] .filters > label:nth-child(1), html[data-ui='simple'] .filters > label:nth-child(2) { display: none; }
+html[data-ui='simple'] .clip .upload-options, html[data-ui='simple'] .clip .card-tools .rename, html[data-ui='simple'] .clip .card-tools .discord-share, html[data-ui='simple'] .clip .clip-layers { display: none; }
+html[data-ui='simple'] .live-page .quick-toggle, html[data-ui='simple'] .live-col-side .panel[data-fold='liveBrb'], html[data-ui='simple'] .live-col-side .panel[data-fold='liveHow'], html[data-ui='simple'] .live-col-side .move-btn, html[data-ui='simple'] .live-col-side .detach-btn { display: none; }
 /* Živě jako studio: na širokém okně stav + náhled vlevo, nastavení ve sbalitelných panelech vpravo. */
 .live-page { max-width: 660px; }
 .live-studio-grid { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
@@ -336,15 +341,22 @@ kbd {
   .live-studio-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(330px, 1fr); align-items: start; gap: 16px; }
 }
 .panel.foldable > .panel-title { cursor: default; }
-.panel.foldable .fold-btn { margin-left: auto; flex: none; }
-.panel.foldable .panel-title-right + .fold-btn { margin-left: 6px; }
+.panel.foldable .detach-btn { margin-left: auto; flex: none; }
+.panel.foldable .panel-title-right + .detach-btn { margin-left: 6px; }
+.panel.foldable .move-btn { margin-left: 0; flex: none; }
+.panel.foldable .drag-handle { cursor: grab; }
+.panel.foldable.drop-target { outline: 2px dashed var(--brand); outline-offset: 2px; }
+.main.panel-only { padding: 12px; }
+.main.panel-only .panel { max-width: none; }
+.panel.foldable .move-btn svg { transform: rotate(180deg); }
+.panel.foldable .fold-btn { margin-left: 0; flex: none; }
 .panel.foldable .fold-btn svg { transition: transform 0.15s ease; }
 .panel.foldable.folded .fold-btn svg { transform: rotate(-90deg); }
 .panel.foldable.folded > :not(.panel-title) { display: none; }
 /* Karta klipu: soubory nahrané zvlášť (kamera, druhý obraz) - klik je ukáže ve složce. */
 .layer-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: transparent; background-image: none; box-shadow: none; color: var(--text-dim); font-size: var(--fs-2xs); cursor: pointer; }
 .layer-chip:hover { color: var(--text); border-color: var(--text-faint); }
-.ai-music-library { max-width: 220px; }
+.ai-music-library, .ai-music-cloud { max-width: 220px; }
 .page > .panel + .panel { margin-top: 14px; }
 .plan-pill {
   display: inline-flex; align-items: center; padding: 2px 9px; border-radius: var(--radius-pill);

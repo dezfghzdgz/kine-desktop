@@ -69,8 +69,8 @@ import { chaptersText, markerChapters, parseHashtags } from '../shared/upload';
 import { hexToRgbTriplet } from '../shared/plan';
 import { makeT, type Key } from '../shared/i18n';
 import { hotkeyLabel } from '../shared/hotkeys';
-import { clipFileBase, defaultClipTitle, safeFilePart } from '../shared/clipNaming';
-import { DISCORD_FILE_MAX_BYTES } from '../shared/settingsSchema';
+import { clipFileBase, defaultClipTitle, formatBytes, safeFilePart } from '../shared/clipNaming';
+import { DISCORD_FILE_MAX_BYTES, isDiskLow, musicLibraryAdd } from '../shared/settingsSchema';
 import { clipsPlusActive, maxClipSecondsFor } from '../shared/plan';
 import { kineAppHeader, withKineHeader } from '../shared/kineClient';
 import { redactStreamKeys } from '../shared/redact';
@@ -117,7 +117,7 @@ import { AI_MUSIC_EXTENSIONS, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitTo
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
 import { SubtitleStore } from './subtitleStore';
-import { AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
+import { dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, aiEndpoints, aiJudgePrompt, aiModelsFrom, aiModelsHeaders, aiProviderAnswer, aiProviderOf, aiProviderRequest, aiWatchPrompt, sanitizeAiRef, type AiModelInfo, type AiPart, type AiProviderId, type AiRef, type AiThinking } from '../shared/aiProviders';
 import { aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart, type AiSceneFx } from '../shared/aiEffects';
@@ -938,6 +938,9 @@ class KineApp {
     // Plus vyprší nebo se zruší, automatické nahrávání se samo vrátí na ruční
     // (a do té doby hlídá i datum konce předplatného - src/shared/plan.ts).
     setInterval(() => void this.auth.refresh(), 60 * 60 * 1000);
+    // Málo místa na disku s klipy: říct to dřív, než se klip neuloží (kontrola hned a pak každých 5 minut).
+    if (!TEST_MODE) setTimeout(() => this.checkDiskSpace(), 15_000);
+    setInterval(() => this.checkDiskSpace(), 5 * 60 * 1000);
     // Koš: co v něm leží déle než týden, zmizí samo. Strop místa na klipy se hlídá taky.
     setInterval(() => {
       const n = this.library.purgeExpired();
@@ -2671,6 +2674,19 @@ class KineApp {
     if (!TEST_MODE) setTimeout(() => void checkForUpdates().catch(() => undefined), 20_000);
   }
 
+  /** Upozornění "dochází místo" podle volného místa na disku s klipy; zmizí samo, když se místo uvolní. */
+  checkDiskSpace(freeOverride?: number): void {
+    const free = freeOverride ?? freeDiskBytes(this.settings.clipsDir());
+    const has = this.notices.some((n) => n.id === 'disk-low');
+    if (isDiskLow(free)) {
+      const text = this.t('diskLowNotice', { free: formatBytes(free) });
+      if (!this.notices.some((n) => n.id === 'disk-low' && n.text === text)) this.addNotice({ id: 'disk-low', text, kind: 'warn', tab: 'settings:storage' });
+    } else if (has) {
+      this.notices = this.notices.filter((n) => n.id !== 'disk-low');
+      this.pushStatusSoon();
+    }
+  }
+
   private addNotice(notice: Omit<AppNotice, 'at'>): void {
     this.notices = [...this.notices.filter((n) => n.id !== notice.id), { ...notice, at: Date.now() }].slice(-8);
     this.pushStatusSoon();
@@ -3801,7 +3817,21 @@ class KineApp {
       // Řeč se jmény mluvčích a zvuky (smích, křik, střelba) věcně popsané - vtipná hláška z titulků by AI mátla.
       infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc), ...(doc?.summary ? { summary: doc.summary } : {}) });
     }
+    // Klipy, které se časově překrývají (dva stisky krátce po sobě): AI se to řekne, ať chvíli nepoužije dvakrát.
+    const notes = overlapNotes(this.aiSpans(infos.map((c) => c.id)));
+    for (const info of infos) {
+      const note = notes.get(info.id);
+      if (note) info.summary = `${note}${info.summary ? ` ${info.summary}` : ''}`.slice(0, 800);
+    }
     return infos;
+  }
+
+  /** Klipy na společné časové ose (jen klipy ze zásobníku - sestřihy a úpravy mají čas vzniku, ne čas děje). */
+  private aiSpans(ids: string[]): ClipSpan[] {
+    return ids
+      .map((id) => this.library.get(id))
+      .filter((c): c is Clip => !!c && !c.aiProject && c.kind !== 'recording' && !c.subsBurned)
+      .map((c) => ({ id: c.id, createdAt: c.createdAt, durationSeconds: c.durationSeconds }));
   }
 
   /** Malá kopie kousku klipu pro Kine AI Pro: 1 snímek za vteřinu, malý obraz, celý zvuk (smíchaná stopa). */
@@ -3999,7 +4029,11 @@ class KineApp {
     const title = this.aiDefaultTitle(infos);
     const clips = infos.map((c) => ({ id: c.id, title: c.title, durationSeconds: c.durationSeconds }));
     // Po plánu (od kohokoli): střihy přesně na doby, drop zvýraznit, hudbu uložit k plánu.
-    const finish = (plan: AiPlan): AiPlan => {
+    const finish = (raw: AiPlan): AiPlan => {
+      // Stejná chvíle ze dvou klipů jen jednou; časy efektů přichycené na skutečný zvuk (smích, výstřel...).
+      const deduped = dedupeCuts(raw.cuts, this.aiSpans(infos.map((c) => c.id)));
+      if (deduped.length < raw.cuts.length) log(`AI sestřih: ${raw.cuts.length - deduped.length} střihů se stejnou chvílí z jiného klipu vynecháno`);
+      const plan: AiPlan = { ...raw, cuts: deduped.map((cut) => snapFxToEvents(cut, this.subs.get(cut.clip)?.events ?? [])) };
       if (!music || !musicInfo) return plan;
       const length = musicInfo.durationSeconds;
       const duration = (id: string) => infos.find((c) => c.id === id)?.durationSeconds ?? 0;
@@ -4118,7 +4152,10 @@ class KineApp {
     const file = result.filePaths[0];
     const info = await probe(file).catch(() => null);
     if (!info || !info.hasAudio) throw new Error('ai-music-missing');
-    return { file, name: basename(file), durationSeconds: info.durationSeconds ?? null };
+    const picked = { file, name: basename(file), durationSeconds: info.durationSeconds ?? null };
+    // Knihovna hudby: appka si písničku jen zapamatuje (cestu a název), soubor nikam nekopíruje.
+    this.settings.update({ aiMusicLibrary: musicLibraryAdd(this.settings.get().aiMusicLibrary, picked) });
+    return picked;
   }
 
   /** "Do rytmu": střihy upraveného plánu znovu přesně na doby hudby (stejný rozbor jako při návrhu). */

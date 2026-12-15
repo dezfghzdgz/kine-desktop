@@ -60,7 +60,7 @@ export async function runTestDriver(kine: {
     const clipperApp = (kine as any).variant === 'clipper';
     result.variant = clipperApp ? 'clipper' : 'full';
     // Pauza mezi klipy vypnutá - zkouška dělá klipy rychle za sebou schválně (pauzu zkouší zvlášť níž).
-    kine.settings.update({ detection: 'always', clipSeconds, onboarded: true, toast: true, afterGame: 'review', clipCooldownSeconds: 0 });
+    kine.settings.update({ detection: 'always', clipSeconds, onboarded: true, toast: true, afterGame: 'review', clipCooldownSeconds: 0, uiMode: 'pro' });
     // KINE_TEST_FAKE_AUDIO=mix: hlasitost mikrofonu 50 % -> při uložení klipu jde mikrofon přes filtr hlasitosti v ffmpeg.
     if (process.env.KINE_TEST_FAKE_AUDIO === 'mix') kine.settings.update({ micGain: 0.5 });
 
@@ -346,6 +346,18 @@ export async function runTestDriver(kine: {
         `(() => { const chips = [...document.querySelectorAll('.section-nav .section-chip')]; return { count: chips.length, icons: chips.every((c) => c.querySelector('svg.icon')), active: (document.querySelector('.section-chip.active') || {}).dataset?.section, panels: document.querySelectorAll('.settings-page > .panel').length, hints: document.querySelectorAll('.settings-page .help-text').length, helpBtns: document.querySelectorAll('.settings-page .help-btn').length, groups: document.querySelectorAll('.section-nav .section-group').length }; })()`
       );
       const captureChips = await sw.webContents.executeJavaScript(`[...document.querySelectorAll('.section-nav .section-chip')].map((c) => c.dataset.section).join(',')`);
+      // Jednoduchý / Pro režim (0.28.0): Jednoduchý schová hlas, obraz v obraze a výkon; Pro je vrátí.
+      const chipsNow = () => sw.webContents.executeJavaScript(`[...document.querySelectorAll('.section-nav .section-chip')].map((c) => c.dataset.section).join(',')`);
+      await sw.webContents.executeJavaScript(`(() => { const b = document.querySelector('.side-mode-btn[data-mode="simple"]'); if (b) b.click(); return !!b; })()`);
+      await sleep(400);
+      const simpleChips: string = await chipsNow();
+      const simpleMore = await sw.webContents.executeJavaScript(`!!document.querySelector('.simple-more-btn') && !!document.querySelector('.side-mode-btn.active[data-mode="simple"]')`);
+      const simpleSaved = kine.settings.get().uiMode === 'simple';
+      await sw.webContents.executeJavaScript(`(() => { const b = document.querySelector('.simple-more-btn'); if (b) b.click(); return !!b; })()`);
+      await sleep(400);
+      const proChips: string = await chipsNow();
+      result.uiModeOk = simpleChips === 'hotkeys,quality,audio,camera,storage' && simpleMore && simpleSaved && proChips === captureChips && kine.settings.get().uiMode === 'pro';
+      if (!result.uiModeOk) log(`uiMode: simple=${simpleChips} more=${simpleMore} saved=${simpleSaved} pro=${proChips}`);
       await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.side .tab[data-tab="app"]'); if (c) c.click(); return !!c; })()`);
       await sleep(300);
       await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.section-chip[data-section="general"]'); if (c) c.click(); return !!c; })()`);
@@ -2178,6 +2190,18 @@ export async function runTestDriver(kine: {
           await sleep(500);
           opened = opened && (await liveWin.webContents.executeJavaScript(`!!document.querySelector('.live-start') && !!document.querySelector('.live-scene-panel') && !!document.querySelector('.live-preview') && ${withCamera ? "!!document.querySelector('.corner-picker')" : 'true'}`));
           await shot(liveWin, 'settings-live-tab');
+          // Studio (0.29.0): dva sloupce na širokém okně, panel jde sbalit a po překreslení sbalený zůstane.
+          const studio = await liveWin.webContents.executeJavaScript(`(() => { const m = document.querySelector('.live-col-main'), sd = document.querySelector('.live-col-side'); if (!m || !sd) return null; const a = m.getBoundingClientRect(), b = sd.getBoundingClientRect(); return { wide: window.innerWidth >= 1200, beside: b.left >= a.right - 1, below: b.top >= a.bottom - 1, folds: document.querySelectorAll('.live-col-side .fold-btn').length }; })()`);
+          await liveWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.panel[data-fold="liveBrb"] .fold-btn'); if (b) b.click(); return !!b; })()`);
+          await sleep(250);
+          (kine as any).pushStatus();
+          await sleep(250);
+          const foldedNow = await liveWin.webContents.executeJavaScript(`(() => { const p = document.querySelector('.panel[data-fold="liveBrb"]'); return !!p && p.classList.contains('folded') && [...p.children].filter((c) => !c.classList.contains('panel-title')).every((c) => getComputedStyle(c).display === 'none'); })()`);
+          await liveWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.panel[data-fold="liveBrb"] .fold-btn'); if (b) b.click(); return !!b; })()`);
+          await sleep(250);
+          const unfolded = await liveWin.webContents.executeJavaScript(`!document.querySelector('.panel[data-fold="liveBrb"]').classList.contains('folded')`);
+          result.liveStudioOk = !!studio && studio.folds === 4 && (studio.wide ? studio.beside : studio.below) && foldedNow && unfolded;
+          if (!result.liveStudioOk) log(`live studio: ${JSON.stringify(studio)} folded=${foldedNow} unfolded=${unfolded}`);
           // Psaní do názvu: stav z hlavního procesu (překreslení) nesmí sebrat kurzor ani rozepsaný text.
           await liveWin.webContents.executeJavaScript(`(() => { const i = document.querySelector('input.live-title'); i.focus(); i.value = 'E2E li'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
           (kine as any).pushStatus();
@@ -3314,6 +3338,14 @@ export async function runTestDriver(kine: {
           await sleep(200);
           musicPicked = await js(`(() => { const n = document.querySelector('.ai-dialog .ai-music-name'); return n ? n.textContent : null; })()`);
         }
+        // Knihovna hudby (0.28.0): vybraná písnička se zapamatuje; po odebrání jde vrátit jedním výběrem.
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-music-remove'); if (b) b.click(); return !!b; })()`);
+        await sleep(300);
+        const libOptions = await js(`(() => { const s = document.querySelector('.ai-dialog .ai-music-library'); if (!s) return -1; const n = s.options.length; s.value = '0'; s.dispatchEvent(new Event('change')); return n; })()`);
+        await sleep(300);
+        const libBack = await js(`(() => { const n = document.querySelector('.ai-dialog .ai-music-name'); return n ? n.textContent : null; })()`);
+        result.musicLibraryOk = !!musicPicked && libOptions === 3 && libBack === musicPicked && kine.settings.get().aiMusicLibrary.length === 1;
+        if (!result.musicLibraryOk) log(`knihovna hudby: picked=${musicPicked} options=${libOptions} back=${libBack} saved=${kine.settings.get().aiMusicLibrary.length}`);
         const ready = await js(`(() => ({ box: !!document.querySelector('.ai-dialog .ai-kine .kine-ai-box'), go: !!document.querySelector('.ai-dialog .ai-go:not(:disabled)'), privacy: document.querySelector('.ai-dialog .ai-privacy')?.textContent ?? '', badge: document.querySelector('.ai-dialog .ai-plan-badge')?.textContent ?? '', style: document.querySelector('.ai-dialog .ai-style.active')?.getAttribute('data-style') ?? '', prompt: !!document.querySelector('.ai-dialog .ai-prompt .ai-instructions'), about: !!document.querySelector('.ai-dialog details.ai-about .ai-privacy') }))()`);
         await shot(kw, 'settings-ai-kine');
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-go'); if (b) b.click(); return !!b; })()`);
@@ -3339,6 +3371,14 @@ export async function runTestDriver(kine: {
         const frames: any[] = edit ? edit.clips.flatMap((c: any) => c.frames ?? []) : [];
         const sent = edit ? { clips: edit.clips.length, frames: frames.length, jpegs: frames.every((f) => typeof f.jpeg === 'string' && f.jpeg.startsWith('/9j/') && f.jpeg.length > 500), times: frames.every((f) => typeof f.t === 'number'), language: edit.language, target: edit.targetSeconds, bytes: JSON.stringify(edit).length } : null;
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
+        // 0.27.0: výroba videa na pozadí - okno se schová, v rohu je pilulka, klik ho vrátí.
+        await sleep(300);
+        const bgClicked = await js(`(() => { const b = document.querySelector('.ai-dialog .ai-background'); if (b) b.click(); return !!b; })()`);
+        await sleep(400);
+        const bg = await js(`(() => { const p = document.querySelector('.ai-bg-pill'); const o = document.querySelector('.ai-overlay'); return { pill: !!p, hidden: !!o && getComputedStyle(o).display === 'none', text: p?.textContent ?? '' }; })()`);
+        await js(`(() => { const p = document.querySelector('.ai-bg-pill'); if (p) p.click(); return !!p; })()`);
+        await sleep(300);
+        const bgBack = await js(`(() => { const o = document.querySelector('.ai-overlay'); return !document.querySelector('.ai-bg-pill') && !!o && getComputedStyle(o).display !== 'none'; })()`);
         let made: any = null;
         for (let i = 0; i < 160 && !made; i++) {
           await sleep(500);
@@ -3388,6 +3428,7 @@ export async function runTestDriver(kine: {
         result.kineAi = {
           b0, b1, b2, b3, picked, offered, ready, planned: planned ? { cuts: planned.cuts, title: planned.title, error: planned.error, source: /picked by Kine AI/.test(planned.text ?? ''), fx: planned.fx, times: planned.times, music: planned.music, bpm: planned.bpm } : null, sent, style: edit?.style ?? null, fxEdit, musicPicked, musicSent: typeof edit?.music === 'string' ? edit.music.slice(0, 120) : null, placed, drawCalls, audio: madeInfo?.hasAudio ?? null,
           retry: { calls: editCalls, frames: editFrames },
+          background: { bgClicked, bg, bgBack },
           made: made ? `${made.durationSeconds} s` : null, project: madeNow?.aiProject ? { cuts: madeNow.aiProject.plan.cuts.length, speed: madeNow.aiProject.plan.cuts[0]?.speed ?? null, planAi: !!madeNow.aiProject.planAi } : null, reopened, selBefore, selAfter, rated,
           sample: sample ? { provider: sample.provider, rating: sample.rating, reasons: sample.reasons, planAi: sample.planAi?.cuts?.length ?? null, planFinal: sample.planFinal?.cuts?.length ?? null, clips: sample.clips?.length ?? null, video: sample.video, frames: sample.frames, appVersion: sample.appVersion } : null,
         };
@@ -3395,6 +3436,7 @@ export async function runTestDriver(kine: {
           b0.adult === false && b0.share === false && b0.shareDisabled === true && /18/.test(b0.status) && b0.privacy && b0.del &&
           b1.adult === true && b1.shareDisabled === false && b1.share === false &&
           b2.share === true && /ready/i.test(b2.status) && /1 of 5/.test(b2.status) &&
+          bgClicked && bg.pill && bg.hidden && bgBack &&
           editCalls === 2 && editFrames[1] > 0 && editFrames[1] < editFrames[0] &&
           picked === 2 && offered.ok && ready.box && ready.go && /Kine server/.test(ready.privacy) && /Free · 4\/5/.test(ready.badge) && ready.style === 'pro' && ready.prompt && ready.about && edit?.style === 'pro' &&
           !!planned && planned.cuts === 2 && /picked by Kine AI/.test(planned.text ?? '') && planned.fx === 2 &&
@@ -3792,7 +3834,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'clipCooldownOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

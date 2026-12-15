@@ -71,6 +71,9 @@ export function lastSessionClips<C extends Pick<Clip, 'id' | 'createdAt' | 'sess
   return sorted.filter((c) => (newest.sessionId ? c.sessionId === newest.sessionId : c.id === newest.id)).slice(0, max);
 }
 
+/** Běžící okno AI sestřihu schované na pozadí - nové otevření ho vrátí, místo aby vzniklo druhé. */
+let background: (() => void) | null = null;
+
 export function openAiEdit(deps: {
   t: T;
   /** Vybrané klipy; prázdné = okno se nejdřív zeptá, z čeho stříhat. */
@@ -91,6 +94,10 @@ export function openAiEdit(deps: {
   /** Okno se zavřelo (jakkoli) - výběr klipů v knihovně už není potřeba. */
   onClose?: () => void;
 }): void {
+  if (background) {
+    background();
+    return;
+  }
   const { t, api } = deps;
   let ids = [...deps.ids];
   const library = (): Clip[] => deps.clips?.() ?? [];
@@ -106,6 +113,8 @@ export function openAiEdit(deps: {
   /** Hotové video, které hráč otevřel k úpravě - po novém vyrenderování půjde do koše. */
   let replaced: Clip | null = null;
   let closed = false;
+  /** Jednoduchý režim appky: bez jemného ladění (vlastní AI, další efekty, filtr pro celé video). */
+  const simple = () => deps.settings().uiMode === 'simple';
   let missingMb = 0;
   /** Hudba pod sestřihem (vlastní soubor hráče) - před návrhem; v plánu žije v result.plan.music. */
   let music: AiMusic | null = null;
@@ -225,10 +234,45 @@ export function openAiEdit(deps: {
     // Hotový sestřih: hodnocení (i žádné) a vzorek odejdou při zavření - jen se zapnutým sdílením dat.
     if (state === 'done') sendFeedback();
     overlay.remove();
+    if (background === restore) background = null;
+    window.clearInterval(pillTimer);
+    pill.remove();
     document.removeEventListener('keydown', onKey, true);
     deps.onClose?.();
   }
+  // ---- na pozadí (0.27.0): AI navrhuje / video se vyrábí a hráč si mezitím prohlíží klipy ----
+  let minimized = false;
+  let pillTimer = 0;
+  const pill = h('button', { class: 'ai-bg-pill', onclick: () => restore() }) as HTMLButtonElement;
+  const pillText = (): string => (state === 'rendering' ? t('aiRendering', { percent }) : state === 'working' ? workText || t('aiWorkStart') : state === 'done' ? t('aiBgDone') : t('aiBgReady'));
+  const drawPill = () => {
+    clear(pill);
+    const busy = state === 'working' || state === 'rendering';
+    pill.classList.toggle('ready', !busy);
+    pill.append(busy ? h('span', { class: 'spin' }) : icon('sparkle', 14), h('span', {}, pillText()));
+  };
+  function minimize(): void {
+    if (minimized || closed) return;
+    minimized = true;
+    stopPreview?.();
+    overlay.classList.add('ai-min');
+    drawPill();
+    document.body.append(pill);
+    pillTimer = window.setInterval(drawPill, 500);
+    background = restore;
+  }
+  function restore(): void {
+    if (!minimized) return;
+    minimized = false;
+    background = null;
+    window.clearInterval(pillTimer);
+    pill.remove();
+    overlay.classList.remove('ai-min');
+    render();
+  }
+  const backgroundButton = () => h('button', { class: 'small quiet ai-background', title: t('aiBackgroundHint'), onclick: () => minimize() }, icon('shrink', 12), t('aiBackground'));
   const onKey = (e: KeyboardEvent) => {
+    if (minimized) return;
     if (e.key === 'Escape' && state !== 'rendering') {
       e.stopPropagation();
       close();
@@ -504,8 +548,30 @@ export function openAiEdit(deps: {
       clear(box);
       const m = current();
       if (!m) {
+        // Knihovna hudby: naposledy vybrané písničky jedním výběrem (bez hledání souboru znovu).
+        const lib = deps.settings().aiMusicLibrary ?? [];
+        const library = h('select', { class: 'ai-music-library', title: t('aiMusicLibraryHint'), 'aria-label': t('aiMusicLibrary') }) as HTMLSelectElement;
+        library.append(
+          h('option', { value: '' }, t('aiMusicLibrary')),
+          ...lib.map((x, i) => h('option', { value: String(i) }, x.durationSeconds ? `${x.name} · ${formatMusicTime(x.durationSeconds)}` : x.name)),
+          h('option', { value: 'clear' }, t('aiMusicLibraryClear'))
+        );
+        library.addEventListener('change', () => {
+          if (library.value === 'clear') {
+            deps.saveSettings({ aiMusicLibrary: [] });
+            draw();
+            return;
+          }
+          const x = lib[Number(library.value)];
+          const m = x ? sanitizeAiMusic({ file: x.file, name: x.name, durationSeconds: x.durationSeconds, offset: 0 }) : null;
+          if (!m) return;
+          setCurrent(m);
+          if (inPlan) void snap();
+          else draw();
+        });
         box.append(
           h('button', { class: 'small quiet ai-music-add', disabled: !api.pickMusic, onclick: () => void pick() }, icon('music', 13), t('aiMusicAdd')),
+          ...(lib.length > 0 ? [library] : []),
           h('span', { class: 'faint ai-music-hint' }, t('aiMusicHint'))
         );
         return;
@@ -814,7 +880,8 @@ export function openAiEdit(deps: {
     const provider = h('select', { class: 'ai-provider' }) as HTMLSelectElement;
     provider.append(
       h('option', { value: 'local' }, t('aiProviderLocal')),
-      h('option', { value: 'own' }, t('aiProviderOwn')),
+      // Jednoduchý režim: vlastní AI (klíče, modely) jen pro toho, kdo ji už má vybranou.
+      ...(simple() && s.aiProvider !== 'own' ? [] : [h('option', { value: 'own' }, t('aiProviderOwn'))]),
       h('option', { value: 'kine', disabled: !kine?.available }, kine?.available ? t('aiProviderKineOn') : t('aiProviderKine')),
       h('option', { value: 'kinePro', disabled: !kine?.proAvailable }, kine?.proAvailable ? t('aiProviderKinePro') : t('aiProviderKineProOff'))
     );
@@ -1171,7 +1238,7 @@ export function openAiEdit(deps: {
         field(t('aiFxTransition'), select('ai-fx-transition', [['', t('aiFxOff')], ...AI_TRANSITIONS.map((v) => [v, t(v === 'fade' ? 'aiTransFade' : 'aiTransFlash')] as [string, string])], fx.transition ?? '', (v) => setFx(cut, { transition: (v || undefined) as AiCutFx['transition'] }))),
         h('label', { class: 'check ai-fx-check' }, shake, t('aiFxShake')),
         field(t('aiFxText'), text),
-        moreFx(cut, redraw)
+        ...(simple() ? [] : [moreFx(cut, redraw)])
       );
     };
     /** Zvuk, zastavený snímek a efekty ve scéně (0.26.0) - pod základními efekty střihu. */
@@ -1348,7 +1415,7 @@ export function openAiEdit(deps: {
         h('span', { class: 'faint' }, r.plan.source === 'own' ? t('aiSourceOwn') : r.plan.source === 'kinePro' ? t('aiSourceKinePro') : r.plan.source === 'kine' ? t('aiSourceKine') : t('aiSourceLocal')),
         h('span', { class: 'grow' }),
         // Bez AI je nový návrh hned a zadarmo - délka se projeví rovnou; AI se zeptá až na tlačítko.
-        h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiFxAllFilter')), allFilter),
+        ...(simple() ? [] : [h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiFxAllFilter')), allFilter)]),
         targetControl(() => { if (local) void makePlan(); }),
         ...(local ? [replan] : [])
       ),
@@ -1445,7 +1512,7 @@ export function openAiEdit(deps: {
     else
       box.append(
         h('div', { class: 'row', style: 'gap:10px;align-items:center' }, h('span', { class: 'ai-work-text' }, state === 'rendering' ? t('aiRendering', { percent }) : workText), state === 'rendering' ? h('span', { class: 'subs-bar ai-bar' }, h('i', { style: `width:${percent}%` })) : null),
-        ...(state === 'working' ? [h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' }, h('button', { class: 'small quiet', onclick: close }, t('cancel')))] : [])
+        h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' }, backgroundButton(), ...(state === 'working' ? [h('button', { class: 'small quiet', onclick: close }, t('cancel'))] : []))
       );
   }
 

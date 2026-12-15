@@ -668,7 +668,7 @@ function render() {
   const newMain =
     tab === 'kine'
       ? h('div', { class: 'main kine' }, renderKineTab(), renderKineBar())
-      : h('div', { class: 'main' }, h('div', { class: `page ${tab === 'clips' ? 'wide' : ''}` }, renderTab()));
+      : h('div', { class: 'main' }, h('div', { class: `page ${tab === 'clips' || tab === 'live' ? 'wide' : ''}` }, renderTab()));
   if (tab !== 'kine') app.append(renderSide());
   syncRecTimer();
   syncAudioWatch();
@@ -1946,7 +1946,7 @@ function renderLive() {
 
   return h(
     'div',
-    { class: 'stack' },
+    { class: 'stack live-page' },
     ...pageTitle(t('tabLive'), {
       id: 'live',
       help: t('liveDialogIntro'),
@@ -1957,6 +1957,14 @@ function renderLive() {
         h('span', {}, icon('sliders', 14), ' ', t('quickToggle'))
       ),
     }),
+    // Studio (0.29.0): vlevo to, na co se při vysílání kouká (stav, náhled, scény), vpravo nastavení
+    // ve sbalitelných panelech - na širokém okně vedle sebe, na úzkém pod sebou jako dřív.
+    h(
+    'div',
+    { class: 'live-studio-grid' },
+    h(
+    'div',
+    { class: 'stack live-col-main' },
     statusPanel,
     settings.liveQuickPanel ? quickPanel(false) : null,
     // Po skončení vysílání: záznam na Kine (zveřejnit / otevřít).
@@ -2041,8 +2049,11 @@ function renderLive() {
       )
     ),
 
-
+    ),
     h(
+    'div',
+    { class: 'stack live-col-side' },
+    foldable('liveInfo', h(
       'div',
       { class: 'panel stack' },
       ...panelTitle('info', t('liveSecInfo'), { id: 'liveInfo' }),
@@ -2091,12 +2102,12 @@ function renderLive() {
       ),
       // Jde měnit i za běhu - Kine nový náhled ukáže hned.
       liveThumbnailField()
-    ),
+    )),
 
-    liveChatRecordingPanel(),
+    foldable('liveChat', liveChatRecordingPanel()),
 
     // "Hned jsem zpět": soukromí a pauza během vysílání (hra i kamera se schovají).
-    h(
+    foldable('liveBrb', h(
       'div',
       { class: 'panel stack' },
       ...panelTitle('pause', t('liveBrbTitle'), { id: 'liveBrb', help: t('liveBrbIntro') }),
@@ -2117,9 +2128,9 @@ function renderLive() {
       ),
       checkbox('liveBrbMuteMic', t('liveBrbMuteMic'), { icon: 'micOff' }),
       hotkeyField('liveBrbHotkey', t('liveBrbHotkey'), t('liveBrbHotkeyHint'), { clearable: true, icon: 'keyboard' })
-    ),
+    )),
 
-    h(
+    foldable('liveHow', h(
       'div',
       { class: 'panel stack' },
       ...panelTitle('gauge', t('liveSecHow'), { id: 'liveHow', help: t('liveDialogQualityHint') + ' ' + t('liveUploadNeed', { mbps: liveUploadMbps(kbps) }) }),
@@ -2151,10 +2162,63 @@ function renderLive() {
       // Monitor / aplikace se vybírá v "Co jde do vysílání" (okno jako na Discordu) - stejné jako pro klipy.
       checkbox('liveOpenPage', t('liveOpenPage'), { icon: 'external' }),
       checkbox('liveCompat', t('liveCompatSetting'), { icon: 'gauge', disabled: locked, help: t('liveCompatHint') })
-    ),
+    )),
 
     h('div', {}, h('button', { class: 'small quiet live-studio', onclick: () => void kine.openKine('/live') }, icon('external', 14), t('liveDialogStudio')))
+    )
+    )
   );
+}
+
+/**
+ * Sbalitelný panel (záložka Živě): šipka v nadpisu panel sbalí na jeden řádek, appka si to pamatuje.
+ * Sbalený panel jen schová obsah - nastavení v něm platí dál.
+ */
+const FOLD_STORE = 'kine-live-folded';
+function foldedPanels(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FOLD_STORE) ?? '[]');
+    return new Set(Array.isArray(raw) ? raw.map(String) : []);
+  } catch {
+    return new Set();
+  }
+}
+function foldable(id: string, panel: HTMLElement): HTMLElement {
+  const title = panel.querySelector('.panel-title');
+  if (!title) return panel;
+  const folded = foldedPanels().has(id);
+  panel.classList.add('foldable');
+  panel.classList.toggle('folded', folded);
+  panel.dataset.fold = id;
+  const btn = h('button', { class: 'small quiet icon-btn fold-btn', title: t(folded ? 'panelUnfold' : 'panelFold'), 'aria-label': t(folded ? 'panelUnfold' : 'panelFold'), 'aria-expanded': String(!folded) }, icon('chevronDown', 14));
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const now = foldedPanels();
+    if (now.has(id)) now.delete(id);
+    else now.add(id);
+    try {
+      localStorage.setItem(FOLD_STORE, JSON.stringify([...now]));
+    } catch {
+      // nevadí - příště bude panel rozbalený
+    }
+    render();
+  });
+  title.append(btn);
+  return panel;
+}
+
+/**
+ * Jednoduchý / Pro režim: Jednoduchý schová pokročilé oddíly nastavení (hlas, obraz v obraze,
+ * výkon) a jemné ladění AI sestřihu. Nic nevypíná - jen toho je na očích míň.
+ */
+const SIMPLE_HIDDEN: readonly SettingsSection[] = ['voice', 'pip', 'performance'];
+function isSimple(): boolean {
+  return settings.uiMode === 'simple';
+}
+function modeSwitch(): HTMLElement {
+  const btn = (mode: 'simple' | 'pro', label: string) =>
+    h('button', { class: `side-mode-btn ${settings.uiMode === mode ? 'active' : ''}`, 'data-mode': mode, role: 'radio', 'aria-checked': String(settings.uiMode === mode), onclick: () => { if (settings.uiMode !== mode) update({ uiMode: mode }); } }, label);
+  return h('div', { class: 'side-mode', role: 'radiogroup', 'aria-label': t('uiMode'), title: t('uiModeHint') }, btn('simple', t('uiModeSimple')), btn('pro', t('uiModePro')));
 }
 
 function renderSide() {
@@ -2193,7 +2257,8 @@ function renderSide() {
       { class: 'side-nav' },
       ...top.map(tabButton),
       h('div', { class: 'side-section' }, t('sideSettings')),
-      ...rest.map(tabButton)
+      ...rest.map(tabButton),
+      modeSwitch()
     ),
     h(
       'div',
@@ -2691,10 +2756,13 @@ function sectionNav(kind: 'settings' | 'app') {
       );
   const label = t(kind === 'settings' ? 'tabSettings' : 'tabApp');
   if (kind === 'app') return h('div', { class: 'section-nav', role: 'tablist', 'aria-label': label }, ...list.map(chip));
+  // Jednoduchý režim: pokročilé oddíly nejsou vidět (otevřený oddíl zůstane - třeba po kliknutí na upozornění).
+  const shown = (id: SettingsSection) => !isSimple() || !SIMPLE_HIDDEN.includes(id) || id === active;
+  const groups = SETTINGS_GROUPS.map((g) => ({ key: g.key, ids: g.ids.filter(shown) })).filter((g) => g.ids.length > 0);
   return h(
     'div',
     { class: 'section-nav grouped', role: 'tablist', 'aria-label': label },
-    ...SETTINGS_GROUPS.map((g) =>
+    ...groups.map((g) =>
       h(
         'div',
         { class: 'section-group', style: `flex-grow:${g.ids.length};min-width:min(100%, ${g.ids.length * 72 + (g.ids.length - 1) * 6}px)`, role: 'presentation' },
@@ -2735,7 +2803,17 @@ function renderSettings() {
     default:
       body = [storagePanel()];
   }
-  return h('div', { class: 'stack settings-page' }, h('h1', {}, t('settingsTitle')), sectionNav('settings'), ...body);
+  const hidden = isSimple() ? SIMPLE_HIDDEN.filter((id) => id !== settingsSection).length : 0;
+  return h(
+    'div',
+    { class: 'stack settings-page' },
+    h('h1', {}, t('settingsTitle')),
+    sectionNav('settings'),
+    ...body,
+    hidden > 0
+      ? h('div', { class: 'hint simple-more' }, t('uiModeMore', { count: hidden }), ' ', h('button', { class: 'link-btn simple-more-btn', onclick: () => update({ uiMode: 'pro' }) }, t('uiModeShowAll')))
+      : null
+  );
 }
 
 /** Záložka Appka: vzhled, obecné (jazyk, start s Windows, oznámení, co po spuštění), o appce (verze, aktualizace, diagnostika). */
@@ -5911,6 +5989,15 @@ function clipCard(clip: Clip): HTMLElement {
       { class: 'body' },
       titleEl,
       h('div', { class: 'row', style: 'gap:8px' }, gameChip(clip), h('span', { class: 'meta' }, clipMeta(clip, settings.lang))),
+      // Klip z víc souborů (kamera / druhý obraz nahrané zvlášť): každý jde ukázat ve složce.
+      !clip.deletedAt && (clip.camera || clip.pip)
+        ? h(
+            'div',
+            { class: 'row clip-layers', style: 'gap:6px' },
+            clip.camera ? h('button', { class: 'layer-chip layer-camera', title: t('clipLayerRevealHint'), onclick: (e: Event) => { e.stopPropagation(); void kine.revealFile(clip.camera!.file); } }, icon('camera', 12), t('clipLayerCamera')) : null,
+            clip.pip ? h('button', { class: 'layer-chip layer-pip', title: t('clipLayerRevealHint'), onclick: (e: Event) => { e.stopPropagation(); void kine.revealFile(clip.pip!.file); } }, icon('pip', 12), t('clipLayerPip')) : null
+          )
+        : null,
       clip.deletedAt ? h('div', { class: 'meta trash-meta' }, t('trashDeletedAt', { date: formatDate(clip.deletedAt, settings.lang), days: daysLeftInTrash(clip.deletedAt) })) : null,
       uploadState(clip),
       actions,

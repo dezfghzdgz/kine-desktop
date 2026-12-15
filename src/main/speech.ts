@@ -19,6 +19,7 @@ import {
   type SpeechStatus,
   type SpeechTrackKind,
   type SpeechTrackResult,
+  trustedLanguage,
 } from '../shared/speech';
 
 export type SpeechWorker = {
@@ -386,7 +387,16 @@ export class SpeechEngine {
         );
         if (result.type !== 'result') throw new Error('unexpected answer from the speech process');
         // Jazyk poznaný v prvním kusu s řečí platí pro zbytek klipu (ať se v půlce nezmění).
-        if (language === 'auto' && result.language && result.tracks.some((t) => t.segments.length > 0)) language = result.language;
+        if (language === 'auto' && result.language && result.tracks.some((t) => t.segments.length > 0)) {
+          const trusted = trustedLanguage(result.language, job.hint);
+          language = trusted;
+          if (trusted !== result.language) {
+            // Model "poznal" podobný jazyk (polštinu místo češtiny): tenhle kus znovu, jazykem appky.
+            this.deps.log(`řeč: poznaný jazyk ${result.language} nahrazen jazykem appky ${trusted} - kus se přepíše znovu`);
+            c--;
+            continue;
+          }
+        }
         for (const track of result.tracks) merged.set(track.kind, [...(merged.get(track.kind) ?? []), ...track.segments]);
       } finally {
         for (const t of wavs) rmSync(t.wav, { force: true });

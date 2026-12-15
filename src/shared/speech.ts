@@ -293,6 +293,27 @@ export function soundScores(events: readonly { name?: unknown; prob?: unknown }[
  * smíchu taky body - proto má smích přednost: stačí mu menší jistota a řev musí být zřetelně
  * silnější. null = ani jedno.
  */
+/** Jazyky, které si malý model plete s jazykem appky (podobně znějící sousedé). */
+const CONFUSED_WITH: Record<string, readonly string[]> = {
+  cs: ['sk', 'pl', 'sl', 'hr', 'bs', 'sr', 'ru', 'uk', 'be', 'bg', 'mk'],
+  sk: ['cs', 'pl', 'sl', 'hr', 'bs', 'sr', 'ru', 'uk', 'be', 'bg', 'mk'],
+  pl: ['cs', 'sk', 'ru', 'uk', 'be', 'sl', 'hr'],
+  uk: ['ru', 'be', 'pl', 'bg'],
+};
+
+/**
+ * Jazyk, který model poznal sám: když je to podobně znějící soused jazyka appky (čeština poznaná jako
+ * polština nebo slovenština), bere se jazyk appky - malý model si je plete a přepsal by celý klip
+ * špatným jazykem. Jiný jazyk (angličtina, němčina...) se nechá. Kdo opravdu mluví sousedním jazykem,
+ * nastaví si jazyk řeči ručně. Vrací jazyk, kterým se má přepisovat.
+ */
+export function trustedLanguage(detected: string | null | undefined, hint: string | null | undefined): string {
+  const d = (detected ?? '').toLowerCase();
+  const h = (hint ?? '').toLowerCase();
+  if (!d) return h || 'en';
+  return h && (CONFUSED_WITH[h] ?? []).includes(d) ? h : d;
+}
+
 export function laughOrShout(scores: Pick<SoundScores, 'laugh' | 'shout'>): 'laugh' | 'shout' | null {
   if (scores.laugh >= 0.2 && scores.laugh >= scores.shout * 0.75) return 'laugh';
   if (scores.shout >= 0.35 && scores.shout > scores.laugh * 1.6) return 'shout';

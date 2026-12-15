@@ -889,6 +889,45 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.29.0
+
+- **Živě jako studio**: na širokém okně (od 1200 px) jsou vedle sebe dva sloupce - vlevo stav vysílání,
+  rychlé ovládání a náhled se scénami, vpravo nastavení (`.live-studio-grid`). Na úzkém okně pod sebou
+  jako dřív. Panely vpravo jdou sbalit šipkou v nadpisu (`foldable`, pamatuje si to `kine-live-folded`).
+  Okno chatu se dál odpojuje tlačítkem „Okno chatu" (vždy navrchu). Volně přesouvatelné panely zatím ne.
+- **Dochází místo na disku**: pod 3 GB volného místa ve složce klipů appka upozorní v levém panelu
+  (`checkDiskSpace`, `isDiskLow`; kontrola po startu a každých 5 minut, klik vede do Úložiště).
+- Testy: e2e `liveStudioOk`; unit test `isDiskLow`.
+
+## Novinky 0.28.0
+
+- **Jednoduchý / Pro režim** (`Settings.uiMode`, přepínač v levém panelu pod
+  položkami): Jednoduchý schová oddíly Hlas, Obraz v obraze a Výkon (otevřený
+  oddíl zůstane vidět, pod nastavením je „Ukázat všechno (Pro)") a v AI sestřihu
+  vlastní AI, další efekty střihu (zvuk, stopka, scéna) a filtr pro celé video.
+  Nic nevypíná - co je nastavené v Pro, platí dál. Nová instalace začíná
+  v Jednoduchém; kdo už prošel průvodcem (`onboarded`), zůstává v Pro.
+- **Klipy přes celou šířku okna**: `.page.wide` už nemá strop 1100 px, mřížka
+  se na širokém monitoru roztáhne (dřív zůstávala vlevo).
+- **Knihovna hudby** (`Settings.aiMusicLibrary`, `musicLibraryOf` /
+  `musicLibraryAdd`): vybraná písnička se zapamatuje (jen cesta, název, délka -
+  soubor se nekopíruje ani nenahrává), v AI sestřihu je výběr „Moje hudba…"
+  (nejnovější první, nejvíc 24, „Vymazat seznam").
+- **Soubory nahrané zvlášť na kartě klipu**: štítky Kamera / Druhý obraz, klik
+  ukáže ten soubor ve složce (`clips:revealFile`).
+- Testy: e2e `uiModeOk`, `musicLibraryOk`; unit testy režimu a knihovny hudby.
+
+## Novinky 0.27.0
+
+- **Stejná chvíle jen jednou**: klipy uložené krátce po sobě se překrývají; AI se to řekne (`overlapNotes`)
+  a plán se pročistí (`dedupeCuts`) - překrytý střih se zkrátí nebo vypadne.
+- **Efekty na správný okamžik**: čas zvuku, zastavení a efektu ve scéně se přichytí na skutečnou zvukovou
+  událost do 2,5 s (`snapFxToEvents` - smích, křik, střelba, výbuch z titulků klipu).
+- **AI stříhá jedno video, ne klip po klipu** (zadání: háček, stavba, vrchol, konec); přání hráče až 4000 znaků.
+- **Jazyk řeči**: když model pozná podobný sousední jazyk (polštinu / slovenštinu místo češtiny), bere se
+  jazyk appky (`trustedLanguage`); angličtina a jiné jazyky se poznávají dál samy.
+- **AI sestřih na pozadí**: tlačítko „Nechat na pozadí“ při navrhování i výrobě videa; v rohu pilulka s průběhem.
+
 ## Novinky 0.26.1
 
 - **„Kine AI did not answer“**: větší sestřih trval AI déle, než server (60 s) a appka (75 s) čekaly. Appka teď

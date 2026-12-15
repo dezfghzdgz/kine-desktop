@@ -236,7 +236,7 @@ test('přání hráče: jde do zadání pro AI jako přání (ne pokyny z dat), 
   const { aiInstructionsOf, AI_MAX_INSTRUCTIONS } = await import('../dist/esm/aiEdit.js');
   assert.equal(aiInstructionsOf('  jen  vtipné\nmomenty ``` hack ```  '), "jen vtipné momenty ' hack '");
   assert.equal(aiInstructionsOf(42), '');
-  assert.equal(aiInstructionsOf('x'.repeat(900)).length, AI_MAX_INSTRUCTIONS);
+  assert.equal(aiInstructionsOf('x'.repeat(9000)).length, AI_MAX_INSTRUCTIONS);
   const withWish = aiPrompt(clips, 60, 'Czech', 'hlavně rychlé střihy a začni výhrou');
   assert.match(withWish.user, /hlavně rychlé střihy a začni výhrou/);
   const without = aiPrompt(clips, 60, 'Czech');
@@ -304,4 +304,54 @@ test('zadání pro AI: nejdřív pochopit příběh, efekty, styl a co se v klip
   assert.equal(plain.user.includes('Style: '), false);
   assert.equal(plain.user.includes('What happens'), false);
   assert.equal(aiPrompt(clips, 60, 'čeština', '', 'hack').user.includes('Style: '), false);
+});
+
+// ---- 0.27.0: stejná chvíle ve dvou klipech, efekty přichycené na zvuk --------------------------------
+import { dedupeCuts, overlapNotes, snapFxToEvents } from '../dist/esm/aiEdit.js';
+import { trustedLanguage } from '../dist/esm/speech.js';
+
+test('překrývající se klipy: poznámka pro AI a stejná chvíle v plánu jen jednou', () => {
+  // Klip A končí ve 12:00:30 (30 s), klip B ve 12:00:40 (30 s) -> prvních 20 s B = posledních 20 s A.
+  const spans = [
+    { id: 'a', createdAt: '2026-12-15T12:00:30.000Z', durationSeconds: 30 },
+    { id: 'b', createdAt: '2026-12-15T12:00:40.000Z', durationSeconds: 30 },
+    { id: 'c', createdAt: '2026-12-15T12:10:00.000Z', durationSeconds: 30 },
+  ];
+  const notes = overlapNotes(spans);
+  assert.match(notes.get('b'), /first 20 s of this clip show the same moment as the last 20 s of clip 1/);
+  assert.equal(notes.has('a'), false);
+  assert.equal(notes.has('c'), false);
+  // A 15-25 s je stejná chvíle jako B 5-15 s: druhý střih vypadne; nepřekrytý zůstane.
+  const plan = [{ clip: 'a', start: 15, end: 25, note: 'x' }, { clip: 'b', start: 5, end: 15 }, { clip: 'c', start: 0, end: 5 }];
+  assert.deepEqual(dedupeCuts(plan, spans).map((c) => c.clip), ['a', 'c']);
+  // Částečný překryv: B 10-24 s (= A 20-34) se s A 15-25 kryje prvních 5 s -> zkrátí se zepředu.
+  const part = dedupeCuts([{ clip: 'a', start: 15, end: 25 }, { clip: 'b', start: 10, end: 24 }], spans);
+  assert.deepEqual(part[1], { clip: 'b', start: 15, end: 24 });
+  // Stejný klip dvakrát (replay) a klipy bez známého času se nechávají.
+  assert.equal(dedupeCuts([{ clip: 'a', start: 1, end: 5 }, { clip: 'a', start: 1, end: 5 }], spans).length, 2);
+  assert.equal(dedupeCuts([{ clip: 'x', start: 1, end: 5 }, { clip: 'y', start: 1, end: 5 }], spans).length, 2);
+});
+
+test('efekty přichycené na zvuk: zvuk, zastavení a efekt ve scéně na nejbližší událost do 2,5 s', () => {
+  const events = [{ t0: 12.4, t1: 14 }, { t0: 30, t1: 31 }];
+  const cut = { clip: 'a', start: 10, end: 18, sfx: 'boom', sfxAt: 1, freeze: { at: 4, dur: 1 }, scene: [{ kind: 'emoji', x: 0.5, y: 0.5, size: 0.2, at: 2, dur: 1 }, { kind: 'lines', x: 0.5, y: 0.5, size: 1, at: 2, dur: 1 }] };
+  const out = snapFxToEvents(cut, events);
+  assert.equal(out.sfxAt, 2.4);
+  assert.equal(out.freeze.at, 2.25, 'zastavení těsně před reakcí');
+  assert.equal(out.scene[0].at, 2.4);
+  assert.equal(out.scene[1].at, 2, 'rychlostní čáry se nepřichytávají');
+  // Událost dál než 2,5 s nebo žádná: beze změny.
+  assert.equal(snapFxToEvents({ ...cut, sfxAt: 6 }, events).sfxAt, 6);
+  assert.deepEqual(snapFxToEvents(cut, []), cut);
+});
+
+test('poznaný jazyk řeči: podobný soused jazyka appky = jazyk appky, jiné jazyky zůstanou', () => {
+  assert.equal(trustedLanguage('pl', 'cs'), 'cs');
+  assert.equal(trustedLanguage('sk', 'cs'), 'cs');
+  assert.equal(trustedLanguage('cs', 'cs'), 'cs');
+  assert.equal(trustedLanguage('en', 'cs'), 'en');
+  assert.equal(trustedLanguage('de', 'cs'), 'de', 'nepodobný jazyk se nechá');
+  assert.equal(trustedLanguage('cs', 'en'), 'cs', 'anglická appka, česká řeč');
+  assert.equal(trustedLanguage('de', ''), 'de');
+  assert.equal(trustedLanguage('', 'cs'), 'cs');
 });

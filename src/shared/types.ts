@@ -337,6 +337,13 @@ export type Settings = {
   aiSubtitles: boolean;
   /** Styl AI sestřihu (předvolba: profi, TikTok, filmový, meme, klidný) - shared/aiEffects. */
   aiStyle: import('./aiEffects').AiStyle;
+  /** Vlastní knihovna hudby do sestřihů: naposledy vybrané soubory (jen cesta a název, nic se nekopíruje). */
+  aiMusicLibrary: { file: string; name: string; durationSeconds: number | null }[];
+  /**
+   * Jednoduchý / Pro režim appky. Jednoduchý schová pokročilé oddíly nastavení a jemné ladění
+   * AI sestřihu; nic nevypíná - co si hráč nastavil v Pro, platí dál.
+   */
+  uiMode: 'simple' | 'pro';
   /**
    * Ikona (zástupce) na ploše: po instalaci a po každé aktualizaci se vytvoří
    * znovu, když chybí; vypnutí ji smaže. Zástupce v nabídce Start je vždycky.

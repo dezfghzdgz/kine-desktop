@@ -304,10 +304,10 @@ test('AI sestřih: kdo stříhá (i Kine AI Pro), přání hráče jako jeden ř
   assert.equal(s.aiProvider, 'kinePro');
   assert.equal(s.aiProviderChosen, true);
   assert.equal(s.aiInstructions, 'jen vtipné momenty');
-  const bad = sanitizeSettings({ aiProvider: 'gemini', aiProviderChosen: 'ano', aiInstructions: 'x'.repeat(2000) });
+  const bad = sanitizeSettings({ aiProvider: 'gemini', aiProviderChosen: 'ano', aiInstructions: 'x'.repeat(9000) });
   assert.equal(bad.aiProvider, 'local');
   assert.equal(bad.aiProviderChosen, false);
-  assert.equal(bad.aiInstructions.length, 600);
+  assert.equal(bad.aiInstructions.length, 4000);
 });
 
 test('AI sestřih: styl (Profi, TikTok...) jen ze seznamu, jinak Auto', () => {
@@ -324,4 +324,38 @@ test('pauza mezi klipy: výchozí 3 s, jen nabízené hodnoty, 0 = vypnuto', () 
   assert.equal(sanitizeSettings({ clipCooldownSeconds: 10 }).clipCooldownSeconds, 10);
   assert.equal(sanitizeSettings({ clipCooldownSeconds: 7 }).clipCooldownSeconds, 3);
   assert.equal(sanitizeSettings({ clipCooldownSeconds: 'x' }).clipCooldownSeconds, 3);
+});
+
+test('režim appky: nová instalace Jednoduchý, kdo už appku používal, zůstává v Pro', () => {
+  assert.equal(sanitizeSettings({}).uiMode, 'simple');
+  assert.equal(sanitizeSettings({ onboarded: true }).uiMode, 'pro');
+  assert.equal(sanitizeSettings({ onboarded: true, uiMode: 'simple' }).uiMode, 'simple');
+  assert.equal(sanitizeSettings({ uiMode: 'pro' }).uiMode, 'pro');
+  assert.equal(sanitizeSettings({ uiMode: 'cokoli' }).uiMode, 'simple');
+});
+
+test('knihovna hudby: bez opakování, nejnovější první, s limitem', async () => {
+  const { musicLibraryOf, musicLibraryAdd, MUSIC_LIBRARY_MAX } = await import('../dist/esm/settingsSchema.js');
+  assert.deepEqual(musicLibraryOf('nic'), []);
+  const a = { file: 'C:\\hudba\\prvni.mp3', name: 'prvni.mp3', durationSeconds: 181.234 };
+  const b = { file: 'C:\\hudba\\druha.mp3', name: '', durationSeconds: null };
+  let list = musicLibraryAdd([], a);
+  list = musicLibraryAdd(list, b);
+  assert.equal(list[0].name, 'druha.mp3');
+  assert.equal(list[1].durationSeconds, 181.23);
+  list = musicLibraryAdd(list, a);
+  assert.deepEqual(list.map((x) => x.name), ['prvni.mp3', 'druha.mp3']);
+  for (let i = 0; i < 40; i++) list = musicLibraryAdd(list, { file: `C:\\hudba\\${i}.mp3`, name: `${i}.mp3`, durationSeconds: 10 });
+  assert.equal(list.length, MUSIC_LIBRARY_MAX);
+  assert.equal(list[0].name, '39.mp3');
+  assert.equal(sanitizeSettings({ aiMusicLibrary: [a, a, { file: '' }, null] }).aiMusicLibrary.length, 1);
+});
+
+test('málo místa na disku: pod 3 GB ano, neznámé místo ne', async () => {
+  const { isDiskLow, DISK_LOW_BYTES } = await import('../dist/esm/settingsSchema.js');
+  assert.equal(isDiskLow(DISK_LOW_BYTES - 1), true);
+  assert.equal(isDiskLow(0), true);
+  assert.equal(isDiskLow(DISK_LOW_BYTES), false);
+  assert.equal(isDiskLow(-1), false);
+  assert.equal(isDiskLow(NaN), false);
 });

@@ -117,6 +117,8 @@ export const DEFAULT_SETTINGS: Settings = {
   aiTargetSeconds: 60,
   aiSubtitles: true,
   aiStyle: 'auto',
+  aiMusicLibrary: [],
+  uiMode: 'simple',
   desktopShortcut: true,
   toast: true,
   autoUpdate: true,
@@ -155,6 +157,42 @@ export const CLIP_SECONDS_MIN = 5;
 export const CLIP_SECONDS_MAX = 300;
 /** Nabízené pauzy mezi klipy (s); 0 = vypnuto (každý stisk = klip). */
 export const CLIP_COOLDOWNS = [0, 2, 3, 5, 10, 15] as const;
+
+/**
+ * Málo místa na disku s klipy: pod 3 GB appka upozorní (plný disk je nejčastější důvod,
+ * proč klipovací programy potichu přestanou ukládat). -1 = nejde zjistit = neupozorňovat.
+ */
+export const DISK_LOW_BYTES = 3 * 1024 * 1024 * 1024;
+export function isDiskLow(freeBytes: number): boolean {
+  return Number.isFinite(freeBytes) && freeBytes >= 0 && freeBytes < DISK_LOW_BYTES;
+}
+
+/** Nejvíc tolik písniček si knihovna hudby pamatuje (nejnovější první). */
+export const MUSIC_LIBRARY_MAX = 24;
+
+/** Knihovna hudby: jen platné záznamy, bez opakování cesty, nejvíc MUSIC_LIBRARY_MAX. */
+export function musicLibraryOf(value: unknown): { file: string; name: string; durationSeconds: number | null }[] {
+  if (!Array.isArray(value)) return [];
+  const out: { file: string; name: string; durationSeconds: number | null }[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const file = typeof r.file === 'string' ? r.file.trim() : '';
+    if (!file || file.length > 1000 || seen.has(file)) continue;
+    seen.add(file);
+    const name = (typeof r.name === 'string' ? r.name.trim() : '').slice(0, 200) || file.split(/[\\/]/).pop() || file;
+    const d = Number(r.durationSeconds);
+    out.push({ file, name, durationSeconds: Number.isFinite(d) && d > 0 ? Math.round(d * 100) / 100 : null });
+    if (out.length >= MUSIC_LIBRARY_MAX) break;
+  }
+  return out;
+}
+
+/** Přidá písničku na začátek knihovny (stejná cesta se jen posune nahoru). */
+export function musicLibraryAdd(list: unknown, item: { file: string; name: string; durationSeconds: number | null }) {
+  return musicLibraryOf([item, ...musicLibraryOf(list).filter((x) => x.file !== item.file)]);
+}
 
 function oneOf<T extends string | number>(value: unknown, allowed: readonly T[], fallback: T): T {
   return (allowed as readonly unknown[]).includes(value) ? (value as T) : fallback;
@@ -323,6 +361,9 @@ export function sanitizeSettings(input: unknown): Settings {
     aiTargetSeconds: aiTargetOf(raw.aiTargetSeconds ?? d.aiTargetSeconds),
     aiSubtitles: bool(raw.aiSubtitles, d.aiSubtitles),
     aiStyle: aiStyleOf(raw.aiStyle),
+    aiMusicLibrary: musicLibraryOf(raw.aiMusicLibrary),
+    // Kdo appku používal už před režimy (prošel průvodcem), zůstává v Pro - nic mu nezmizí.
+    uiMode: raw.uiMode === 'simple' || raw.uiMode === 'pro' ? raw.uiMode : raw.onboarded === true ? 'pro' : 'simple',
     desktopShortcut: bool(raw.desktopShortcut, d.desktopShortcut),
     toast: bool(raw.toast, d.toast),
     autoUpdate: bool(raw.autoUpdate, d.autoUpdate),

@@ -320,7 +320,31 @@ kbd {
 .kine-bar .bar-item.warn { color: var(--warn); }
 .kine-bar button.small { min-height: 28px; padding: 3px 11px; }
 .page { max-width: 660px; }
-.page.wide { max-width: 1100px; }
+.page.wide { max-width: 2600px; }
+/* Jednoduchý / Pro režim: přepínač pod položkami v levém panelu. */
+.side-mode { display: flex; gap: 2px; margin: 12px 8px 0; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg); }
+.side-mode-btn { flex: 1; min-width: 0; min-height: 0; padding: 5px 6px; border: 0; box-shadow: none; background-image: none; border-radius: calc(var(--radius-md) - 3px); background: transparent; color: var(--text-dim); font-size: var(--fs-xs); font-weight: 600; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-mode-btn:hover { color: var(--text); }
+.side-mode-btn.active { background: var(--panel-raised); color: var(--text); box-shadow: var(--shadow-sm, none); }
+.simple-more { margin: 4px 0 0; }
+/* Živě jako studio: na širokém okně stav + náhled vlevo, nastavení ve sbalitelných panelech vpravo. */
+.live-page { max-width: 660px; }
+.live-studio-grid { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.live-col-main, .live-col-side { min-width: 0; }
+@media (min-width: 1200px) {
+  .live-page { max-width: 1500px; }
+  .live-studio-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(330px, 1fr); align-items: start; gap: 16px; }
+}
+.panel.foldable > .panel-title { cursor: default; }
+.panel.foldable .fold-btn { margin-left: auto; flex: none; }
+.panel.foldable .panel-title-right + .fold-btn { margin-left: 6px; }
+.panel.foldable .fold-btn svg { transition: transform 0.15s ease; }
+.panel.foldable.folded .fold-btn svg { transform: rotate(-90deg); }
+.panel.foldable.folded > :not(.panel-title) { display: none; }
+/* Karta klipu: soubory nahrané zvlášť (kamera, druhý obraz) - klik je ukáže ve složce. */
+.layer-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 0; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: transparent; background-image: none; box-shadow: none; color: var(--text-dim); font-size: var(--fs-2xs); cursor: pointer; }
+.layer-chip:hover { color: var(--text); border-color: var(--text-faint); }
+.ai-music-library { max-width: 220px; }
 .page > .panel + .panel { margin-top: 14px; }
 .plan-pill {
   display: inline-flex; align-items: center; padding: 2px 9px; border-radius: var(--radius-pill);
@@ -1649,3 +1673,9 @@ button.icon-btn.danger:hover:not(:disabled) { background-color: rgba(255, 107, 1
 .link-btn { background: none; border: 0; box-shadow: none; padding: 2px 0; min-height: 0; color: var(--brand); font-size: var(--fs-sm); cursor: pointer; text-align: left; }
 .link-btn:hover { text-decoration: underline; background: none; }
 .system-audio-device { flex: 1 1 auto; min-width: 0; }
+
+/* AI sestřih na pozadí (0.27.0): okno schované, dole vpravo pilulka s průběhem. */
+.ai-overlay.ai-min { display: none; }
+.ai-bg-pill { position: fixed; right: 18px; bottom: 18px; z-index: 60; display: inline-flex; align-items: center; gap: 8px; max-width: 340px; padding: 9px 14px; border-radius: 999px; border: 1px solid rgba(var(--brand-rgb), 0.6); background: var(--panel-raised); color: var(--text); font-size: var(--fs-sm); font-weight: 600; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); cursor: pointer; }
+.ai-bg-pill > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-bg-pill.ready { background: var(--brand-soft); color: var(--brand); }

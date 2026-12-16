@@ -123,7 +123,11 @@ export type PlayerAmbient = { stop: () => void; draw: () => void };
 const AMB_INTERVAL_MS = 100;
 /** Časová konstanta přelévání: za ~0,9 s je nová barva skoro celá. */
 const AMB_TAU_MS = 300;
-export function playerAmbient(video: HTMLVideoElement, stage: HTMLElement, layer: HTMLElement): PlayerAmbient | null {
+/**
+ * `visible` = video, které je ve scéně opravdu vidět jako velké (u prohozeného obrazu v obraze je to
+ * druhý obraz, ne hra) - záře kolem přehrávače má mít jeho barvy, jinak kolem svítí "jiný obraz".
+ */
+export function playerAmbient(main: HTMLVideoElement, stage: HTMLElement, layer: HTMLElement, visible?: () => HTMLVideoElement | null): PlayerAmbient | null {
   if (!followOn()) return null;
   const canvas = document.createElement('canvas');
   canvas.width = AMB_W;
@@ -158,12 +162,17 @@ export function playerAmbient(video: HTMLVideoElement, stage: HTMLElement, layer
   const draw = () => {
     if (stopped) return;
     // Rozbitý klip (ve scéně je chyba místo videa) - žádná záře po minulém klipu.
-    if (!stage.contains(video)) {
+    if (!stage.contains(main)) {
       canvas.classList.remove('in');
       return;
     }
+    // Přes celou obrazovku / celé okno záře není vidět celá - jen by z ní po stranách koukal proužek.
+    if (document.fullscreenElement || stage.classList.contains('fullscreen') || stage.classList.contains('pseudo-full')) {
+      canvas.classList.remove('in');
+      return;
+    }
+    const video = visible?.() ?? main;
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-    if (document.fullscreenElement) return;
     const r = place();
     if (!r) return;
     // Video je ve scéně "contain" (u klipu na výšku pruhy po stranách) - stejně i tady.
@@ -210,12 +219,12 @@ export function playerAmbient(video: HTMLVideoElement, stage: HTMLElement, layer
   };
 
   const timer = setInterval(() => {
-    if (!video.paused && !document.hidden) draw();
+    if (!main.paused && !document.hidden) draw();
   }, AMB_INTERVAL_MS);
   const onReady = () => draw();
-  video.addEventListener('loadeddata', onReady);
-  video.addEventListener('seeked', onReady);
-  video.addEventListener('pause', onReady);
+  main.addEventListener('loadeddata', onReady);
+  main.addEventListener('seeked', onReady);
+  main.addEventListener('pause', onReady);
   window.addEventListener('resize', onReady);
   // Video už mohlo být načtené (přepnutí na další klip).
   draw();
@@ -225,9 +234,9 @@ export function playerAmbient(video: HTMLVideoElement, stage: HTMLElement, layer
     stop: () => {
       stopped = true;
       clearInterval(timer);
-      video.removeEventListener('loadeddata', onReady);
-      video.removeEventListener('seeked', onReady);
-      video.removeEventListener('pause', onReady);
+      main.removeEventListener('loadeddata', onReady);
+      main.removeEventListener('seeked', onReady);
+      main.removeEventListener('pause', onReady);
       window.removeEventListener('resize', onReady);
       canvas.remove();
     },

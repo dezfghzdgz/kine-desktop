@@ -1275,8 +1275,10 @@ class KineApp {
   // ---- klipy -------------------------------------------------------------------
 
   private onHotkey(id: HotkeyId): void {
-    if (id === 'clip') void this.onClipHotkey();
-    else if (id === 'record') void this.toggleRecording();
+    if (id === 'clip') {
+      if (this.capture.state !== 'on') log(`zkratka klip: snímání neběží (stav ${this.capture.state}) - není co uložit`);
+      void this.onClipHotkey();
+    } else if (id === 'record') void this.toggleRecording();
     else if (id === 'brb') this.toggleLiveBrb();
     else if (id === 'scene') this.nextLiveScene();
     else void this.onToggleHotkey();

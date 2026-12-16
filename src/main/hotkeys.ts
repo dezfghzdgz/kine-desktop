@@ -114,7 +114,10 @@ export class HotkeyManager {
 
   /** Systémová zkratka (globalShortcut). */
   private fireSystem(id: HotkeyId): void {
-    if (this.dedupe.accept(id, 'system')) this.deps.onFire(id);
+    const ok = this.dedupe.accept(id, 'system');
+    // Do deníku každý stisk (kdo ho zachytil) - bez toho nejde zpětně říct, proč zkratka "nic neudělala".
+    log(`zkratka ${id}: systémová${ok ? '' : ' (stejný stisk už ohlásil pomocník)'}`);
+    if (ok) this.deps.onFire(id);
   }
 
   /** Záložní hlídání pomocníkem - jen když stejný stisk neohlásila systémová zkratka. */
@@ -124,6 +127,7 @@ export class HotkeyManager {
     if (this.deps.appFocused?.()) return;
     const at = Date.now();
     if (!this.dedupe.accept(id, 'helper', at)) return;
+    log(`zkratka ${id}: záložní hlídání (pomocník)`);
     this.deps.onFire(id);
     // Systémová zkratka se neozvala vůbec = tahle hra je blokuje (do deníku jednou za hru).
     setTimeout(() => {

@@ -889,6 +889,15 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.31.3
+
+- **Proužek jiného obrazu vpravo a dole u prohozeného klipu**: nebyla to chyba rozložení, ale záře kolem
+  přehrávače (Vzhled -> Barvy podle obrazu). Kreslila se z hlavního videa (hra), i když je po prohození
+  velký druhý obraz - kolem tmavého obrazu pak svítila hra. Teď bere barvy z toho, co je opravdu vidět
+  (`playerAmbient(…, visible)`), a přes celou obrazovku / celé okno se schová.
+- **Zkratky do deníku**: každý stisk zkratky se zapíše (systémová / záložní hlídání) a u klipu i to, že
+  snímání neběží - ať jde z deníku poznat, proč zkratka „nic neudělala".
+
 ## Novinky 0.31.2
 
 - **Kamera obsazená jinou appkou** (`src/renderer/cameraOpen.ts`, nastavení `cameraFallback`, základně zapnuté):

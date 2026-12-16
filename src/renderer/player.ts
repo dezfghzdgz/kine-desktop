@@ -2843,7 +2843,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   if (options.startEditing && edit) toggleEdit(true);
   layout();
   refreshNav();
-  ambient = playerAmbient(video, stage, overlay);
+  ambient = playerAmbient(video, stage, overlay, () => (clip.pip && !clip.pip.hidden && clip.pip.swapped && !pipBg.classList.contains('hidden') && pipBgVideo.readyState >= 2 ? pipBgVideo : null));
   if (clip.thumb) followImage(fileUrl(clip.thumb));
   return handle;
 }

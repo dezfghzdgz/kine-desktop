@@ -889,6 +889,27 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.30.3
+
+- **Linux na Waylandu** (výchozí plocha Ubuntu, Fedory…; psáno naslepo - tady běží jen X11, viz níže):
+  - zkratky přes portál systému (`enable-features=…,GlobalShortcutsPortal`; KDE Plasma 6, GNOME 48+),
+  - okno systému „Sdílet obrazovku" jen jednou za běh appky: seznam obrazovek se na Waylandu pamatuje
+    (`screenSources`), po chybě snímání se zapomene a systém se zeptá znovu,
+  - když snímání na Waylandu selže, upozornění řekne proč a co s tím (`waylandCaptureNotice`),
+  - do protokolu a diagnostiky jde řádek `Linux: session … · desktop … · AppImage/deb · sandbox on/off`.
+  Na X11, Windows a macOS se nic nemění (`isWayland()` je tam vždy false).
+  Neověřeno na skutečném Waylandu - ověřeno jen, že X11 (e2e pod Xvfb) funguje dál.
+
+## Novinky 0.30.2
+
+- **Linux - AppImage se spustí i bez libfuse2**: starý spouštěč AppImage potřeboval v systému knihovnu
+  libfuse2, kterou Ubuntu 22.04+ (a další) už nemají - appka po dvojkliku neudělala nic a v terminálu
+  psala „AppImages require FUSE to run". `electron-builder.yml` teď bere novější sadu (`toolsets.appimage:
+  1.0.3`, statický spouštěč). Ověřeno sestavením tady: starý AppImage skončil na `dlopen(): error loading
+  libfuse.so.2`, nový se spustil pod běžným uživatelem i se sandboxem a ukázal průvodce.
+  Sandbox: když systém nedovolí uživatelské jmenné prostory, přidá spouštěč AppImage sám `--no-sandbox`
+  (chování electron-builderu); balíček .deb si instaluje profil AppArmor a sandbox drží.
+
 ## Novinky 0.30.1
 
 - **Oprava: druhý obraz / kamera po zvětšení přehrávače**: okénko a prohozený velký obraz leží nad videem

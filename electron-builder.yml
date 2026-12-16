@@ -110,3 +110,7 @@ publish:
   owner: dezfghzdgz
   repo: kine-desktop
   releaseType: release
+
+# AppImage se statickým spouštěčem: nepotřebuje v systému libfuse2 (Ubuntu 22.04+ ji nemá) - viz docs/VYVOJ.md 0.30.2
+toolsets:
+  appimage: "1.0.3"

@@ -1625,4 +1625,5 @@ export const uk: Record<Key, string> = {
   aiMusicCloudRemoveShort: "З Kine",
   aiMusicCloudTooLarge: "Пісня понад 20 МБ – музика на Kine приймає менші файли.",
   aiMusicCloudFailed: "Музика на Kine зараз не спрацювала. Спробуй ще раз за мить.",
+  waylandCaptureNotice: `Linux (Wayland): для запису підтвердь системне вікно «Поділитися екраном» – вибери весь екран. Питає один раз після запуску. Якщо все одно не працює, увійди в сеанс X11 (Xorg).`,
 };

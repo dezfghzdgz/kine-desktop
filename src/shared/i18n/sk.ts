@@ -1625,4 +1625,5 @@ export const sk: Record<Key, string> = {
   aiMusicCloudRemoveShort: "Z Kine",
   aiMusicCloudTooLarge: "Pesnička má cez 20 MB – hudba na Kine berie menšie súbory.",
   aiMusicCloudFailed: "Hudba na Kine sa teraz nepodarila. Skús to o chvíľu znova.",
+  waylandCaptureNotice: `Linux (Wayland): na nahrávanie musíš potvrdiť okno systému „Zdieľať obrazovku" – vyber celú obrazovku. Pýta sa raz po spustení appky. Ak to nejde ani tak, prihlás sa do relácie X11 (Xorg).`,
 };

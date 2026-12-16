@@ -1640,6 +1640,7 @@ export const en = {
   aiMusicCloudRemoveShort: "From Kine",
   aiMusicCloudTooLarge: "This song is over 20 MB – music on Kine takes smaller files.",
   aiMusicCloudFailed: "Music on Kine did not work this time. Try again in a moment.",
+  waylandCaptureNotice: `Linux (Wayland): recording needs you to confirm the system window "Share your screen" – pick the whole screen. It is asked once per app start. If it keeps failing, sign in to an X11 (Xorg) session.`,
 } as const;
 
 export type Key = keyof typeof en;

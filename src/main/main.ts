@@ -247,6 +247,17 @@ const TEST_CLIP_WAIT = 6;
 const TEST_CLIP_SECONDS = 8;
 const ICON_PNG = join(app.getAppPath(), 'build', VARIANT === 'clipper' ? 'icon-clipper.png' : 'icon.png');
 /** Volné místo na disku, kde leží složka; když to nejde zjistit, -1. */
+/** Linux: běží plocha na Waylandu? (snímání obrazovky i zkratky tam jdou přes portál systému) */
+function isWayland(): boolean {
+  return process.platform === 'linux' && (process.env.XDG_SESSION_TYPE === 'wayland' || (!!process.env.WAYLAND_DISPLAY && process.env.XDG_SESSION_TYPE !== 'x11'));
+}
+
+/** Linux: relace, plocha a způsob spuštění - do protokolu a diagnostiky (žádné osobní údaje). */
+function linuxSessionInfo(): string {
+  const env = process.env;
+  return `session ${env.XDG_SESSION_TYPE || '?'}${isWayland() ? ' (wayland)' : ''} · desktop ${env.XDG_CURRENT_DESKTOP || '?'} · ${env.APPIMAGE ? 'AppImage' : 'deb/other'} · sandbox ${process.argv.includes('--no-sandbox') ? 'off' : 'on'}`;
+}
+
 function freeDiskBytes(dir: string): number {
   try {
     const st = statfsSync(dir);
@@ -523,6 +534,7 @@ class KineApp {
     if (process.platform === 'win32') app.setAppUserModelId(APP_USER_MODEL_IDS[VARIANT]);
     initLog(join(app.getPath('userData'), 'logs'));
     log(`start ${PRODUCT} ${app.getVersion()} (${process.platform}, electron ${process.versions.electron})`);
+    if (process.platform === 'linux') log(`linux: ${linuxSessionInfo()}`);
 
     this.settings = new SettingsStore();
     // Režim appky je dán tím, která appka to je - Kine do PC má Kine v okně,
@@ -579,8 +591,11 @@ class KineApp {
         }
         // Zdroj se mohl změnit, zatímco se snímání rozjíždělo - srovnat (stejný = nic se neděje).
         if (state === 'on') void this.applyCaptureSource();
+        if (state === 'error') this.waylandScreens = null;
         if (state === 'error' && error) {
           void this.toast.show(this.t('toastCaptureError', { message: error }), 'error', { notification: true });
+          // Wayland: bez potvrzení okna systému "Co chceš sdílet?" se nahrávat nedá - říct to srozumitelně.
+          if (isWayland()) this.addNotice({ id: 'wayland-capture', text: this.t('waylandCaptureNotice'), kind: 'warn', tab: 'settings:quality' });
           if (runtime) this.restartAfterCrash();
         }
         // Na baterii úsporně - rozhodne se při každém startu snímání (dřív, než si snímání vezme nastavení).
@@ -1487,6 +1502,7 @@ class KineApp {
     const yesNo = (v: boolean | null | undefined) => (v === null || v === undefined ? '?' : v ? 'yes' : 'no');
     const lines: string[] = [];
     lines.push(`${PRODUCT} ${app.getVersion()} (${VARIANT}) · Electron ${process.versions.electron} · Chromium ${process.versions.chrome} · ${process.platform} ${release()} ${process.arch}`);
+    if (process.platform === 'linux') lines.push(`Linux: ${linuxSessionInfo()}`);
     const cpu = cpus();
     lines.push(`CPU: ${cpu[0]?.model?.trim() ?? '?'} x${cpu.length} · RAM ${Math.round(totalmem() / 1024 ** 3)} GB`);
     try {
@@ -1771,7 +1787,7 @@ class KineApp {
       source = pickWindowSource(windows, ref);
       label = source?.name || ref.name;
     } else {
-      const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      const screens = await this.screenSources();
       source = pickScreenSource(screens, this.displayRefs(), ref.displayId);
       label = source ? this.screenSourceLabel(source, screens) : null;
     }
@@ -1867,7 +1883,7 @@ class KineApp {
       const fallback = await this.resolveSource({ kind: 'screen', displayId: this.settings.get().displayId });
       return fallback ? { ...fallback, info: { ...fallback.info, key: sourceKey(ref), missing: ref.name || '?' } } : null;
     }
-    const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    const screens = await this.screenSources();
     const source = pickScreenSource(screens, this.displayRefs(), ref.displayId);
     if (!source) return null;
     if (ref.displayId && source.display_id !== ref.displayId) log(`monitor ${ref.displayId}: zdroj podle pořadí (${source.name})`);
@@ -2052,6 +2068,21 @@ class KineApp {
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     void win.loadFile(join(RENDERER_DIR, 'settings.html'), { query: { view: 'panel', panel: id } });
     return true;
+  }
+
+  /**
+   * Seznam obrazovek ke snímání. Na Waylandu každý dotaz otevře okno systému "Co chceš sdílet?" -
+   * proto se tam výsledek pamatuje po dobu běhu appky (jedno potvrzení místo okna při každém startu
+   * nahrávání). Když snímání selže, zapomene se a příště se systém zeptá znovu. Jinde (X11, Windows,
+   * macOS) se ptá pokaždé jako dřív.
+   */
+  private waylandScreens: Electron.DesktopCapturerSource[] | null = null;
+  private async screenSources(): Promise<Electron.DesktopCapturerSource[]> {
+    if (!isWayland()) return desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    if (this.waylandScreens && this.waylandScreens.length > 0) return this.waylandScreens;
+    const screens = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    this.waylandScreens = screens.length > 0 ? screens : null;
+    return screens;
   }
 
   private quickWindow: BrowserWindow | null = null;
@@ -5779,7 +5810,7 @@ class KineApp {
     });
     ipc.handle('capture:sources', async (e) => {
       if (!fromCapture(e.sender)) return [];
-      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      const sources = await this.screenSources();
       const picked = await this.startingSource();
       const list = sources.map((x) => ({ id: x.id, name: x.name, display_id: x.display_id, preferred: x.id === picked?.source.id }));
       // Aplikace (okno) se snímá starší cestou taky - přidá se do seznamu jako ta vybraná.
@@ -6307,7 +6338,9 @@ if (!app.isPackaged && process.env.KINE_TEST_VOICE) {
   app.commandLine.appendSwitch('use-file-for-fake-audio-capture', process.env.KINE_TEST_VOICE);
 }
 // Linux s Waylandem: snímání obrazovky jde přes PipeWire (portál) - bez téhle volby by Chromium nenašlo žádnou obrazovku.
-if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer');
+// GlobalShortcutsPortal: na Waylandu fungují zkratky jen přes portál systému (KDE Plasma 6, GNOME 48+, Hyprland);
+// jinde (X11) volba nic nemění.
+if (process.platform === 'linux') app.commandLine.appendSwitch('enable-features', 'WebRTCPipeWireCapturer,GlobalShortcutsPortal');
 
 void app.whenReady().then(async () => {
   // Druhé spuštění: nic nerozjíždět, jen skončit (první instance dostala "second-instance").

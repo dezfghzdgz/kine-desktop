@@ -1625,4 +1625,5 @@ export const de: Record<Key, string> = {
   aiMusicCloudRemoveShort: "Von Kine",
   aiMusicCloudTooLarge: "Der Song ist größer als 20 MB – Musik auf Kine nimmt kleinere Dateien.",
   aiMusicCloudFailed: "Musik auf Kine hat gerade nicht geklappt. Versuch es gleich noch einmal.",
+  waylandCaptureNotice: `Linux (Wayland): Für die Aufnahme musst du das Systemfenster „Bildschirm teilen" bestätigen – wähle den ganzen Bildschirm. Gefragt wird einmal pro App-Start. Klappt es trotzdem nicht, melde dich in einer X11-Sitzung (Xorg) an.`,
 };

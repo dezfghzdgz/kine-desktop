@@ -889,6 +889,16 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.31.2
+
+- **Kamera obsazená jinou appkou** (`src/renderer/cameraOpen.ts`, nastavení `cameraFallback`, základně zapnuté):
+  když vybranou kameru drží jiný program (filtrová kamera jako Veil, OBS, Discord), zkusí se ostatní kamery
+  v systému - typicky virtuální kamera té appky. Platí pro kameru v klipu (zapečenou i zvlášť) i ve vysílání.
+  Která kamera se zkouší první, dál určuje výběr v Záznam -> Kamera.
+- **Oprava: prohozený druhý obraz nedosáhl k pravému a dolnímu okraji** - rozměry se měřily během animace
+  otevření přehrávače (okno je při ní o pár procent menší). Po animaci se přeměří (`animationend` + pojistka).
+- Levý sloupec na nízkém okně: místo nadpisu „Nastavení" zůstane oddělovací čára.
+
 ## Novinky 0.31.1
 
 - **Zkratka ve hře i při rychlém ťuknutí**: záložní hlídání kláves (pomocník, `GetAsyncKeyState`) bralo jen

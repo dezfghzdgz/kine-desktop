@@ -3545,6 +3545,7 @@ function cameraPanel() {
             frameEditor('cameraFrame'),
             // Kamera zvlášť: vlastní soubor vedle klipu, v přehrávači jde posouvat a zvětšovat i po uložení;
             // do obrazu se zapeče až při nahrání na Kine / sdílení / úpravě.
+            checkbox('cameraFallback', t('cameraFallback'), { help: t('cameraFallbackHint'), icon: 'refresh' }),
             checkbox('clipCameraSeparate', t('clipCameraSeparate'), { help: t('clipCameraSeparateHint'), icon: 'film' }),
             camPreview?.error && !(running && cam?.state === 'on') ? h('p', { class: 'hint warn', style: 'margin:0' }, icon('warning', 14), ' ', cameraErrorMessage(camPreview.error)) : null
           )

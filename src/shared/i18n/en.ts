@@ -1651,6 +1651,8 @@ export const en = {
   playerQuickTrash: "Delete clip (to trash)",
   sidePlus: "Clips Plus",
   sidePlusHint: "What the subscription adds: more AI edits, Kine AI Pro, music on Kine, automatic uploads.",
+  cameraFallback: "If the camera is busy, use another one (e.g. a virtual camera)",
+  cameraFallbackHint: "A webcam can usually be used by one program at a time. When another app holds it (a filter camera like Veil, OBS, Discord), Kine tries the other cameras in the system – typically that app’s virtual camera, so your clip keeps the picture (with its filter). Which camera to try first is the choice above; pick the virtual camera there to always record the filtered picture.",
 } as const;
 
 export type Key = keyof typeof en;

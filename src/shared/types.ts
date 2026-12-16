@@ -253,6 +253,8 @@ export type Settings = {
   clipCameraShape: LiveCameraShape;
   /** Zrcadlit kameru v klipech (jak se hráč vidí sám). */
   clipCameraMirror: boolean;
+  /** Když vybranou kameru drží jiný program (Veil, OBS, Discord…), vzít jinou kameru v systému - typicky jeho virtuální. */
+  cameraFallback: boolean;
   /** Šířka kamery v klipu jako podíl šířky obrazu (0,08-0,6); null = podle clipCameraSize. */
   clipCameraScale: number | null;
   /** Vlastní poloha kamery (levý horní roh, podíl obrazu 0-1); null = roh podle clipCameraPosition. */

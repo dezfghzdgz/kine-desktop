@@ -1,3 +1,4 @@
+import { openCamera, setCameraFallback } from './cameraOpen';
 import type { KineCaptureBridge } from '../preload/preload';
 import type { CaptureCommand, LiveAudio, LivePreset, LiveScene, PreviewKind, SceneCamera, Settings } from '../shared/types';
 import { LiveCompositor } from './liveCompositor';
@@ -729,6 +730,7 @@ async function getStreams(settings: Settings): Promise<void> {
     clipCompositor?.stop();
     clipCompositor = null;
     clipCameraReported = '';
+    setCameraFallback(settings.cameraFallback);
     camFeed = new ClipCameraFeed(settings.clipCameraDevice, (state, info) => reportClipCamera(state, info));
     camFeed.start();
   }
@@ -787,6 +789,7 @@ function startClipCamera(settings: Settings, source: MediaStreamTrack): MediaStr
   clipCompositor?.stop();
   clipCompositor = null;
   clipCameraReported = '';
+  setCameraFallback(settings.cameraFallback);
   if (!LiveCompositor.supported()) {
     reportClipCamera('error', { message: 'camera-unsupported' });
     return null;
@@ -838,10 +841,7 @@ class ClipCameraFeed {
     this.onState('starting', {});
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { ...(this.deviceId ? { deviceId: { exact: this.deviceId } } : {}), width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
-      });
+      stream = await openCamera(this.deviceId);
     } catch (e) {
       if (this.request === request && this.running) {
         this.onState('error', { message: cameraErrorMessage(e) });

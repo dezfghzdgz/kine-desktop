@@ -1636,4 +1636,6 @@ export const de: Record<Key, string> = {
   playerQuickTrash: "Clip löschen (Papierkorb)",
   sidePlus: "Clips Plus",
   sidePlusHint: "Was das Abo bringt: mehr KI-Schnitte, Kine AI Pro, Musik auf Kine, automatische Uploads.",
+  cameraFallback: "Ist die Kamera belegt, eine andere nehmen (z. B. virtuelle Kamera)",
+  cameraFallbackHint: "Eine Webcam kann meist nur von einem Programm genutzt werden. Hält sie eine andere App (Filterkamera wie Veil, OBS, Discord), probiert Kine die anderen Kameras im System – meist die virtuelle Kamera dieser App, das Bild bleibt also im Clip (mit Filter). Welche Kamera zuerst probiert wird, wählst du oben; mit der virtuellen Kamera dort wird immer das gefilterte Bild aufgenommen.",
 };

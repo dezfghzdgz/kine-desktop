@@ -342,7 +342,8 @@ kbd {
   .side-status .side-sub:not(.warn):not(.side-line) { display: none; }
 }
 @media (max-height: 680px) {
-  .side-section { display: none; }
+  /* Nadpis "Nastavení" se na nízkém okně nevejde - zůstane po něm aspoň oddělovací čára. */
+  .side-section { height: 1px; margin: 6px 12px; padding: 0; font-size: 0; line-height: 0; background: var(--border); overflow: hidden; }
   .side .tab { padding-top: 4px; padding-bottom: 4px; }
   .side-plus { display: none; }
 }

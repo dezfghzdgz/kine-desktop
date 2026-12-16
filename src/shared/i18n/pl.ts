@@ -1636,4 +1636,6 @@ export const pl: Record<Key, string> = {
   playerQuickTrash: "Usuń klip (do kosza)",
   sidePlus: "Klipy Plus",
   sidePlusHint: "Co daje subskrypcja: więcej montaży AI, Kine AI Pro, muzyka na Kine, automatyczne wysyłanie.",
+  cameraFallback: "Gdy kamera jest zajęta, użyj innej (np. wirtualnej)",
+  cameraFallbackHint: "Z kamery zwykle może korzystać tylko jeden program. Gdy trzyma ją inna aplikacja (kamera z filtrami jak Veil, OBS, Discord), Kine próbuje pozostałych kamer w systemie – zwykle wirtualnej kamery tej aplikacji, więc obraz zostaje w klipie (z filtrem). Którą kamerę brać najpierw, wybierasz wyżej; wybierz tam kamerę wirtualną, aby zawsze nagrywać obraz z filtrem.",
 };

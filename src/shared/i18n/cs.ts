@@ -1636,4 +1636,6 @@ export const cs: Record<Key, string> = {
   playerQuickTrash: "Smazat klip (do koše)",
   sidePlus: "Klipy Plus",
   sidePlusHint: "Co přidá předplatné: víc AI sestřihů, Kine AI Pro, hudba na Kine, automatické nahrávání.",
+  cameraFallback: "Když je kamera obsazená, vzít jinou (třeba virtuální kameru)",
+  cameraFallbackHint: "Kameru většinou smí používat jen jeden program. Když ji drží jiná appka (filtrová kamera jako Veil, OBS, Discord), Kine zkusí ostatní kamery v systému – typicky virtuální kameru té appky, takže v klipu obraz zůstane (i s filtrem). Kterou kameru brát jako první, vybíráš výš; když tam vybereš virtuální kameru, nahrává se vždy obraz s filtrem.",
 };

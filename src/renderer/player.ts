@@ -2402,6 +2402,10 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   const sizeWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => onResize()) : null;
   sizeWatch?.observe(video);
   sizeWatch?.observe(stage);
+  // Okno přehrávače se při otevření krátce zvětšuje (animace): rozměry změřené během ní jsou o pár
+  // procent menší a prohozený obraz pak nedosáhl k pravému a dolnímu okraji. Po animaci přeměřit.
+  box.addEventListener('animationend', (e) => { if (e.target === box) onResize(); });
+  const settleTimers = [250, 700].map((ms) => window.setTimeout(() => { if (!closed) onResize(); }, ms));
 
   function layout() {
     range.style.left = pct(start);
@@ -2778,6 +2782,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     }
     window.removeEventListener('resize', onResize);
     sizeWatch?.disconnect();
+    for (const id of settleTimers) window.clearTimeout(id);
     if (raf) cancelAnimationFrame(raf);
     if (guard) clearTimeout(guard);
     if (confirmTimer) clearTimeout(confirmTimer);

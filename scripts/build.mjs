@@ -90,6 +90,7 @@ await build({
   sourcemap: false,
   entryPoints: {
     segments: 'src/main/segments.ts',
+    cameraOpen: 'src/renderer/cameraOpen.ts',
     gamesParse: 'src/main/gamesParse.ts',
     gameEventsParse: 'src/main/gameEventsParse.ts',
     editPlan: 'src/main/editPlan.ts',

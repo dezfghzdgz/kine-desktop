@@ -1,3 +1,4 @@
+import { openCamera } from './cameraOpen';
 import type { LiveScene, SceneFrame } from '../shared/types';
 import { cameraRect, pipRect } from '../shared/liveLayout';
 
@@ -556,10 +557,7 @@ export class LiveCompositor {
     this.deps.onCamera?.('starting', {});
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: { ...(deviceId ? { deviceId: { exact: deviceId } } : {}), width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
-      });
+      stream = await openCamera(deviceId);
     } catch (e) {
       if (this.camRequest === request) {
         this.camDevice = null;

@@ -1636,4 +1636,6 @@ export const fr: Record<Key, string> = {
   playerQuickTrash: "Supprimer le clip (corbeille)",
   sidePlus: "Clips Plus",
   sidePlusHint: "Ce qu'apporte l'abonnement : plus de montages IA, Kine AI Pro, musique sur Kine, envois automatiques.",
+  cameraFallback: "Si la caméra est occupée, en utiliser une autre (ex. caméra virtuelle)",
+  cameraFallbackHint: "Une webcam ne peut en général servir qu’à un programme. Si une autre app la tient (caméra à filtres comme Veil, OBS, Discord), Kine essaie les autres caméras du système – en général la caméra virtuelle de cette app, donc l’image reste dans le clip (avec filtre). La caméra à essayer d’abord se choisit plus haut ; choisis-y la caméra virtuelle pour toujours enregistrer l’image filtrée.",
 };

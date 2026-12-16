@@ -889,6 +889,13 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.31.5
+
+- **Deník zkratek**: při startu a při každé změně se zapíše, které zkratky appka hlídá a jak
+  (`zkratky: clip=F9 (systémová ano + záloha), …`), a zapisuje se i stisk složené zkratky. Deník
+  z 16. 12. ukázal, že za 2,5 hodiny hraní appka nedostala jediný stisk zkratky (klipy šly tlačítkem) -
+  chybělo ale, na jakou klávesu vlastně čekala.
+
 ## Novinky 0.31.4
 
 - **Linux (AppImage): přihlášení přes prohlížeč** - plocha neuměla otevřít odkaz `kine://link…` („Could not

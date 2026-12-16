@@ -37,6 +37,7 @@ export class HotkeyManager {
   private wanted: Record<HotkeyId, string> = { clip: '', toggle: '', record: '', brb: '', scene: '' };
   private problems: HotkeyProblem[] = [];
   private registered = new Set<string>();
+  private lastSummary = '';
 
   constructor(
     private deps: {
@@ -54,7 +55,10 @@ export class HotkeyManager {
         const watch = this.watches[index];
         if (!watch) return;
         if (watch.backup) this.fireBackup(watch.id);
-        else deps.onFire(watch.id);
+        else {
+          log(`zkratka ${watch.id}: pomocník (složená zkratka)`);
+          deps.onFire(watch.id);
+        }
       },
       state: () => {
         // Pomocník naběhl/spadl - složené zkratky s ním ožívají/umírají.
@@ -106,6 +110,18 @@ export class HotkeyManager {
         chords.push(hotkeyVks(parsed));
         blocked.push([]);
       }
+    }
+    // Do deníku, co se opravdu hlídá - bez toho nejde zpětně poznat, jestli appka čekala na stejnou
+    // klávesu, kterou hráč mačkal (jen při změně, ať se deník neplní).
+    const summary = HOTKEY_IDS.filter((id) => hotkeys[id]).map((id) => {
+      const text = hotkeys[id];
+      const parsed = parseHotkey(text);
+      const how = !parsed ? 'neplatná' : isSimpleHotkey(parsed) ? `${this.registered.has(text) ? 'systémová ano' : 'systémová NE'}${this.chordsSupported() ? ' + záloha' : ''}` : this.chordsSupported() ? 'jen pomocník' : 'nejde';
+      return `${id}=${hotkeyLabel(text)} (${how})`;
+    }).join(', ');
+    if (summary !== this.lastSummary) {
+      this.lastSummary = summary;
+      log(`zkratky: ${summary || 'žádná není nastavená'}`);
     }
     this.deps.helper?.setHotkeys(chords, blocked);
     this.recomputeProblems();

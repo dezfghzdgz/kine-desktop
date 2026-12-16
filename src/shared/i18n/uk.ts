@@ -1626,4 +1626,12 @@ export const uk: Record<Key, string> = {
   aiMusicCloudTooLarge: "Пісня понад 20 МБ – музика на Kine приймає менші файли.",
   aiMusicCloudFailed: "Музика на Kine зараз не спрацювала. Спробуй ще раз за мить.",
   waylandCaptureNotice: `Linux (Wayland): для запису підтвердь системне вікно «Поділитися екраном» – вибери весь екран. Питає один раз після запуску. Якщо все одно не працює, увійди в сеанс X11 (Xorg).`,
+  trimStepPick: "Вибери фрагмент",
+  trimStepAdjust: "Налаштуй",
+  trimStepSave: "Збережи",
+  playerQuickSelect: "Додати до AI-монтажу",
+  playerQuickSelected: "Вибрано для AI-монтажу – клік скасує",
+  playerQuickSelectedNote: "Вибрано для AI-монтажу",
+  playerQuickUnselectedNote: "Вибір скасовано",
+  playerQuickTrash: "Видалити кліп (у кошик)",
 };

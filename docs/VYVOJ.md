@@ -889,6 +889,18 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.31.0
+
+- **Rychlé akce na videu** (`renderQuick`, `.player-quick` v liště ovládání - v okně i přes celou obrazovku):
+  vybrat / zrušit výběr do AI sestřihu, kamera a druhý obraz ukázat / schovat, prohodit, smazat do koše
+  (otevře se další klip, přehrávač ani celá obrazovka se nezavře).
+- **Úpravy klipu ve třech krocích**: 1 Vyber úsek (časy v nadpisu, Začátek / Konec / Přehrát výběr hned
+  pod osou), 2 Uprav (záložky), 3 Ulož (hlavní tlačítko vpravo).
+- **Jednoduchý režim schovává víc**: v přehrávači Export, Více úhlů, Otevřít jinde a řádek vrstev; v úpravách
+  jemné kroky, náhled ze snímku, rychlost, zvuk, překryvy a „Nahradit původní"; v menu Nahrání a sdílení
+  a Nahrát zápas; u klipů Přidat video a řazení.
+- Testy: e2e `playerQuickOk`.
+
 ## Novinky 0.30.3
 
 - **Linux na Waylandu** (výchozí plocha Ubuntu, Fedory…; psáno naslepo - tady běží jen X11, viz níže):

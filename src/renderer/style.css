@@ -327,6 +327,26 @@ kbd {
 .side-mode-btn:hover { color: var(--text); }
 .side-mode-btn.active { background: var(--panel-raised); color: var(--text); box-shadow: var(--shadow-sm, none); }
 .simple-more { margin: 4px 0 0; }
+/* Rychlé akce na videu (v okně i přes celou obrazovku): AI výběr, vrstvy, koš. */
+.player-quick { display: inline-flex; align-items: center; gap: 2px; margin-right: 8px; padding-right: 8px; border-right: 1px solid rgba(255, 255, 255, 0.18); }
+.player-quick:empty { display: none; }
+.player-quick .quick-btn { opacity: 0.75; }
+.player-quick .quick-btn.on { opacity: 1; color: var(--brand); }
+.player-quick .quick-btn.quick-camera:not(.on), .player-quick .quick-btn.quick-pip:not(.on) { opacity: 0.4; }
+.player-quick .quick-btn.quick-trash:hover:not(:disabled) { color: var(--danger); }
+/* Úpravy klipu ve třech očíslovaných krocích. */
+.trim-step-title { display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; font-size: var(--fs-sm); }
+.trim-step-title:first-child { margin-top: 0; }
+.trim-step-n { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: rgba(var(--brand-rgb), 0.18); color: var(--brand); font-size: var(--fs-2xs); font-weight: 700; }
+.trim-times b { color: var(--text); font-variant-numeric: tabular-nums; }
+.trim-actions { justify-content: flex-end; }
+.trim-actions .primary { order: 2; min-width: 170px; }
+/* Jednoduchý režim: v přehrávači jen to hlavní (přehrát, nahrát, ustřihnout, uložit). */
+html[data-ui='simple'] .player-head .player-share, html[data-ui='simple'] .player-head .player-angles, html[data-ui='simple'] .player-head .player-open, html[data-ui='simple'] .player-layers { display: none; }
+html[data-ui='simple'] .trim .trim-steps, html[data-ui='simple'] .trim .thumb-frame, html[data-ui='simple'] .trim .trim-keys, html[data-ui='simple'] .trim .trim-speed, html[data-ui='simple'] .trim .trim-replace { display: none; }
+html[data-ui='simple'] .trim .trim-tab[data-tab='sound'], html[data-ui='simple'] .trim .trim-tab[data-tab='overlays'] { display: none; }
+/* Jednoduchý režim: míň položek v menu a u klipů. */
+html[data-ui='simple'] .side .tab[data-tab='upload']:not(.active), html[data-ui='simple'] .side .side-record, html[data-ui='simple'] .clips-import, html[data-ui='simple'] label:has(> .clips-sort) { display: none; }
 /* Jednoduchý režim (html[data-ui="simple"]): míň položek v menu, na klipech a v Živě. V Pro je vidět všechno. */
 html[data-ui='simple'] .side .tab[data-tab='games']:not(.active) { display: none; }
 html[data-ui='simple'] .filters > label:nth-child(1), html[data-ui='simple'] .filters > label:nth-child(2) { display: none; }

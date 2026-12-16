@@ -1626,4 +1626,12 @@ export const es: Record<Key, string> = {
   aiMusicCloudTooLarge: "La canción supera los 20 MB: la música en Kine admite archivos más pequeños.",
   aiMusicCloudFailed: "La música en Kine no funcionó esta vez. Inténtalo de nuevo en un momento.",
   waylandCaptureNotice: `Linux (Wayland): para grabar debes confirmar la ventana del sistema «Compartir pantalla»: elige la pantalla completa. Se pregunta una vez por inicio de la app. Si sigue fallando, inicia una sesión X11 (Xorg).`,
+  trimStepPick: "Elige el tramo",
+  trimStepAdjust: "Ajusta",
+  trimStepSave: "Guarda",
+  playerQuickSelect: "Añadir a la edición con IA",
+  playerQuickSelected: "Elegido para la edición con IA: clic para quitar",
+  playerQuickSelectedNote: "Elegido para la edición con IA",
+  playerQuickUnselectedNote: "Quitado de la selección",
+  playerQuickTrash: "Borrar clip (a la papelera)",
 };

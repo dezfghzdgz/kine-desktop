@@ -1626,4 +1626,12 @@ export const cs: Record<Key, string> = {
   aiMusicCloudTooLarge: "Písnička má přes 20 MB – hudba na Kine bere menší soubory.",
   aiMusicCloudFailed: "Hudba na Kine se teď nepovedla. Zkus to za chvíli znovu.",
   waylandCaptureNotice: `Linux (Wayland): k nahrávání musíš potvrdit okno systému „Sdílet obrazovku" – vyber celou obrazovku. Ptá se jednou po spuštění appky. Když to nejde ani tak, přihlas se do relace X11 (Xorg).`,
+  trimStepPick: "Vyber úsek",
+  trimStepAdjust: "Uprav",
+  trimStepSave: "Ulož",
+  playerQuickSelect: "Vybrat do AI sestřihu",
+  playerQuickSelected: "Vybráno do AI sestřihu – klik zruší",
+  playerQuickSelectedNote: "Vybráno do AI sestřihu",
+  playerQuickUnselectedNote: "Výběr zrušen",
+  playerQuickTrash: "Smazat klip (do koše)",
 };

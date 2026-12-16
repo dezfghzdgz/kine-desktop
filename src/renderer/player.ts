@@ -122,6 +122,10 @@ export type PlayerOptions = {
   onCopyLink?: (clip: Clip) => void;
   /** Hvězdička v hlavičce: přidat / odebrat z oblíbených (bez tohohle tlačítko není). */
   onFavorite?: (clip: Clip, favorite: boolean) => void;
+  /** Rychlé akce přímo na videu (i přes celou obrazovku): výběr do AI sestřihu a smazání do koše. */
+  isSelected?: (id: string) => boolean;
+  onSelect?: (clip: Clip, selected: boolean) => void;
+  onTrash?: (clip: Clip) => void;
   /** Nahrát na Kine z hlavičky (jako tlačítko Nahrát na kartě); bez tohohle tlačítko není. */
   onUpload?: (clip: Clip) => void;
   /**
@@ -477,7 +481,10 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       h('button', { class: `tool-rate-item ${value === 1 ? 'active' : ''}`, role: 'menuitemradio', 'aria-checked': value === 1 ? 'true' : 'false', onclick: () => setViewRate(value, true) }, `${rateFormat.format(value)}×`) as HTMLButtonElement
   );
   const rateMenu = h('div', { class: 'tool-rate-menu hidden', role: 'menu', 'aria-label': t('playerSpeed') }, ...rateItems);
-  const tools = h('div', { class: 'player-tools' }, gameChip, micChip, chatChip, h('div', { class: 'tool-rate-wrap' }, rateMenu, rateChip));
+  // Rychlé akce na videu (0.31.0): vybrat do AI sestřihu, kamera / druhý obraz / prohodit, smazat.
+  // Jsou v liště ovládání, takže fungují stejně v okně i přes celou obrazovku.
+  const quick = h('div', { class: 'player-quick' });
+  const tools = h('div', { class: 'player-tools' }, quick, gameChip, micChip, chatChip, h('div', { class: 'tool-rate-wrap' }, rateMenu, rateChip));
   const controls = h(
     'div',
     { class: 'player-controls' },
@@ -1253,7 +1260,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     }
   }
   const saveNewBtn = h('button', { class: 'small primary', onclick: () => void (gif ? saveGif() : save('new')) }, t('trimSaveNew'));
-  const replaceBtn = h('button', { class: 'small quiet', onclick: () => onReplaceClick() }, t('trimReplace'));
+  const replaceBtn = h('button', { class: 'small quiet trim-replace', onclick: () => onReplaceClick() }, t('trimReplace'));
   // Formát: původní / na výšku (a kde výřez leží) / GIF.
   const formatBtns: Record<ExportFormat, HTMLButtonElement> = {
     original: h('button', { class: 'small quiet seg active', onclick: () => setFormat('original') }, t('exportOriginal')),
@@ -1434,27 +1441,29 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       },
       dir < 0 ? '−0,1 s' : '+0,1 s'
     );
+  // Úpravy ve třech krocích pod sebou (0.31.0): 1 vyber úsek, 2 uprav, 3 ulož - ať je hned vidět, co kde je.
+  const stepTitle = (n: number, text: string, extra?: Node | null) => h('div', { class: 'trim-step-title' }, h('span', { class: 'trim-step-n' }, String(n)), h('b', {}, text), h('span', { class: 'grow' }), extra ?? null);
   trim.append(
+    stepTitle(1, t('trimStepPick'), h('span', { class: 'trim-times faint' }, startVal, ' – ', endVal, ' · ', lenVal)),
     timeline,
     h(
       'div',
       { class: 'trim-vals' },
-      h('span', {}, t('trimStart'), ' ', startVal),
-      h('span', {}, t('trimEnd'), ' ', endVal),
-      h('span', {}, t('trimLength'), ' ', lenVal),
+      h('button', { class: 'small trim-set-start', title: t('trimHint'), onclick: () => setStart(video.currentTime) }, t('trimSetStart')),
+      h('button', { class: 'small trim-set-end', title: t('trimHint'), onclick: () => setEnd(video.currentTime) }, t('trimSetEnd')),
+      h('button', { class: 'small quiet', onclick: () => playSelection() }, icon('play', 13), t('trimPlaySelection')),
       h('span', { class: 'grow' }),
       h('span', { class: 'trim-steps' }, stepBtn(-1), stepBtn(1)),
-      h('button', { class: 'small quiet', title: t('trimHint'), onclick: () => setStart(video.currentTime) }, t('trimSetStart')),
-      h('button', { class: 'small quiet', title: t('trimHint'), onclick: () => setEnd(video.currentTime) }, t('trimSetEnd')),
-      h('button', { class: 'small quiet', onclick: () => playSelection() }, icon('play', 13), t('trimPlaySelection')),
       edit?.thumbnail ? h('button', { class: 'small quiet thumb-frame', title: t('thumbFrameHint'), onclick: () => void useFrameAsThumb() }, icon('image', 14), t('thumbFrame')) : null
     ),
-    h('div', { class: 'trim-tabs', role: 'tablist' }, tabBtns.format, tabBtns.sound, tabBtns.overlays, tabBtns.subs, h('span', { class: 'grow' }), h('span', { class: 'faint trim-keys' }, t('trimKeysHint'))),
+    stepTitle(2, t('trimStepAdjust'), h('span', { class: 'faint trim-keys' }, t('trimKeysHint'))),
+    h('div', { class: 'trim-tabs', role: 'tablist' }, tabBtns.format, tabBtns.sound, tabBtns.overlays, tabBtns.subs),
     outputPane,
     soundPane,
     overlaysRow,
     panes.subs,
     uploadedNote,
+    stepTitle(3, t('trimStepSave')),
     h('div', { class: 'row trim-actions' }, saveNewBtn, replaceBtn, progress, progressText)
   );
   syncAudioChoice();
@@ -1917,8 +1926,37 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       })
       .catch((e: unknown) => showNote(errorText(e, t), 'error'));
   }
+  /** Ikony rychlých akcí v liště videa podle klipu (vrstvy jen když je klip má). */
+  function renderQuick() {
+    clear(quick);
+    if (clip.deletedAt) return;
+    const btn = (cls: string, on: boolean, iconName: Parameters<typeof icon>[0], title: string, onClick: () => void, disabled = false) =>
+      h('button', { class: `pc-btn quick-btn ${cls} ${on ? 'on' : ''}`, title, 'aria-label': title, 'aria-pressed': on ? 'true' : 'false', disabled, onclick: (e: Event) => { e.stopPropagation(); onClick(); } }, icon(iconName, 17));
+    if (options.onSelect && options.isSelected) {
+      const sel = options.isSelected(clip.id);
+      quick.append(btn('quick-select', sel, 'sparkle', t(sel ? 'playerQuickSelected' : 'playerQuickSelect'), () => { options.onSelect?.(clip, !sel); renderQuick(); showNote(t(!sel ? 'playerQuickSelectedNote' : 'playerQuickUnselectedNote'), 'ok'); }));
+    }
+    const can = !!options.onLayers;
+    const cam = clip.camera;
+    const pip = clip.pip;
+    if (cam) quick.append(btn('quick-camera', !cam.hidden, 'camera', `${t('playerLayerCamera')} · ${t(cam.hidden ? 'playerLayerShow' : 'playerLayerHide')}`, () => saveLayers({ camera: { hidden: !cam.hidden } }), !can));
+    if (pip) {
+      quick.append(btn('quick-pip', !pip.hidden, 'monitor', `${t('playerLayerPip')} · ${t(pip.hidden ? 'playerLayerShow' : 'playerLayerHide')}`, () => saveLayers({ pip: { hidden: !pip.hidden } }), !can));
+      if (!pip.hidden) quick.append(btn('quick-swap', !!pip.swapped, 'refresh', t(pip.swapped ? 'playerLayerUnswap' : 'playerLayerSwap'), () => saveLayers({ pip: { swapped: !pip.swapped } }), !can));
+    }
+    if (options.onTrash) {
+      quick.append(btn('quick-trash', false, 'trash', t('playerQuickTrash'), () => {
+        const gone = clip;
+        // Další klip se otevře dřív, než tenhle zmizí - přehrávač (ani celá obrazovka) se nezavře.
+        const n = options.neighbors?.(gone.id);
+        if (n && n.total > 1) go(n.next ? 1 : -1);
+        options.onTrash?.(gone);
+      }));
+    }
+  }
   /** Lišta pod videem: kamera a obraz v obraze - ukázat / vyhodit z klipu, prohodit. */
   function renderLayers() {
+    renderQuick();
     clear(layersRow);
     const cam = clip.camera;
     const pip = clip.pip;

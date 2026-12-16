@@ -5036,6 +5036,9 @@ function showClip(clip: Clip, edit = false) {
     onCopyLink: (c) => copyClipLink(clips.find((x) => x.id === c.id) ?? c),
     // Hlavička přehrávače přímo u klipu: hvězdička (oblíbené) a Nahrát na Kine (dialog jako na kartě).
     onFavorite: (c, favorite) => void kine.setFavorite(c.id, favorite),
+    isSelected: (id) => selected.has(id),
+    onSelect: (c, on) => toggleSelected(c.id, on),
+    onTrash: (c) => moveToTrash([clips.find((x) => x.id === c.id) ?? c]),
     onUpload: (c) => startUpload([clips.find((x) => x.id === c.id) ?? c]),
     onCancelUpload: (c) => void kine.cancelUpload(c.id),
     // Export na sítě s vodoznakem Kine a závěrečnou kartou (socialExport.ts).

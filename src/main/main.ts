@@ -258,6 +258,63 @@ function linuxSessionInfo(): string {
   return `session ${env.XDG_SESSION_TYPE || '?'}${isWayland() ? ' (wayland)' : ''} · desktop ${env.XDG_CURRENT_DESKTOP || '?'} · ${env.APPIMAGE ? 'AppImage' : 'deb/other'} · sandbox ${process.argv.includes('--no-sandbox') ? 'off' : 'on'}`;
 }
 
+/** Obsah zástupce (.desktop) pro AppImage: spouští soubor AppImage a hlásí se k odkazům kine://. */
+export function appImageDesktopEntry(name: string, appImage: string, wmClass: string, icon: string | null): string {
+  return [
+    '[Desktop Entry]',
+    'Type=Application',
+    `Name=${name}`,
+    `Exec=${desktopExecQuote(appImage)} %U`,
+    ...(icon ? [`Icon=${icon}`] : []),
+    'Terminal=false',
+    'Categories=AudioVideo;',
+    `StartupWMClass=${wmClass}`,
+    'MimeType=x-scheme-handler/kine;',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Linux + AppImage: zástupce v ~/.local/share/applications a přihlášení k odkazům kine://
+ * (xdg-mime). Píše se jen když se změnil (jiná cesta k AppImage po stažení nové verze).
+ * Nic z toho není nutné k běhu - chyba se jen zapíše do deníku.
+ */
+function registerLinuxAppImage(): void {
+  const appImage = process.env.APPIMAGE;
+  if (process.platform !== 'linux' || !appImage || !app.isPackaged) return;
+  try {
+    const id = VARIANT === 'clipper' ? 'kine-clipper' : 'kine';
+    const dir = join(process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share'), 'applications');
+    const file = join(dir, `${id}-appimage.desktop`);
+    // Ikona: kopie do složky s daty appky (uvnitř AppImage je jen po dobu běhu).
+    let icon: string | null = null;
+    try {
+      const src = join(process.resourcesPath, 'app.asar', 'build', VARIANT === 'clipper' ? 'icon-clipper.png' : 'icon.png');
+      const target = join(app.getPath('userData'), 'icon.png');
+      writeFileSync(target, readFileSync(src));
+      icon = target;
+    } catch {
+      // bez ikony - zástupce funguje i tak
+    }
+    const entry = appImageDesktopEntry(PRODUCT, appImage, id, icon);
+    mkdirSync(dir, { recursive: true });
+    if (!existsSync(file) || readFileSync(file, 'utf8') !== entry) writeFileSync(file, entry);
+    const run = (cmd: string, args: string[]) => {
+      try {
+        const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
+        child.on('error', () => undefined);
+        child.unref();
+      } catch {
+        // nástroj v systému není
+      }
+    };
+    run('xdg-mime', ['default', `${id}-appimage.desktop`, 'x-scheme-handler/kine']);
+    run('update-desktop-database', [dir]);
+  } catch (e) {
+    log(`linux: zástupce pro AppImage se nepodařilo založit (${String((e as Error).message).slice(0, 160)})`);
+  }
+}
+
 function freeDiskBytes(dir: string): number {
   try {
     const st = statfsSync(dir);
@@ -369,6 +426,11 @@ if (!PRIMARY) app.quit();
 if (!app.isDefaultProtocolClient('kine')) {
   app.setAsDefaultProtocolClient('kine');
 }
+// Linux, AppImage: soubor AppImage se do systému neinstaluje, takže odkazy kine://… (návrat
+// z přihlášení v prohlížeči) nemá kdo otevřít - plocha hlásí "Could not read file kine://link…"
+// nebo "launching executables is not allowed". Appka si proto sama založí zástupce v nabídce
+// aplikací uživatele, který na kine:// odpovídá (viz registerLinuxAppImage).
+if (PRIMARY) registerLinuxAppImage();
 
 /** Kdo "zhlédne" kousek videa (Kine AI Pro na serveru, nebo vlastní AI hráče): vrací poznámky jako cizí data. */
 type ProWatcher = (body: { language: string | null; title: string; game: string | null; offset: number; seconds: number; index: number; total: number; speakers: { id: string; kind: string; description: string }[]; video: string }, signal: AbortSignal) => Promise<unknown>;

@@ -889,6 +889,17 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.31.4
+
+- **Linux (AppImage): přihlášení přes prohlížeč** - plocha neuměla otevřít odkaz `kine://link…` („Could not
+  read file kine://link…", „launching executables is not allowed in this context"), protože AppImage se do
+  systému neinstaluje. Appka si při startu založí zástupce `~/.local/share/applications/<id>-appimage.desktop`
+  (`registerLinuxAppImage`, `Exec="$APPIMAGE" %U`, `MimeType=x-scheme-handler/kine`) a přihlásí ho přes
+  `xdg-mime`. Appka je tím i v nabídce aplikací. Balíček .deb to měl vždy.
+- **Zkratky na Windows: zpět osvědčené hlídání, jen hustší** - pokus z 0.31.1 (bit „stisknuto od minulého
+  dotazu") je pryč; po něm přišla hlášení, že F9 nejde ani v CS, a na Windows se nedal ověřit. Záložní
+  hlídání se zase dívá jen na „klávesa se drží", ale častěji: krok 12 ms místo 30 (úsporný 30, vysoký 8).
+
 ## Novinky 0.31.3
 
 - **Proužek jiného obrazu vpravo a dole u prohozeného klipu**: nebyla to chyba rozložení, ale záře kolem

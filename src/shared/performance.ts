@@ -32,9 +32,9 @@ export type PerformanceProfile = {
 };
 
 export const PERFORMANCE: Record<PerformanceMode, PerformanceProfile> = {
-  low: { gamePollMs: 10000, helperFastMs: 50, helperForegroundMs: 2000, helperProcessesS: 10, lolPollMs: 4000, hoverPreview: false, updateCheckHours: 24 },
-  balanced: { gamePollMs: 5000, helperFastMs: 30, helperForegroundMs: 1000, helperProcessesS: 5, lolPollMs: 2000, hoverPreview: true, updateCheckHours: 6 },
-  high: { gamePollMs: 2000, helperFastMs: 15, helperForegroundMs: 500, helperProcessesS: 3, lolPollMs: 1000, hoverPreview: true, updateCheckHours: 6 },
+  low: { gamePollMs: 10000, helperFastMs: 30, helperForegroundMs: 2000, helperProcessesS: 10, lolPollMs: 4000, hoverPreview: false, updateCheckHours: 24 },
+  balanced: { gamePollMs: 5000, helperFastMs: 12, helperForegroundMs: 1000, helperProcessesS: 5, lolPollMs: 2000, hoverPreview: true, updateCheckHours: 6 },
+  high: { gamePollMs: 2000, helperFastMs: 8, helperForegroundMs: 500, helperProcessesS: 3, lolPollMs: 1000, hoverPreview: true, updateCheckHours: 6 },
 };
 
 export const PERFORMANCE_MODES: readonly PerformanceMode[] = ['low', 'balanced', 'high'];

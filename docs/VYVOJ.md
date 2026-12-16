@@ -889,6 +889,19 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.31.1
+
+- **Zkratka ve hře i při rychlém ťuknutí**: záložní hlídání kláves (pomocník, `GetAsyncKeyState`) bralo jen
+  „klávesa se právě drží" - ťuknutí kratší než krok smyčky (30 ms + zpoždění, když smyčka vypisuje procesy)
+  se ztratilo. Teď se bere i bit „stisknuto od minulého dotazu" (`KeyHit`, maska 0x8001; jedna klávesa se
+  v kole čte jednou - `HitCache`). Klávesy, které při zkratce stisknuté být nesmí, dál jen podle držení.
+  Stejně v záložním skriptu PowerShellu.
+- **Schované okno se nepřekresluje**: když je okno v liště u hodin nebo minimalizované (při hraní), stav
+  z hlavního procesu už nepřestavuje celou stránku (mřížku klipů); překreslí se jednou po ukázání okna.
+- **Levý sloupec je pevný**: neposouvá se, na nižším okně se zhustí (`@media (max-height)`); posun bez
+  posuvníku zůstal jen jako pojistka pod 580 px výšky.
+- **Klipy Plus** nenápadně pod účtem v levém sloupci (jen bez předplatného) - otevře stránku předplatného.
+
 ## Novinky 0.31.0
 
 - **Rychlé akce na videu** (`renderQuick`, `.player-quick` v liště ovládání - v okně i přes celou obrazovku):

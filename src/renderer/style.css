@@ -327,6 +327,29 @@ kbd {
 .side-mode-btn:hover { color: var(--text); }
 .side-mode-btn.active { background: var(--panel-raised); color: var(--text); box-shadow: var(--shadow-sm, none); }
 .simple-more { margin: 4px 0 0; }
+/* Levý sloupec je pevný - neposouvá se. Na nižším okně se zhustí, aby se vešel; posun (bez posuvníku)
+   zůstává jen jako pojistka na opravdu malém okně. */
+.side { overflow: hidden; }
+.side-status { margin-top: auto; flex: none; }
+.side-plus { margin-top: 2px; padding: 4px 6px; border: 0; background: none; box-shadow: none; min-height: 0; color: var(--text-faint); cursor: pointer; width: 100%; }
+.side-plus:hover { color: var(--brand); background: none; }
+@media (max-height: 800px) {
+  .side { padding-top: 10px; }
+  .brand { padding-bottom: 8px; }
+  .side .tab { padding-top: 6px; padding-bottom: 6px; min-height: 0; }
+  .side-section { margin: 8px 0 2px; }
+  .side-mode { margin-top: 6px; }
+  .side-status .side-sub:not(.warn):not(.side-line) { display: none; }
+}
+@media (max-height: 680px) {
+  .side-section { display: none; }
+  .side .tab { padding-top: 4px; padding-bottom: 4px; }
+  .side-plus { display: none; }
+}
+@media (max-height: 580px) {
+  .side { overflow-y: auto; scrollbar-width: none; overscroll-behavior: contain; }
+  .side::-webkit-scrollbar { display: none; }
+}
 /* Rychlé akce na videu (v okně i přes celou obrazovku): AI výběr, vrstvy, koš. */
 .player-quick { display: inline-flex; align-items: center; gap: 2px; margin-right: 8px; padding-right: 8px; border-right: 1px solid rgba(255, 255, 255, 0.18); }
 .player-quick:empty { display: none; }

@@ -189,26 +189,36 @@ $lastProcKey = ''
 $lastProcAt = [DateTime]::MinValue
 Write-Output '{"t":"ready"}'
 
+# Jedna klavesa se v jednom kole cte jen jednou ($hits) - prvni dotaz bit "tuknuto" smaze.
+$hits = @{}
 function KeyDown($vk) {
+  if ($script:hits.ContainsKey($vk)) { return $script:hits[$vk] }
+  $r = KeyDownRaw $vk
+  $script:hits[$vk] = $r
+  return $r
+}
+function KeyDownRaw($vk) {
   if ($vk -ge 0x100000) {
     # Tlacitko ovladace: stav se cte jednou za kolo do $pad (PadButtons); -1 = ovladac tu neni.
     $m = $vk - 0x100000
     return ($script:pad -ge 0) -and (($script:pad -band $m) -eq $m)
   }
   if ($vk -eq 0x5B) {
-    return ((([KineWin.Native]::GetAsyncKeyState(0x5B)) -band 0x8000) -ne 0) -or ((([KineWin.Native]::GetAsyncKeyState(0x5C)) -band 0x8000) -ne 0)
+    return ((([KineWin.Native]::GetAsyncKeyState(0x5B)) -band 0x8001) -ne 0) -or ((([KineWin.Native]::GetAsyncKeyState(0x5C)) -band 0x8001) -ne 0)
   }
-  return (([KineWin.Native]::GetAsyncKeyState($vk)) -band 0x8000) -ne 0
+  # 0x8001: drzi se, nebo byla kratce tuknuta od minuleho dotazu (rychle tuknuti by jinak smycka minula).
+  return (([KineWin.Native]::GetAsyncKeyState($vk)) -band 0x8001) -ne 0
 }
 
 while ($true) {
   try {
     if ($fast) {
       if ($usePad) { $script:pad = [KineWin.Native]::PadButtons($tick) }
+      $script:hits = @{}
       $down = New-Object bool[] $chords.Count
       for ($i = 0; $i -lt $chords.Count; $i++) {
         $all = $true
-        foreach ($vk in $chords[$i]) { if (-not (KeyDown $vk)) { $all = $false; break } }
+        foreach ($vk in $chords[$i]) { if (-not (KeyDown $vk)) { $all = $false } }
         $down[$i] = $all
       }
       for ($i = 0; $i -lt $chords.Count; $i++) {

@@ -1634,4 +1634,6 @@ export const fr: Record<Key, string> = {
   playerQuickSelectedNote: "Sélectionné pour le montage IA",
   playerQuickUnselectedNote: "Retiré de la sélection",
   playerQuickTrash: "Supprimer le clip (corbeille)",
+  sidePlus: "Clips Plus",
+  sidePlusHint: "Ce qu'apporte l'abonnement : plus de montages IA, Kine AI Pro, musique sur Kine, envois automatiques.",
 };

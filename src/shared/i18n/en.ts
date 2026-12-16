@@ -1649,6 +1649,8 @@ export const en = {
   playerQuickSelectedNote: "Selected for AI edit",
   playerQuickUnselectedNote: "Removed from the selection",
   playerQuickTrash: "Delete clip (to trash)",
+  sidePlus: "Clips Plus",
+  sidePlusHint: "What the subscription adds: more AI edits, Kine AI Pro, music on Kine, automatic uploads.",
 } as const;
 
 export type Key = keyof typeof en;

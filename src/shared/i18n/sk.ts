@@ -1634,4 +1634,6 @@ export const sk: Record<Key, string> = {
   playerQuickSelectedNote: "Vybrané do AI zostrihu",
   playerQuickUnselectedNote: "Výber zrušený",
   playerQuickTrash: "Zmazať klip (do koša)",
+  sidePlus: "Klipy Plus",
+  sidePlusHint: "Čo pridá predplatné: viac AI zostrihov, Kine AI Pro, hudba na Kine, automatické nahrávanie.",
 };

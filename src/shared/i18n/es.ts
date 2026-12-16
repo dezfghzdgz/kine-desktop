@@ -1634,4 +1634,6 @@ export const es: Record<Key, string> = {
   playerQuickSelectedNote: "Elegido para la edición con IA",
   playerQuickUnselectedNote: "Quitado de la selección",
   playerQuickTrash: "Borrar clip (a la papelera)",
+  sidePlus: "Clips Plus",
+  sidePlusHint: "Qué añade la suscripción: más ediciones con IA, Kine AI Pro, música en Kine, subidas automáticas.",
 };

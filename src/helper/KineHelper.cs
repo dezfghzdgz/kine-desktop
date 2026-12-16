@@ -390,6 +390,26 @@ namespace KineHelper
             return (Native.GetAsyncKeyState(vk) & 0x8000) != 0;
         }
 
+        /// <summary>
+        /// Klávesa zkratky: drží se, NEBO byla krátce ťuknutá od minulého dotazu (nejnižší bit
+        /// GetAsyncKeyState). Bez toho se rychlé ťuknutí kratší než jeden krok smyčky (a ťuknutí
+        /// ve chvíli, kdy smyčka zrovna vypisuje procesy) ztratilo - "F9 ve hře občas nic neudělá".
+        /// Klávesy, které při zkratce stisknuté být NESMÍ, se dál berou jen podle držení (KeyDown).
+        /// </summary>
+        static bool KeyHit(int vk, int pad)
+        {
+            if (vk >= 0x100000) return KeyDown(vk, pad);
+            // Jedna klávesa se v jednom kole čte jen jednou: první dotaz bit "ťuknuto" smaže,
+            // druhá zkratka se stejnou klávesou (F9 a Ctrl+F9) by ho už neviděla.
+            bool hit;
+            if (HitCache.TryGetValue(vk, out hit)) return hit;
+            if (vk == 0x5B) hit = (Native.GetAsyncKeyState(0x5B) & 0x8001) != 0 || (Native.GetAsyncKeyState(0x5C) & 0x8001) != 0;
+            else hit = (Native.GetAsyncKeyState(vk) & 0x8001) != 0;
+            HitCache[vk] = hit;
+            return hit;
+        }
+        static readonly Dictionary<int, bool> HitCache = new Dictionary<int, bool>();
+
         /// <summary>Konec stdin = appka skončila (nebo spadla) -> konec pomocníka.</summary>
         static void WatchStdin()
         {
@@ -457,10 +477,11 @@ namespace KineHelper
                     if (fast)
                     {
                         if (usePad) pad = Native.PadButtons(tick);
+                        HitCache.Clear();
                         for (int i = 0; i < chords.Length; i++)
                         {
                             bool all = true;
-                            foreach (int vk in chords[i]) { if (!KeyDown(vk, pad)) { all = false; break; } }
+                            foreach (int vk in chords[i]) { if (!KeyHit(vk, pad)) { all = false; }  }
                             bool block = false;
                             if (all) foreach (int vk in blocked[i]) { if (KeyDown(vk, pad)) { block = true; break; } }
                             down[i] = Logic.Gate(all, block, poisoned, i);

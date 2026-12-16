@@ -1634,4 +1634,6 @@ export const de: Record<Key, string> = {
   playerQuickSelectedNote: "Für KI-Schnitt ausgewählt",
   playerQuickUnselectedNote: "Auswahl entfernt",
   playerQuickTrash: "Clip löschen (Papierkorb)",
+  sidePlus: "Clips Plus",
+  sidePlusHint: "Was das Abo bringt: mehr KI-Schnitte, Kine AI Pro, Musik auf Kine, automatische Uploads.",
 };

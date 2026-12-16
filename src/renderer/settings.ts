@@ -637,7 +637,26 @@ function applyLook() {
   }
 }
 
+/**
+ * Okno schované (v liště u hodin při hraní, minimalizované): stav z hlavního procesu chodí dál, ale
+ * překreslovat stránku, kterou nikdo nevidí, je zbytečná práce procesoru (s pár stovkami klipů ne malá).
+ * Překreslí se jednou, až se okno zase ukáže.
+ */
+let renderedOnce = false;
+let renderWhenVisible = false;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && renderWhenVisible) {
+    renderWhenVisible = false;
+    render();
+  }
+});
+
 function render() {
+  if (renderedOnce && document.visibilityState !== 'visible') {
+    renderWhenVisible = true;
+    return;
+  }
+  renderedOnce = true;
   applyBrandColor(document.documentElement, settings.brandColor || null);
   // Jednoduchý / Pro režim: co Jednoduchý schovává jen vzhledem, řídí styl podle tohohle (style.css, html[data-ui]).
   document.documentElement.dataset.ui = settings.uiMode;
@@ -2444,7 +2463,11 @@ function renderSide() {
             // Jen náhradní jméno (user_xxxxxxxx) - tečka, ať si hráč vybere přezdívku.
             account.usernameChosen ? null : h('span', { class: 'side-account-warn', title: t('usernamePickTitle'), 'aria-label': t('usernamePickTitle') })
           )
-        : h('button', { class: 'side-account', onclick: goAccount }, h('span', { class: 'avatar guest' }, '?'), h('span', { class: 'who dim' }, t('sideSignIn')))
+        : h('button', { class: 'side-account', onclick: goAccount }, h('span', { class: 'avatar guest' }, '?'), h('span', { class: 'who dim' }, t('sideSignIn'))),
+      // Předplatné nenápadně: jeden řádek pod účtem, jen pro toho, kdo ho nemá.
+      !account || account.plan === 'free'
+        ? h('button', { class: 'side-sub side-line side-plus', title: t('sidePlusHint'), onclick: () => void kine.openKine('/plus') }, icon('sparkle', 13), t('sidePlus'))
+        : null
     )
   );
 }

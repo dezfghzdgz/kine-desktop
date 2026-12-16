@@ -1634,4 +1634,6 @@ export const uk: Record<Key, string> = {
   playerQuickSelectedNote: "Вибрано для AI-монтажу",
   playerQuickUnselectedNote: "Вибір скасовано",
   playerQuickTrash: "Видалити кліп (у кошик)",
+  sidePlus: "Кліпи Plus",
+  sidePlusHint: "Що дає підписка: більше AI-монтажів, Kine AI Pro, музика на Kine, автоматичне завантаження.",
 };

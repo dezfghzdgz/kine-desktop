@@ -202,25 +202,29 @@ export function backupBlockedVks(h: Hotkey): number[] {
  * windowMs, se zahodí; další stisk (i rychle po sobě) už zase platí.
  */
 export class HotkeyDeduper {
-  private last = new Map<string, { engine: string; at: number; paired: boolean }>();
+  private last = new Map<string, { engines: Set<string>; at: number }>();
 
   constructor(private windowMs = 500) {}
 
-  /** True = provést akci; false = tenhle stisk už ohlásil druhý motor. */
-  accept(id: string, engine: 'system' | 'helper', now = Date.now()): boolean {
+  /**
+   * True = provést akci; false = tenhle stisk už ohlásil jiný motor. Motorů může být víc
+   * (systémová zkratka, pomocník, hlídač pro hry spuštěné jako správce) - každý smí k jednomu
+   * stisku přispět jednou; když se tentýž motor ozve znovu, je to nový stisk.
+   */
+  accept(id: string, engine: 'system' | 'helper' | 'elevated', now = Date.now()): boolean {
     const last = this.last.get(id);
-    if (last && !last.paired && last.engine !== engine && now - last.at < this.windowMs) {
-      last.paired = true;
+    if (last && !last.engines.has(engine) && now - last.at < this.windowMs) {
+      last.engines.add(engine);
       return false;
     }
-    this.last.set(id, { engine, at: now, paired: false });
+    this.last.set(id, { engines: new Set([engine]), at: now });
     return true;
   }
 
-  /** Stisk z času `at` ohlásil jen jeden motor (druhý se neozval)? Na zápis do deníku. */
+  /** Stisk z času `at` ohlásil jen jeden motor (žádný další se neozval)? Na zápis do deníku. */
   alone(id: string, at: number): boolean {
     const last = this.last.get(id);
-    return !!last && last.at === at && !last.paired;
+    return !!last && last.at === at && last.engines.size === 1;
   }
 }
 

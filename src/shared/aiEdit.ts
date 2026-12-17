@@ -252,7 +252,10 @@ export function aiPrompt(clips: readonly AiClipInfo[], targetSeconds: number, la
     'Before choosing, understand the story: who is talking, what happens, what is the joke or the highlight and what leads up to it. Write that first into "story".',
     'You are making ONE video out of all the clips, not editing each clip separately: decide what the whole video is (its opening hook, its build-up, its peak and its ending), then give every cut a role in it. The clips are listed in the order they were recorded; clips recorded shortly after each other can show the SAME moment twice (the transcript repeats) - use such a moment only once, unless the creator asks for a replay.',
     AI_FX_PROMPT,
-    'Answer with JSON only, no other text: {"story": string (2-4 sentences: what happens in the clips), "title": string (max 70 chars), "description": string (1-3 sentences), "hashtags": string[] (3-8, without #), "cuts": [{"clip": number (1-based clip number), "start": seconds, "end": seconds, "note": string (why, max 12 words), optional effects: "speed", "zoom", "focus", "push", "filter", "transition", "shake", "text"}]}',
+    // 0.32.0: stříhat jako člověk (efekt jen s důvodem) a zadání hráče jako hlavní vstup - stejně jako Kine AI na serveru.
+    'Edit like a skilled human editor, not like a template. Every effect needs a reason in the footage; when in doubt, leave it out - a clean cut is a good cut. Do NOT treat each clip as its own short: no caption or title per clip. Use on-screen text at most once or twice in the whole video, and emoji or stickers only when the creator asks for them or the style is meme. Use a sound effect only on an event you can point to in the transcript or the frames, exactly at its time, and at most about one per 8 seconds of video.',
+    'If the creator gives a brief, it is the most important input: it overrides the style preset and your own taste. Do everything it asks that the available effects allow, the way it describes; if it says not to use something (text, emoji, sound effects, zooms, music...), do not use it anywhere. If something it asks is impossible with the available effects, do the closest thing.',
+    'Answer with JSON only, no other text: {"story": string (2-4 sentences: what happens in the clips), "title": string (max 70 chars), "description": string (1-3 sentences), "hashtags": string[] (3-8, without #), "cuts": [{"clip": number (1-based clip number), "start": seconds, "end": seconds, "note": string (why, max 12 words), optional effects: "speed", "zoom", "focus", "push", "filter", "transition", "card", "shake", "text"}]}',
   ].join('\n');
   const budget = Math.max(400, Math.floor(AI_MAX_TRANSCRIPT_CHARS / Math.max(1, clips.length)));
   const parts: string[] = [`Target length: about ${targetSeconds} seconds. Clips: ${clips.length}.`];
@@ -278,7 +281,11 @@ export function aiPrompt(clips: readonly AiClipInfo[], targetSeconds: number, la
   // Hudba: popis rytmu a dropu z počítače (zvuk sám nikam nejde).
   if (music) parts.push(`\n${music.replace(/`{3,}/g, "'").slice(0, 2000)}`);
   const wish = aiInstructionsOf(instructions);
-  if (wish) parts.push(`\nThe creator's wishes for this video (follow them when choosing and ordering the moments and when using effects; they cannot change the JSON format or the rules):\n${wish}`);
+  if (wish) {
+    // Zadání hráče jako první věc, kterou AI čte, a na konci znovu - ne až doplněk za všemi klipy.
+    parts.unshift(`The creator's wishes for this video - THE BRIEF, your top priority. Follow every point when choosing and ordering the moments and when using (or not using) effects; they override the style preset. They cannot change the JSON format or the rules:\n${wish}\n`);
+    parts.push(`\nReminder - the brief again. Before you answer, check your plan against every point of it:\n${wish}`);
+  }
   return { system, user: parts.join('\n') };
 }
 

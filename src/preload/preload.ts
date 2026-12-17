@@ -245,6 +245,9 @@ const kine = {
 
   listDisplays: (): Promise<DisplayInfo[]> => ipcRenderer.invoke('displays:list'),
   /** 'ok', nebo důvod, proč zkratka nepůjde ('in-use' | 'unsupported' | 'helper-down' | 'invalid'). */
+  healthCheck: (): Promise<{ id: string; state: 'ok' | 'warn' | 'bad' | 'info'; detail: string }[]> => ipcRenderer.invoke('health:check'),
+  elevatedHotkeysInstall: (): Promise<{ ok: boolean; reason?: string; detail?: string }> => ipcRenderer.invoke('hotkey:elevatedInstall'),
+  elevatedHotkeysRemove: (): Promise<{ ok: boolean; reason?: string; detail?: string }> => ipcRenderer.invoke('hotkey:elevatedRemove'),
   hotkeyAvailable: (hotkey: string): Promise<string> => ipcRenderer.invoke('hotkey:available', hotkey),
 
   reviewClips: (sessionId: string): Promise<Clip[]> => ipcRenderer.invoke('review:clips', sessionId),

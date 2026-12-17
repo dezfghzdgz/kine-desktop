@@ -853,3 +853,45 @@ test('zastavený snímek, hudba a zvuky doopravdy: ffmpeg vyrobí kousek se sní
   assert.equal(m.width, 640);
   assert.equal(m.hasAudio, true);
 });
+
+// ---- 0.33.0: spojování s prolínáním (xfade) a černá obrazovka ----
+test('spojování s prolínáním: xfade + acrossfade na správném místě, obyčejné střihy mezi tím, délka o prolnutí kratší', async () => {
+  const { mergePlan } = await import('../dist/esm/editPlan.js');
+  const base = { width: 1280, height: 720, hasAudio: true, fps: 30 };
+  const plan = mergePlan(
+    [
+      { ...base, file: 'a.mp4', durationSeconds: 3 },
+      { ...base, file: 'b.mp4', durationSeconds: 3, xfade: { kind: 'fade', seconds: 0.5 } },
+      { ...base, file: 'c.mp4', durationSeconds: 2 },
+      { ...base, file: 'd.mp4', durationSeconds: 0.9, hasAudio: false, xfade: { kind: 'wipeleft', seconds: 0.5 } },
+    ],
+    'out.mp4'
+  );
+  const graph = plan.args[plan.args.indexOf('-filter_complex') + 1];
+  assert.match(graph, /\[v0\]\[v1\]xfade=transition=fade:duration=0\.5000:offset=2\.5000\[xv1\]/);
+  assert.match(graph, /\[a0\]\[a1\]acrossfade=d=0\.5000/);
+  assert.match(graph, /\[xv1\]\[xa1\]\[v2\]\[a2\]concat=n=2:v=1:a=1\[cv2\]\[xa2\];\[cv2\]fps=30\[xv2\]/);
+  // Krátký poslední kousek: prolnutí nejvýš třetina (0,3 s); začíná 0,3 s před koncem dosavadního videa (3+3-0,5+2 = 7,5).
+  assert.match(graph, /\[xv2\]\[v3\]xfade=transition=wipeleft:duration=0\.3000:offset=7\.2000\[v\]/);
+  assert.ok(Math.abs(plan.totalSeconds - 8.1) < 0.001, String(plan.totalSeconds));
+  // setpts před fps (jinak xfade odmítne "proměnnou" snímkovou frekvenci).
+  assert.ok(graph.indexOf('setpts=PTS-STARTPTS') < graph.indexOf('fps=30'));
+  // Nesmyslný druh přechodu se do příkazu nedostane - obyčejné spojení jako dřív.
+  const plain = mergePlan([{ ...base, file: 'a.mp4', durationSeconds: 3 }, { ...base, file: 'b.mp4', durationSeconds: 3, xfade: { kind: "fade';rm", seconds: 0.5 } }], 'out.mp4');
+  const g2 = plain.args[plain.args.indexOf('-filter_complex') + 1];
+  assert.doesNotMatch(g2, /xfade|;rm/);
+  assert.match(g2, /concat=n=2:v=1:a=1\[v\]\[a\]/);
+  assert.equal(plain.totalSeconds, 6);
+});
+
+test('černá obrazovka: černý podklad + ticho, nápis jen z bezpečně pojmenovaného souboru', async () => {
+  const { cardArgs } = await import('../dist/esm/editPlan.js');
+  const a = cardArgs('out.mp4', { width: 1280, height: 720, fps: 30, seconds: 9, subtitles: { dir: '/tmp/x', file: 'card-3.ass' } });
+  assert.equal(a.outputSeconds, 4);
+  assert.equal(a.cwd, '/tmp/x');
+  assert.ok(a.args.includes('color=c=black:s=1280x720:r=30'));
+  assert.ok(a.args.includes('ass=card-3.ass,format=yuv420p'));
+  const b = cardArgs('out.mp4', { width: 1280, height: 720, fps: 30, seconds: 1, subtitles: { dir: '/tmp/x', file: "x.ass':evil" } });
+  assert.ok(b.args.includes('format=yuv420p'));
+  assert.equal(b.cwd, undefined);
+});

@@ -308,6 +308,8 @@ export type AssOptions = {
   font: string;
   /** Velké nápisy přes obraz (efekt AI sestřihu "text") - nahoře, tučně, s krátkým naskočením. */
   titles?: { t0: number; t1: number; text: string }[];
+  /** Nápis na černé obrazovce (efekt AI sestřihu "card") - uprostřed, bíle, s plynulým objevením. */
+  cards?: { t0: number; t1: number; text: string }[];
 };
 
 /**
@@ -351,6 +353,17 @@ export function buildAss(doc: SubtitleDoc, o: AssOptions): string {
       const plain = assText(ti.text);
       if (!plain || ti.t1 <= ti.t0) continue;
       events.push(`Dialogue: 1,${assTime(ti.t0)},${assTime(ti.t1)},t_title,,0,0,0,,{\\fad(120,180)\\fscx130\\fscy130\\t(0,160,\\fscx100\\fscy100)}${plain}`);
+    }
+  }
+  if (o.cards && o.cards.length > 0) {
+    const cardSize = Math.round(fontSize * 1.7);
+    // Alignment 5 = střed obrazu; široké okraje, ať se dlouhý nápis zalomí.
+    styles.push(`Style: t_card,${font},${cardSize},${assColor('#ffffff')},&H000000FF,${assColor('#000000', 0)},${assColor('#000000', 0xff)},-1,0,0,0,100,100,1,0,1,0,0,5,${Math.round(W * 0.1)},${Math.round(W * 0.1)},0,1`);
+    for (const c of o.cards) {
+      const plain = assText(c.text);
+      if (!plain || c.t1 <= c.t0) continue;
+      const fade = Math.round(Math.min(300, ((c.t1 - c.t0) * 1000) / 4));
+      events.push(`Dialogue: 2,${assTime(c.t0)},${assTime(c.t1)},t_card,,0,0,0,,{\\fad(${fade},${fade})}${plain}`);
     }
   }
   return [

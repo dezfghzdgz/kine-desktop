@@ -3313,7 +3313,7 @@ export async function runTestDriver(kine: {
               note: 'e2e',
               ...(i === 0
                 ? { speed: 2, filter: 'bw', text: 'E2E', transition: 'flash', sfx: 'whoosh', scene: [{ kind: 'ring', x: 0.4, y: 0.5, size: 0.2, at: 0.5, dur: 1 }] }
-                : { zoom: 1.3, push: true, sfx: 'boom', sfxAt: 1, freeze: { at: 1, dur: 1, draw: 'obri korunu' }, scene: [{ kind: 'emoji', emoji: '🔥', x: 0.5, y: 0.3, size: 0.15, at: 0.2, dur: 1 }, { kind: 'lines', at: 1.2, dur: 0.8 }] }),
+                : { zoom: 1.3, push: true, sfx: 'boom', sfxAt: 1, transition: 'dissolve', card: { text: 'O chvili pozdeji', dur: 1 }, freeze: { at: 1, dur: 1, draw: 'obri korunu' }, scene: [{ kind: 'emoji', emoji: '🔥', x: 0.5, y: 0.3, size: 0.15, at: 0.2, dur: 1 }, { kind: 'lines', at: 1.2, dur: 0.8 }] }),
             })),
           },
           limit: 5,
@@ -3486,7 +3486,7 @@ export async function runTestDriver(kine: {
           !!planned?.times && Math.abs((planned.times[0][1] - planned.times[0][0]) / 2 - Math.round(((planned.times[0][1] - planned.times[0][0]) / 2) * 2) / 2) < 0.06 &&
           placed.armed && placed.preview >= 1 &&
           drawCalls.length === 1 && drawCalls[0].prompt === 'obri korunu' && drawCalls[0].jpeg > 1000 &&
-          !!madeNow?.aiProject && madeNow.aiProject.plan.cuts[0]?.speed === 2 && !!madeNow.aiProject.planAi && !!madeNow.aiProject.plan.music && !madeNow.aiProject.drawFailed && made.durationSeconds > 3.5 && made.durationSeconds < 5.6 && madeInfo?.hasAudio === true &&
+          !!madeNow?.aiProject && madeNow.aiProject.plan.cuts[0]?.speed === 2 && !!madeNow.aiProject.planAi && !!madeNow.aiProject.plan.music && !madeNow.aiProject.drawFailed && made.durationSeconds > 4.4 && made.durationSeconds < 6.7 && madeInfo?.hasAudio === true && madeNow.aiProject.plan.cuts[1]?.transition === 'dissolve' && madeNow.aiProject.plan.cuts[1]?.card?.dur === 1 &&
           !!reopened && reopened.button && reopened.cuts === 2 && reopened.fx === 2 && reopened.redo && reopened.closed &&
           selBefore === 1 && selAfter === 0 &&
           !!sent && sent.clips === 2 && sent.frames >= 4 && sent.jpegs && sent.times && sent.target > 0 && sent.bytes < 3_800_000 &&
@@ -3825,8 +3825,21 @@ export async function runTestDriver(kine: {
         const next = () => wiz.webContents.executeJavaScript(`(() => { const b = document.querySelector('.wizard .wizard-next'); if (b) b.click(); return !!b; })()`);
         await next();
         await sleep(400);
+        // 0.33.0 - krok Zkratka: výběr Jednoduchý / Pro (a na Windows zapnutí zkratek pro hry spuštěné jako správce).
+        const modeBefore = await wiz.webContents.executeJavaScript(`({ cards: document.querySelectorAll('.wizard-mode-card').length, ui: document.documentElement.dataset.ui, elevated: !!document.querySelector('.wizard-elevated .elevated-on') })`);
+        await wiz.webContents.executeJavaScript(`(() => { const b = document.querySelector('.wizard-mode-card[data-mode="' + (document.documentElement.dataset.ui === 'pro' ? 'simple' : 'pro') + '"]'); if (b) b.click(); })()`);
+        await sleep(400);
+        const modeAfter = await wiz.webContents.executeJavaScript(`({ ui: document.documentElement.dataset.ui, active: document.querySelector('.wizard-mode-card.active')?.dataset.mode ?? '' })`);
+        await shot(wiz, 'wizard-hotkey');
+        await wiz.webContents.executeJavaScript(`(() => { const b = document.querySelector('.wizard-mode-card[data-mode="${modeBefore.ui === 'pro' ? 'pro' : 'simple'}"]'); if (b) b.click(); })()`);
+        await sleep(300);
+        result.wizardMode = { modeBefore, modeAfter };
+        result.wizardModeOk = modeBefore.cards === 2 && modeAfter.ui !== modeBefore.ui && modeAfter.active === modeAfter.ui && modeBefore.elevated === !!process.env.KINE_TEST_ELEVATED_UI;
         await next();
         await sleep(600);
+        const check = await wiz.webContents.executeJavaScript(`new Promise((resolve) => { let n = 0; const t = setInterval(() => { const items = [...document.querySelectorAll('.wizard-check .check-item')].map((e) => e.dataset.id + ':' + e.className.replace('check-item ', '')); if (items.length > 0 || ++n > 40) { clearInterval(t); resolve(items); } }, 100); })`);
+        result.wizardCheck = check;
+        result.wizardCheckOk = check.some((c: string) => c.startsWith('hotkey:')) && check.some((c: string) => c.startsWith('capture:')) && check.some((c: string) => c.startsWith('disk:'));
         const step = await wiz.webContents.executeJavaScript(`({
           steps: document.querySelectorAll('.wizard .steps span').length,
           done: document.querySelectorAll('.wizard .steps span.done').length,
@@ -3874,7 +3887,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

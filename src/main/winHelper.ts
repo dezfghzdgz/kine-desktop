@@ -36,6 +36,8 @@ export type ForegroundInfo = {
   height: number;
   /** Okno kryje celý monitor a nemá rámeček (borderless / exclusive fullscreen). */
   fullscreen: boolean;
+  /** Okno v popředí běží jako správce a appka ne - Windows z něj appce nepředá stisky kláves (zkratky tam nejdou). */
+  admin?: boolean;
   at: number;
 };
 
@@ -418,6 +420,7 @@ export class WinHelper {
           width: Number(msg.w) || 0,
           height: Number(msg.h) || 0,
           fullscreen: Boolean(msg.fs),
+          admin: msg.admin === true,
           at: Date.now(),
         };
         this.lastForeground = info;

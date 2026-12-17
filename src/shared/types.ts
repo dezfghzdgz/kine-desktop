@@ -255,6 +255,10 @@ export type Settings = {
   clipCameraMirror: boolean;
   /** Když vybranou kameru drží jiný program (Veil, OBS, Discord…), vzít jinou kameru v systému - typicky jeho virtuální. */
   cameraFallback: boolean;
+  /** Stávajícímu hráči se už jednou nabídlo zapnutí zkratek ve hrách spuštěných jako správce. */
+  elevatedHotkeysOffered: boolean;
+  /** Každý nový klip do vlastní složky (klip + kamera zvlášť + druhá obrazovka pohromadě). */
+  clipFolders: boolean;
   /** Šířka kamery v klipu jako podíl šířky obrazu (0,08-0,6); null = podle clipCameraSize. */
   clipCameraScale: number | null;
   /** Vlastní poloha kamery (levý horní roh, podíl obrazu 0-1); null = roh podle clipCameraPosition. */
@@ -479,6 +483,8 @@ export type Clip = {
   aiProject?: { plan: import('./aiEdit').AiPlan; planAi: import('./aiEdit').AiPlan | null; createdAt: string; drawFailed?: number };
   /** V koši od (ISO) - soubor leží ve složce .trash, po TRASH_DAYS dnech se smaže nadobro. */
   deletedAt?: string;
+  /** Klip v koši: vlastní složka, ve které ležel (vrátí se do ní). */
+  homeDir?: string;
   /** S čím se klip nahrává / nahrál (ať se po restartu appky neztratí hashtagy a spol.). */
   uploadOptions?: UploadRequest;
   /**
@@ -611,6 +617,8 @@ export type Status = {
   paused: boolean;
   /** Zkratky, které nejde zaregistrovat (drží je jiný program / nejsou na tomhle systému možné). */
   hotkeyProblems: string[];
+  /** Zkratky ve hrách spuštěných jako správce (Windows): unsupported | off | starting | on | failed. */
+  elevatedHotkeys: 'unsupported' | 'off' | 'starting' | 'on' | 'failed';
   /** Umí tenhle systém zkratky z více kláves a tlačítka myši? (pomocník na Windows) */
   chordsSupported: boolean;
   version: string;

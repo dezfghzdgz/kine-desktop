@@ -889,6 +889,67 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.33.0
+
+F9 ve hrách spuštěných jako správce, průvodce, složka na každý klip, přechody jako ve střižně.
+
+**Zkratky ve hrách spuštěných jako správce (hlavní věc).** Deník hráče ukázal: F9 je zaregistrované a
+funguje všude, jen ne v CS2 - a když se appka pustila jako správce, šlo i tam (jenže pak nenaběhlo
+snímání). Příčina: Windows nepředá stisky kláves z okna s právy správce programu bez nich (UIPI) -
+neprojde systémová zkratka ani GetAsyncKeyState pomocníka. Řešení bez nastavování jinde:
+
+- `src/helper/KineHotkeys.cs` - malý hlídač, který běží jako správce a hlásí appce jen „zkratka číslo
+  N“. Schválně hloupý: nic nespouští ani nečte, samotná písmena / čísla / mezeru bez Ctrl/Alt/Win
+  odmítne (nejde z něj udělat odposlech psaní), nejvýš 12 zkratek.
+- `src/main/elevatedHotkeys.ts` - po jednom potvrzení Windows (UAC) PowerShell jako správce hlídače
+  přeloží do `Program Files\Kine Hotkeys` (tam ho bez práv správce nikdo nepřepíše) a založí
+  naplánovanou úlohu `KineHotkeys-<appka>` bez spouštěče s nejvyššími právy. Appka ji pak jen spouští
+  (`schtasks /run`, bez dalšího potvrzování) a hlídač se jí ozve pojmenovanou rourou
+  `kine-hotkeys-…` (roura patří appce; hlídač ji otevírá s SECURITY_IDENTIFICATION). Když appka
+  skončí, skončí i on.
+- Po odinstalování úloha zůstane, ale nic nespouští; nová instalace ji najde a jede bez potvrzování.
+- `HotkeyDeduper` umí tři motory (systémová, pomocník, hlídač) - jeden stisk = jedna akce.
+- Zapíná se v průvodci (krok Zkratka) a v Nastavení → Zkratky; stávajícím hráčům se to jednou nabídne.
+- **Neověřeno na Windows** (tady nejde spustit UAC ani Plánovač úloh). Ověřeno: C# se přeloží jako
+  v Add-Type (C# 5, bez System.Core, bez varování), řeč hlídače (tests/elevatedHotkeys.test.mjs),
+  skripty PowerShellu projdou parserem.
+
+**„Nenahrává se - žádná hra neběží“** se ukazovalo i tehdy, když snímání spadlo chybou nebo se teprve
+rozjíždělo. Teď se řekne pravda (chyba snímání / rozjíždí se).
+
+**Průvodce:** výběr Jednoduchý / Pro (krok Zkratka) a rychlá kontrola, která proběhne sama (krok
+Nahrávání): zkratka, snímání, zvuk hry, místo na disku, mikrofon, kamera.
+
+**Složka na každý klip** (`clipFolders`, základ zapnuto): klip, kamera zvlášť i druhá obrazovka leží
+ve složce pojmenované po klipu. Staré klipy zůstávají. Koš: do koše jde i druhá obrazovka (dřív
+zůstávala ležet), prázdná složka se uklidí, vrácení z koše ji obnoví.
+
+**AI sestřih - přechody jako ve střižně:** prolínačka, přes černou, stírání, odsunutí, kruh, zoom,
+rozmazání, pixely (ffmpeg `xfade` + `acrossfade` při spojování - `mergePlan`, vstupy dorovnané na
+celé snímky), glitch (na začátku střihu) a černá obrazovka s nápisem před střihem (`card`). AI jen
+řekne kde; vyrábí je Clipper. Stejný seznam je na webu (Kine AI, web 0168).
+
+**Zatím ne:** Discord a hra na oddělených stopách ze stejných sluchátek (potřebuje nahrávání po
+procesech ve Windows - bez zkoušky na Windows by ohrozilo zvuk hry, jde zvlášť).
+
+## Novinky 0.32.0
+
+- **AI sestřih: zadání hráče je hlavní vstup** (`aiPrompt`; stejně Kine AI na serveru, web 0167): přání
+  hráče je první věc, kterou AI čte, a na konci se připomene („zkontroluj plán proti každému bodu");
+  má přednost před stylem i vkusem AI. Nová pravidla: stříhat jako člověk (efekt jen s důvodem v záběru),
+  nebrat každý klip jako vlastní short, text na obraze nejvýš jednou dvakrát za video, emoji jen na přání
+  nebo ve stylu meme, zvukový efekt jen na událost, kterou jde ukázat, a nejvýš asi jeden za 8 s.
+- Titulky v AI sestřihu jdou vypnout i v Jednoduchém režimu.
+
+## Novinky 0.31.6
+
+- **Proč F9 ve hře nešlo: hra běží jako správce.** Deník z 17. 12.: F9 se zachytilo v okně jiné appky, v CS
+  ne; po spuštění Kine jako správce se v CS zachytilo. Windows oknu správce nepředá běžné appce stisky
+  kláves (ani systémovou zkratku, ani `GetAsyncKeyState`). Pomocník teď u okna v popředí zjistí, jestli
+  běží jako správce (`Native.Elevated`, pole `admin` ve zprávě `fg`), a appka to hráči řekne upozorněním
+  a jednou za běh okénkem (`hotkeyAdminNotice`) i s postupem. Spouštět Kine jako správce řešení není -
+  snímání obrazovky pak nenaběhne („Could not start video source").
+
 ## Novinky 0.31.5
 
 - **Deník zkratek**: při startu a při každé změně se zapíše, které zkratky appka hlídá a jak

@@ -1,5 +1,5 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { BrowserWindow, app } from 'electron';
 import type { AudioLevels, CaptureCommand, CaptureEvent, CaptureState, ClipCameraStatus, PreviewFrameInfo, PreviewKind, SceneCamera, Settings } from '../shared/types';
@@ -1261,7 +1261,7 @@ export class CaptureManager {
         for (let i = 0; i < list.length; i++) {
           const { part, size } = list[i];
           const partBase = list.length > 1 ? `${base} ${i + 1}` : base;
-          const file = uniquePath(outDir, partBase, isH264 ? '.mp4' : '.webm');
+          const file = clipPath(outDir, partBase, isH264 ? '.mp4' : '.webm', settings.clipFolders);
           // Náhled = první snímek = první snímek prvního kousku - souběžně se slepováním.
           const thumbJob = makeThumb(part[0].file, thumbDir, partBase);
           const gens = new Set(part.map((s) => s.generation));
@@ -1327,6 +1327,14 @@ export class CaptureManager {
             if (!f) continue;
             try {
               unlinkSync(f);
+            } catch {
+              // nevadí
+            }
+          }
+          // Vlastní složka klipu po zahozeném pokusu nezůstane ležet prázdná.
+          if (settings.clipFolders) {
+            try {
+              if (dirname(r.file) !== outDir && readdirSync(dirname(r.file)).length === 0) rmSync(dirname(r.file), { recursive: true });
             } catch {
               // nevadí
             }
@@ -1642,7 +1650,7 @@ export class CaptureManager {
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
       const partBase = parts.length > 1 ? `${base} ${i + 1}` : base;
-      const file = uniquePath(outDir, partBase, isH264 ? '.mp4' : '.webm');
+      const file = clipPath(outDir, partBase, isH264 ? '.mp4' : '.webm', this.deps.settings().clipFolders);
       const gens = new Set(part.map((s) => s.generation));
       const thumbJob = makeThumb(part[0].file, thumbDir, partBase);
       const result = await this.muxClip(part, pick.mic, pick.gens.filter((g) => gens.has(g.id)), file, isH264, this.deps.settings(), 30 * 60 * 1000, dir, { low: true });
@@ -1707,6 +1715,20 @@ function freeBytes(dir: string): number {
   } catch {
     return Number.POSITIVE_INFINITY;
   }
+}
+
+/**
+ * Kam klip uložit. Se složkami (základ): každý klip má vlastní složku pojmenovanou jako on -
+ * klip, kamera zvlášť i druhá obrazovka leží pohromadě. Bez nich všechno vedle sebe jako dřív.
+ */
+export function clipPath(outDir: string, base: string, ext: string, folders: boolean): string {
+  if (!folders) return uniquePath(outDir, base, ext);
+  // Windows nesnese složku končící tečkou nebo mezerou.
+  const name = base.replace(/[. ]+$/, '') || 'clip';
+  let dir = join(outDir, name);
+  for (let n = 2; existsSyncSafe(dir); n++) dir = join(outDir, `${name} (${n})`);
+  mkdirSync(dir, { recursive: true });
+  return join(dir, base + ext);
 }
 
 function uniquePath(dir: string, base: string, ext: string): string {

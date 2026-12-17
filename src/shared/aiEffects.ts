@@ -11,8 +11,41 @@
 export const AI_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 export const AI_FILTERS = ['vivid', 'warm', 'cold', 'bw', 'vintage', 'dramatic', 'cinematic'] as const;
 export type AiFilter = (typeof AI_FILTERS)[number];
-export const AI_TRANSITIONS = ['fade', 'flash'] as const;
+export const AI_TRANSITIONS = ['fade', 'flash', 'dissolve', 'dip', 'wipe', 'slide', 'circle', 'zoom', 'blur', 'pixel', 'glitch'] as const;
 export type AiTransition = (typeof AI_TRANSITIONS)[number];
+/**
+ * Přechody, které se prolínají s koncem předchozího střihu (ffmpeg xfade - oba obrazy jsou chvíli
+ * vidět naráz, jako ve střižně): druh v ffmpeg a délka. Ostatní (fade, flash, glitch) se dělají jen
+ * na začátku střihu samotného. U úplně prvního střihu není s čím prolínat - viz soloTransition.
+ */
+export const AI_XFADE: Partial<Record<AiTransition, { kind: string; seconds: number }>> = {
+  dissolve: { kind: 'fade', seconds: 0.5 },
+  dip: { kind: 'fadeblack', seconds: 0.8 },
+  wipe: { kind: 'wipeleft', seconds: 0.4 },
+  slide: { kind: 'slideleft', seconds: 0.4 },
+  circle: { kind: 'circleopen', seconds: 0.6 },
+  zoom: { kind: 'zoomin', seconds: 0.4 },
+  blur: { kind: 'hblur', seconds: 0.45 },
+  pixel: { kind: 'pixelize', seconds: 0.5 },
+};
+/**
+ * Jak dlouho se dva střihy prolínají: nejvýš třetina kratšího z nich (ať z krátkého střihu něco
+ * zbyde); pod desetinu vteřiny nemá prolínání smysl -> 0 = obyčejný střih.
+ */
+export function xfadeSeconds(transition: AiTransition | undefined, prevSeconds: number, nextSeconds: number): number {
+  const x = transition ? AI_XFADE[transition] : undefined;
+  if (!x || !(prevSeconds > 0) || !(nextSeconds > 0)) return 0;
+  const d = Math.min(x.seconds, prevSeconds / 3, nextSeconds / 3);
+  return d >= 0.1 ? Math.round(d * 100) / 100 : 0;
+}
+/** Přechod, který zbyde, když není s čím prolínat (první střih, moc krátký soused): ze tmy, nebo nic. */
+export function soloTransition(transition: AiTransition | undefined): AiTransition | undefined {
+  if (!transition || !AI_XFADE[transition]) return transition;
+  return transition === 'dip' || transition === 'dissolve' ? 'fade' : undefined;
+}
+export const AI_CARD_TEXT_MAX = 60;
+/** Černá obrazovka s nápisem před střihem ("O 3 hodiny později", "Kolo 2"); `dur` vteřiny. */
+export type AiCard = { text: string; dur: number };
 export const AI_FOCUS = ['center', 'top', 'bottom', 'left', 'right'] as const;
 export type AiFocus = (typeof AI_FOCUS)[number];
 export const AI_ZOOM_MAX = 1.8;
@@ -50,6 +83,8 @@ export type AiCutFx = {
   /** Zvukový efekt a kdy (vteřiny od začátku střihu v klipu; "riser" doznívá právě v ten okamžik). */
   sfx?: AiSfx;
   sfxAt?: number;
+  /** Černá obrazovka s nápisem před tímhle střihem (prázdný text = jen černá pauza). */
+  card?: AiCard;
   /** Efekty ve scéně (nejvýš AI_SCENE_MAX). */
   scene?: AiSceneFx[];
   freeze?: AiFreeze;
@@ -90,6 +125,12 @@ export function sanitizeCutFx(raw: unknown): AiCutFx {
       if (scene.length >= AI_SCENE_MAX) break;
     }
     if (scene.length > 0) out.scene = scene;
+  }
+  if (r.card && typeof r.card === 'object') {
+    const c = r.card as Record<string, unknown>;
+    const cardText = typeof c.text === 'string' ? c.text.replace(/[\u0000-\u001f{}\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, AI_CARD_TEXT_MAX) : '';
+    const dur = num(c.dur, cardText ? 1.6 : 0);
+    if (dur > 0) out.card = { text: cardText, dur: round2(Math.max(0.4, Math.min(4, dur))) };
   }
   if (r.freeze && typeof r.freeze === 'object') {
     const f = r.freeze as Record<string, unknown>;
@@ -137,7 +178,7 @@ export function hasFx(fx: AiCutFx): boolean {
 
 /** Délka střihu ve výsledku (se zrychlením / zpomalením a zastaveným snímkem). */
 export function cutOutputSeconds(cut: { start: number; end: number } & AiCutFx): number {
-  return Math.max(0, cut.end - cut.start) / (cut.speed && cut.speed > 0 ? cut.speed : 1) + (cut.freeze?.dur ?? 0);
+  return Math.max(0, cut.end - cut.start) / (cut.speed && cut.speed > 0 ? cut.speed : 1) + (cut.freeze?.dur ?? 0) + (cut.card?.dur ?? 0);
 }
 
 // ---- texty pro AI ---------------------------------------------------------------------------------
@@ -148,7 +189,8 @@ export const AI_FX_PROMPT = [
   '"speed": 0.5 or 0.75 slow motion for the single best moment or an epic play, 1.25-2 to speed up boring walking or waiting;',
   '"zoom": 1.1-1.6 punch-in on a reaction, a face cam or a detail, with "focus": "center" | "top" | "bottom" | "left" | "right" (where the thing is) and "push": true for a slow push-in during the cut;',
   '"filter": "vivid" | "warm" | "cold" | "bw" | "vintage" | "dramatic" | "cinematic" - keep one filter for the whole video unless there is a reason (black-and-white flashback, dramatic fail);',
-  '"transition": "fade" (from black, calm) or "flash" (white flash, hype) at the start of the cut;',
+  '"transition": how this cut begins - "dissolve" (cross-dissolve with the previous cut: time passing, calm, emotional), "dip" (dip to black between two cuts: end of a scene, a new chapter), "fade" (from black), "flash" (white flash, hype), "wipe" or "slide" (the new picture pushes the old one away: change of place or topic), "zoom" (zoom transition, energetic), "blur" (whip blur, fast), "circle" (iris opening, playful), "pixel" (pixelate, gaming / retro), "glitch" (digital glitch, a fail or something breaking). A plain cut (no transition) is the default and is right for most cuts; pick one or two kinds per video and stay consistent;',
+  '"card": {"text": short text (max 60 characters, same language as the title; may be empty for a silent black pause), "dur": 0.8-3 seconds} - a black screen with centered text shown BEFORE this cut, like a chapter card in a film ("3 hours later", "Round 2", a name of the part); use it only between real parts of the story, usually 0-2 per video;',
   '"shake": true for an impact (explosion, kill, crash, jump scare);',
   '"text": a short on-screen title for the start of the cut (max 40 characters, in the same language as the title) - only for key moments, not on every cut;',
   '"sfx": a sound effect - "whoosh" (fast transition), "boom" (big impact, kill, explosion, drop), "hit" (punch, hit, headshot), "ding" (success, achievement), "riser" (tension that ends exactly at "sfxAt", e.g. right before the best moment), "glitch", "shutter" (photo moment, freeze), "pop" (something appears), "bass" (deep drop), "buzzer" (fail, mistake), "scratch" (record scratch - sudden stop, freeze, awkward moment) - with "sfxAt": seconds from the start of the cut (default 0);',
@@ -164,7 +206,7 @@ export const AI_STYLE_PROMPTS: Record<AiStyle, string> = {
   auto: '',
   pro: 'Style: make it look like a professional edit - a strong hook, tight cuts without dead air, punch-in zooms on reactions, slow motion on the best moment, flash transitions with "whoosh" or "boom" sounds on big moments, one consistent vivid or cinematic filter, short titles for key moments and a ring or arrow on the important thing.',
   tiktok: 'Style: fast vertical-video pace - very short cuts (2-6 s), start with the most surprising moment, speed up anything slow, flash transitions, punch-in zooms, "whoosh" and "pop" sounds, emoji reactions and short punchy titles.',
-  cinematic: 'Style: cinematic - longer calm cuts, fade transitions, the cinematic filter, slow push-in zooms and slow motion on the highlight, a "riser" before it and a deep "bass" on it; no meme titles, no emoji.',
+  cinematic: 'Style: cinematic - longer calm cuts, "dissolve" transitions between scenes and a "dip" to black before the final part, fade transitions, the cinematic filter, slow push-in zooms and slow motion on the highlight, a "riser" before it and a deep "bass" on it; no meme titles, no emoji.',
   meme: 'Style: meme edit - build up to the funny moment, then punch-in zoom with shake on the reaction, a freeze with a drawing and a "scratch" sound, "buzzer" on fails, emoji (💀 😂 🤡) and bursts, funny short titles; exaggerate the comedy.',
   calm: 'Style: calm and natural - few effects, no shakes, flashes or sound effects, gentle fades only, keep conversations whole.',
 };
@@ -229,6 +271,12 @@ export function fxFilters(fx: AiCutFx, frame: { w: number; h: number }, fps: num
   if (fx.filter) base.push(FILTERS[fx.filter]);
   if (fx.transition === 'fade') end.push(`fade=t=in:st=0:d=${Math.min(0.4, seconds / 3).toFixed(2)}`);
   else if (fx.transition === 'flash') end.push(`fade=t=in:st=0:d=${Math.min(0.2, seconds / 4).toFixed(2)}:color=white`);
+  else if (fx.transition === 'glitch') {
+    // Digitální porucha: barvy se na okamžik rozjedou a obraz zazrní.
+    const d = Math.min(0.25, seconds / 4).toFixed(2);
+    const shift = Math.max(6, Math.round(w * 0.012));
+    end.push(`rgbashift=rh=-${shift}:bh=${shift}:gv=${Math.round(shift / 2)}:enable='lt(t,${d})'`, `noise=alls=45:allf=t:enable='lt(t,${d})'`);
+  }
   return { base, end };
 }
 

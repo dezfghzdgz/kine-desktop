@@ -20,7 +20,7 @@ test('efekty z cizích dat: jen známé hodnoty v mezích, zbytek vypadne', () =
   assert.deepEqual(sanitizeCutFx({ zoom: 1.2, focus: 'nowhere', push: 'yes' }), { zoom: 1.2 });
   // Filtr, přechod, otřes jen ze seznamu / přesně true.
   assert.deepEqual(sanitizeCutFx({ filter: 'bw', transition: 'flash', shake: true }), { filter: 'bw', transition: 'flash', shake: true });
-  assert.deepEqual(sanitizeCutFx({ filter: 'sepia', transition: 'wipe', shake: 1 }), {});
+  assert.deepEqual(sanitizeCutFx({ filter: 'sepia', transition: 'explode', shake: 1 }), {});
   // Nápis: bez řídicích znaků a znaků ASS ({ } \), mezery srovnané, nejvýš 40 znaků.
   assert.equal(sanitizeCutFx({ text: '  Co\n{\\b1}to   bylo?! ' }).text, 'Co b1 to bylo?!');
   assert.equal(sanitizeCutFx({ text: 'x'.repeat(80) }).text.length, 40);
@@ -130,4 +130,39 @@ test('zvukové efekty doopravdy: ffmpeg každý vyrobí, je slyšet a nepřebud�
     const max = Number(/max_volume: ([-\d.]+) dB/.exec(r.stderr)?.[1]);
     assert.ok(max > -20 && max <= 0, `${k}: špička ${max} dB`);
   }
+});
+
+// ---- 0.33.0: přechody jako ve střižně (prolínání), černá obrazovka s nápisem ----
+test('přechody: prolínací mají druh pro ffmpeg, délka se zkrátí u krátkých střihů a první střih se neprolíná', async () => {
+  const { AI_TRANSITIONS, AI_XFADE, xfadeSeconds, soloTransition, sanitizeCutFx, fxFilters, AI_FX_PROMPT } = await import('../dist/esm/aiEffects.js');
+  for (const t of AI_TRANSITIONS) {
+    assert.equal(sanitizeCutFx({ transition: t }).transition, t);
+    assert.ok(AI_FX_PROMPT.includes(`"${t}"`), `AI o přechodu ${t} neví`);
+  }
+  assert.equal(sanitizeCutFx({ transition: 'explode' }).transition, undefined);
+  for (const x of Object.values(AI_XFADE)) assert.match(x.kind, /^[a-z]{2,16}$/);
+  assert.equal(xfadeSeconds('dissolve', 5, 5), 0.5);
+  assert.equal(xfadeSeconds('dissolve', 0.9, 5), 0.3);
+  assert.equal(xfadeSeconds('dissolve', 0.2, 5), 0); // moc krátké = obyčejný střih
+  assert.equal(xfadeSeconds('flash', 5, 5), 0); // záblesk se neprolíná
+  assert.equal(xfadeSeconds(undefined, 5, 5), 0);
+  assert.equal(soloTransition('dip'), 'fade');
+  assert.equal(soloTransition('wipe'), undefined);
+  assert.equal(soloTransition('flash'), 'flash');
+  // Prolínací přechody nedělají nic na střihu samotném (řeší je spojování); glitch ano.
+  assert.deepEqual(fxFilters({ transition: 'dissolve' }, { w: 1280, h: 720 }, 30, 4).end, []);
+  assert.match(fxFilters({ transition: 'glitch' }, { w: 1280, h: 720 }, 30, 4).end.join(','), /rgbashift=.*noise=/);
+});
+
+test('černá obrazovka s nápisem: jen krátký čistý text a rozumná délka, počítá se do délky výsledku', async () => {
+  const { sanitizeCutFx, cutOutputSeconds, AI_CARD_TEXT_MAX } = await import('../dist/esm/aiEffects.js');
+  assert.deepEqual(sanitizeCutFx({ card: { text: '  O 3 hodiny\n později ', dur: 2 } }).card, { text: 'O 3 hodiny později', dur: 2 });
+  assert.deepEqual(sanitizeCutFx({ card: { text: 'Kolo 2' } }).card, { text: 'Kolo 2', dur: 1.6 });
+  assert.deepEqual(sanitizeCutFx({ card: { text: '', dur: 1 } }).card, { text: '', dur: 1 }); // jen černá pauza
+  assert.equal(sanitizeCutFx({ card: { text: '' } }).card, undefined);
+  assert.equal(sanitizeCutFx({ card: 'x' }).card, undefined);
+  assert.equal(sanitizeCutFx({ card: { text: 'x', dur: 99 } }).card.dur, 4);
+  assert.equal(sanitizeCutFx({ card: { text: 'a{\\b1}b'.repeat(30), dur: 1 } }).card.text.length <= AI_CARD_TEXT_MAX, true);
+  assert.doesNotMatch(sanitizeCutFx({ card: { text: '{\\fs200}x', dur: 1 } }).card.text, /[{}\\]/);
+  assert.equal(cutOutputSeconds({ start: 0, end: 4, speed: 2, card: { text: 'x', dur: 1.5 } }), 3.5);
 });

@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, extname, join } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 import { TRASH_DAYS, type Clip, type ClipUpload } from '../shared/types';
 import { compressTempPath } from '../shared/compress';
 import { isCloudflareUploadUrl } from '../shared/upload';
@@ -239,6 +239,9 @@ export class ClipLibrary {
       this.purge(id);
       return;
     }
+    // Klip ve vlastní složce (klip + kamera + druhá obrazovka): zapamatovat si ji, ať se tam z koše vrátí.
+    const home = this.ownFolderOf(clip.file);
+    if (home) clip.homeDir = home;
     let target = clip.file;
     try {
       mkdirSync(this.trashDir, { recursive: true });
@@ -260,16 +263,55 @@ export class ClipLibrary {
         this.log(`koš: ${clip.camera.file} nejde přesunout: ${(e as Error).message}`);
       }
     }
+    // Druhá obrazovka (obraz v obraze) zvlášť taky.
+    if (clip.pip) {
+      try {
+        const pipTarget = uniqueIn(this.trashDir, basename(clip.pip.file));
+        moveFile(clip.pip.file, pipTarget);
+        clip.pip = { ...clip.pip, file: pipTarget };
+      } catch (e) {
+        this.log(`koš: ${clip.pip.file} nejde přesunout: ${(e as Error).message}`);
+      }
+    }
+    if (home) this.dropEmptyFolder(home);
     clip.deletedAt = new Date().toISOString();
     this.save();
+  }
+
+  /** Vlastní složka klipu: podsložka složky s klipy (ne ona sama, ne koš), ve které soubor leží. Jinak null. */
+  private ownFolderOf(file: string): string | null {
+    const dir = dirname(file);
+    if (resolve(dir) === resolve(this.dir) || resolve(dir) === resolve(this.trashDir)) return null;
+    return isPathInside(dir, [this.dir]) && resolve(dirname(dir)) === resolve(this.dir) ? dir : null;
+  }
+
+  /** Prázdnou složku po klipu uklidit (jen přímou podsložku složky s klipy; s čímkoli uvnitř zůstane). */
+  private dropEmptyFolder(dir: string): void {
+    try {
+      if (resolve(dirname(dir)) !== resolve(this.dir) || resolve(dir) === resolve(this.trashDir)) return;
+      if (readdirSync(dir).length === 0) rmdirSync(dir);
+    } catch {
+      // složka už není / nejde číst - nevadí
+    }
   }
 
   /** Vrátí klip z koše zpátky mezi klipy (soubor do složky s klipy). */
   restore(id: string): Clip | null {
     const clip = this.get(id);
     if (!clip || !clip.deletedAt) return clip;
+    // Zpátky do vlastní složky klipu, když ji měl (a pořád patří pod složku s klipy).
+    let back = this.dir;
+    if (clip.homeDir && isPathInside(clip.homeDir, [this.dir]) && resolve(dirname(clip.homeDir)) === resolve(this.dir)) {
+      try {
+        mkdirSync(clip.homeDir, { recursive: true });
+        back = clip.homeDir;
+      } catch {
+        back = this.dir;
+      }
+    }
+    delete clip.homeDir;
     try {
-      const target = uniqueIn(this.dir, basename(clip.file));
+      const target = uniqueIn(back, basename(clip.file));
       if (target !== clip.file) moveFile(clip.file, target);
       clip.file = target;
     } catch (e) {
@@ -278,11 +320,20 @@ export class ClipLibrary {
     }
     if (clip.camera) {
       try {
-        const camTarget = uniqueIn(this.dir, basename(clip.camera.file));
+        const camTarget = uniqueIn(back, basename(clip.camera.file));
         if (camTarget !== clip.camera.file) moveFile(clip.camera.file, camTarget);
         clip.camera = { ...clip.camera, file: camTarget };
       } catch (e) {
         this.log(`koš: ${clip.camera.file} nejde vrátit: ${(e as Error).message}`);
+      }
+    }
+    if (clip.pip) {
+      try {
+        const pipTarget = uniqueIn(back, basename(clip.pip.file));
+        if (pipTarget !== clip.pip.file) moveFile(clip.pip.file, pipTarget);
+        clip.pip = { ...clip.pip, file: pipTarget };
+      } catch (e) {
+        this.log(`koš: ${clip.pip.file} nejde vrátit: ${(e as Error).message}`);
       }
     }
     delete clip.deletedAt;
@@ -298,6 +349,7 @@ export class ClipLibrary {
       [clip.file, [this.dir]],
       [clip.thumb, this.thumbRoots],
       [clip.camera?.file, [this.dir]],
+      [clip.pip?.file, [this.dir]],
     ];
     for (const [f, roots] of files) {
       if (!f) continue;
@@ -312,6 +364,8 @@ export class ClipLibrary {
         // Soubor už není - to je v pořádku.
       }
     }
+    const home = this.ownFolderOf(clip.file);
+    if (home) this.dropEmptyFolder(home);
     this.clips = this.clips.filter((c) => c.id !== id);
     this.save();
   }

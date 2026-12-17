@@ -54,6 +54,36 @@ namespace KineHelper
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
         [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
         [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentProcessId();
+        [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+        [DllImport("advapi32.dll", SetLastError = true)] public static extern bool GetTokenInformation(IntPtr token, int infoClass, out uint info, uint length, out uint returned);
+
+        /// <summary>
+        /// Běží proces "jako správce"? 1 = ano, 0 = ne, -1 = nejde zjistit (pak se nic nehlásí -
+        /// chráněné procesy anti-cheatu přístup odepřou, i když jako správce neběží).
+        /// Windows oknu správce nepředá běžné appce stisky kláves: zkratky v takové hře nejdou.
+        /// </summary>
+        public static int Elevated(uint pid)
+        {
+            if (pid == 0) return -1;
+            IntPtr h = OpenProcess(0x1000, false, pid);
+            if (h == IntPtr.Zero) return -1;
+            try
+            {
+                IntPtr token;
+                if (!OpenProcessToken(h, 0x0008, out token)) return -1;
+                try
+                {
+                    uint elevated;
+                    uint returned;
+                    // 20 = TokenElevation (jedno DWORD: nenulové = proces má plná práva správce).
+                    if (!GetTokenInformation(token, 20, out elevated, 4, out returned)) return -1;
+                    return elevated != 0 ? 1 : 0;
+                }
+                finally { CloseHandle(token); }
+            }
+            finally { CloseHandle(h); }
+        }
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageNameW(IntPtr handle, uint flags, StringBuilder name, ref uint size);
         [DllImport("psapi.dll")] public static extern bool EnumProcesses([Out] uint[] pids, uint size, out uint needed);
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -333,10 +363,10 @@ namespace KineHelper
             return sb.Append(']').ToString();
         }
 
-        public static string FgJson(uint pid, string exe, string title, int w, int h, bool fs)
+        public static string FgJson(uint pid, string exe, string title, int w, int h, bool fs, bool admin)
         {
             return "{\"t\":\"fg\",\"pid\":" + pid + ",\"exe\":" + Str(exe) + ",\"title\":" + Str(title) +
-                ",\"w\":" + w + ",\"h\":" + h + ",\"fs\":" + (fs ? "true" : "false") + "}";
+                ",\"w\":" + w + ",\"h\":" + h + ",\"fs\":" + (fs ? "true" : "false") + ",\"admin\":" + (admin ? "true" : "false") + "}";
         }
 
         public static string ProcsJson(string[] exes, string[] windowed, int steam)
@@ -461,6 +491,10 @@ namespace KineHelper
             int tick = 0;
             uint lastPid = 0;
             string lastExe = "";
+            // Okno v popředí běží jako správce a my ne = zkratky v něm nepůjdou (appka to hráči řekne).
+            bool selfAdmin = false;
+            try { selfAdmin = Native.Elevated(Native.GetCurrentProcessId()) == 1; } catch (Exception) { }
+            bool lastAdmin = false;
             Dictionary<uint, string> names = new Dictionary<uint, string>();
             // Posílá se jen změna (okno v popředí, seznam procesů) + občas "pořád stejné",
             // ať appka ví, že pomocník žije.
@@ -496,7 +530,7 @@ namespace KineHelper
                         uint fpid = 0;
                         Native.GetWindowThreadProcessId(h, out fpid);
                         // Název programu jen když se změnil proces v popředí - jinak z minula.
-                        if (fpid != lastPid) { lastPid = fpid; lastExe = Native.ExeName(fpid); }
+                        if (fpid != lastPid) { lastPid = fpid; lastExe = Native.ExeName(fpid); try { lastAdmin = !selfAdmin && Native.Elevated(fpid) == 1; } catch (Exception) { lastAdmin = false; } }
                         Native.RECT rect;
                         if (!Native.GetWindowRect(h, out rect)) rect = new Native.RECT();
                         Native.MONITORINFO mi = new Native.MONITORINFO();
@@ -510,13 +544,13 @@ namespace KineHelper
                         StringBuilder sb = new StringBuilder(256);
                         Native.GetWindowTextW(h, sb, 256);
                         string title = sb.ToString();
-                        string fgKey = fpid + "|" + w + "|" + hh + "|" + fs + "|" + title;
+                        string fgKey = fpid + "|" + w + "|" + hh + "|" + fs + "|" + lastAdmin + "|" + title;
                         DateTime nowFg = DateTime.UtcNow;
                         if (fgKey != lastFgKey || (nowFg - lastFgAt).TotalSeconds >= 4)
                         {
                             lastFgKey = fgKey;
                             lastFgAt = nowFg;
-                            Send(Logic.FgJson(fpid, lastExe, title, w, hh, fs));
+                            Send(Logic.FgJson(fpid, lastExe, title, w, hh, fs, lastAdmin));
                         }
                     }
 

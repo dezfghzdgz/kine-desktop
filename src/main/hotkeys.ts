@@ -48,6 +48,8 @@ export class HotkeyManager {
       appFocused?: () => boolean;
       /** Program v popředí (pro deník), když ho pomocník zná. */
       foregroundExe?: () => string;
+      /** Hlídač pro hry spuštěné jako správce (elevatedHotkeys.ts) - dostává stejné zkratky jako pomocník. */
+      elevated?: (chords: number[][], blocked: number[][]) => void;
     }
   ) {
     deps.helper?.on({
@@ -55,7 +57,7 @@ export class HotkeyManager {
         const watch = this.watches[index];
         if (!watch) return;
         if (watch.backup) this.fireBackup(watch.id);
-        else {
+        else if (this.dedupe.accept(watch.id, 'helper')) {
           log(`zkratka ${watch.id}: pomocník (složená zkratka)`);
           deps.onFire(watch.id);
         }
@@ -124,8 +126,22 @@ export class HotkeyManager {
       log(`zkratky: ${summary || 'žádná není nastavená'}`);
     }
     this.deps.helper?.setHotkeys(chords, blocked);
+    this.deps.elevated?.(chords, blocked);
     this.recomputeProblems();
     return this.problems;
+  }
+
+  /**
+   * Stisk ohlásil hlídač, který běží jako správce - jediný, kdo klávesy vidí, když hra běží
+   * jako správce. Jinde ho předběhne systémová zkratka nebo pomocník (jeden stisk = jedna akce).
+   */
+  fireElevated(index: number): void {
+    const watch = this.watches[index];
+    if (!watch) return;
+    if (watch.backup && this.deps.appFocused?.()) return;
+    if (!this.dedupe.accept(watch.id, 'elevated')) return;
+    log(`zkratka ${watch.id}: hlídač jako správce (v popředí ${this.deps.foregroundExe?.() || '?'})`);
+    this.deps.onFire(watch.id);
   }
 
   /** Systémová zkratka (globalShortcut). */

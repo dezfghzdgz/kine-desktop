@@ -2963,6 +2963,96 @@ function renderApp() {
 }
 
 /** Zkratky a délka klipu. */
+// ---- zkratky ve hrách spuštěných jako správce (Windows) ---------------------------
+let elevatedBusy = false;
+let elevatedNote = '';
+
+async function elevatedSwitch(on: boolean) {
+  if (elevatedBusy) return;
+  elevatedBusy = true;
+  elevatedNote = '';
+  render();
+  try {
+    const result = on ? await kine.elevatedHotkeysInstall() : await kine.elevatedHotkeysRemove();
+    if (!result.ok) elevatedNote = result.reason === 'declined' ? t('elevatedDeclined') : t('elevatedError', { message: result.detail === 'language-mode' ? t('elevatedBlocked') : result.detail ?? '?' });
+  } catch (e) {
+    elevatedNote = t('elevatedError', { message: (e as Error).message });
+  }
+  elevatedBusy = false;
+  render();
+}
+
+/** Řádek "Zkratky ve hrách spuštěných jako správce": stav + jedno tlačítko. Mimo Windows nic. */
+function elevatedHotkeysRow(): HTMLElement | null {
+  const st = status.elevatedHotkeys;
+  if (!st || st === 'unsupported') return null;
+  const stateText = elevatedBusy ? t('elevatedWaiting') : st === 'on' ? t('elevatedOn') : st === 'starting' ? t('elevatedStarting') : st === 'failed' ? t('elevatedFailed') : '';
+  return h(
+    'div',
+    { class: `elevated-row stack ${st}`, 'data-state': st },
+    h('div', { class: 'row', style: 'gap:8px;align-items:flex-start' }, icon(st === 'on' ? 'check' : 'shield', 16), h('div', { class: 'grow' }, h('strong', {}, t('elevatedTitle')), h('p', { class: 'hint', style: 'margin:2px 0 0' }, t('elevatedHint', { hotkey: hotkeyLabel(settings.clipHotkey) })))),
+    h(
+      'div',
+      { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+      st === 'on' || st === 'starting'
+        ? h('button', { class: 'small quiet elevated-off', disabled: elevatedBusy, onclick: () => void elevatedSwitch(false) }, t('elevatedRemove'))
+        : h('button', { class: `elevated-on ${st === 'off' ? 'primary' : ''}`, disabled: elevatedBusy, onclick: () => void elevatedSwitch(true) }, icon('shield', 15), t(st === 'failed' ? 'elevatedRepair' : 'elevatedTurnOn')),
+      st === 'failed' ? h('button', { class: 'small quiet elevated-off', disabled: elevatedBusy, onclick: () => void elevatedSwitch(false) }, t('elevatedRemove')) : null,
+      stateText ? h('span', { class: `hint ${st === 'failed' && !elevatedBusy ? 'warn' : ''}`, style: 'margin:0' }, stateText) : null
+    ),
+    elevatedNote ? h('p', { class: 'hint warn', style: 'margin:0' }, icon('warning', 14), ' ', elevatedNote) : null
+  );
+}
+
+// ---- rychlá kontrola (průvodce) ----------------------------------------------------
+type HealthItem = { id: string; state: 'ok' | 'warn' | 'bad' | 'info'; detail: string };
+let health: { items: HealthItem[]; at: number; running: boolean } = { items: [], at: 0, running: false };
+
+async function runHealthCheck() {
+  if (health.running) return;
+  health = { ...health, running: true };
+  const items: HealthItem[] = [];
+  try {
+    items.push(...(await kine.healthCheck()));
+  } catch {
+    // starší hlavní proces - kontrola se prostě neukáže
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const mics = devices.filter((d) => d.kind === 'audioinput' && d.deviceId).length;
+    const cams = devices.filter((d) => d.kind === 'videoinput' && d.deviceId).length;
+    items.push(
+      !settings.microphone ? { id: 'mic', state: 'info', detail: t('checkMicOff') } : mics > 0 ? { id: 'mic', state: 'ok', detail: t('checkFound', { count: mics }) } : { id: 'mic', state: 'bad', detail: t('checkMicMissing') }
+    );
+    if (settings.clipCamera) items.push(cams > 0 ? { id: 'camera', state: 'ok', detail: t('checkFound', { count: cams }) } : { id: 'camera', state: 'bad', detail: t('checkCameraMissing') });
+  } catch {
+    // bez přístupu k seznamu zařízení se mikrofon a kamera nehodnotí
+  }
+  health = { items, at: Date.now(), running: false };
+  if (wizardStep === 3) render();
+}
+
+function healthPanel(): HTMLElement {
+  // Samo: při příchodu na krok a pak po každé změně, nejvýš jednou za pár vteřin.
+  if (!health.running && Date.now() - health.at > 4000) void runHealthCheck();
+  const names: Record<string, Key> = { hotkey: 'checkHotkey', capture: 'checkCapture', sound: 'checkSound', disk: 'checkDisk', mic: 'checkMic', camera: 'checkCamera' };
+  const iconOf = (st: HealthItem['state']) => (st === 'ok' ? 'check' : st === 'info' ? 'info' : 'warning');
+  const bad = health.items.filter((i) => i.state === 'bad').length;
+  return h(
+    'div',
+    { class: 'panel stack wizard-check' },
+    ...panelTitle('shield', t('checkTitle'), { id: 'wizardCheck' }),
+    health.items.length === 0
+      ? h('p', { class: 'hint', style: 'margin:0' }, t('checkRunning'))
+      : h(
+          'div',
+          { class: 'check-list' },
+          ...health.items.map((i) => h('div', { class: `check-item ${i.state}`, 'data-id': i.id }, icon(iconOf(i.state), 15), h('strong', {}, t(names[i.id] ?? 'checkTitle')), h('span', { class: 'check-detail' }, i.detail)))
+        ),
+    health.items.length > 0 ? h('p', { class: `hint ${bad ? 'warn' : ''}`, style: 'margin:0' }, t(bad ? 'checkSomeBad' : 'checkAllGood')) : null
+  );
+}
+
 function hotkeysPanel(win: boolean) {
   const limit = maxClip();
   const seconds = Math.min(settings.clipSeconds, limit);
@@ -2977,6 +3067,7 @@ function hotkeysPanel(win: boolean) {
     hotkeyField('toggleHotkey', t('toggleHotkey'), undefined, { icon: 'power' }),
     hotkeyField('recordHotkey', t('recordHotkey'), t('recordHotkeyHint'), { clearable: true, icon: 'record' }),
     win && !status.chordsSupported ? h('p', { class: 'hint warn' }, icon('warning', 14), ' ', t('hotkeyHelperDown')) : null,
+    elevatedHotkeysRow(),
     field(
       t('clipSeconds'),
       h(
@@ -3841,6 +3932,7 @@ function storagePanel() {
       ),
       { icon: 'folder' }
     ),
+    checkbox('clipFolders', t('clipFolders'), { help: t('clipFoldersHint'), icon: 'folder' }),
     storageRows(),
     // Strop místa: nejstarší klipy (kromě oblíbených a čerstvých) se smažou samy.
     field(
@@ -6600,6 +6692,28 @@ function renderWizard() {
           )
         )
       ),
+      ...(() => {
+        const row = elevatedHotkeysRow();
+        return row ? [h('div', { class: 'panel stack wizard-elevated' }, row)] : [];
+      })(),
+      h(
+        'div',
+        { class: 'panel stack wizard-mode' },
+        ...panelTitle('sliders', t('wizardModeTitle'), { id: 'wizardMode' }),
+        h(
+          'div',
+          { class: 'wizard-mode-grid' },
+          ...(['simple', 'pro'] as const).map((mode) =>
+            h(
+              'button',
+              { class: `wizard-mode-card ${settings.uiMode === mode ? 'active' : ''}`, 'data-mode': mode, 'aria-pressed': String(settings.uiMode === mode), onclick: () => { if (settings.uiMode !== mode) update({ uiMode: mode }); } },
+              h('strong', {}, t(mode === 'simple' ? 'uiModeSimple' : 'uiModePro'), mode === 'simple' ? h('span', { class: 'wizard-mode-tag' }, t('wizardModeRecommended')) : null),
+              h('span', {}, t(mode === 'simple' ? 'wizardModeSimpleHint' : 'wizardModeProHint'))
+            )
+          )
+        ),
+        h('p', { class: 'hint', style: 'margin:0' }, t('wizardModeLater'))
+      ),
       h(
         'div',
         { class: 'spread' },
@@ -6642,6 +6756,7 @@ function renderWizard() {
         ),
         h('p', { class: 'hint', style: 'margin:0' }, t('wizardQualityNow', { height: settings.maxHeight, fps: settings.fps, mbps: settings.videoMbps }))
       ),
+      healthPanel(),
       wizardTestPanel(),
       h(
         'div',

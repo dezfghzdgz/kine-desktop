@@ -106,13 +106,14 @@ import {
 } from './updater';
 import { runTestDriver } from './testDriver';
 import { WinHelper } from './winHelper';
+import { ElevatedHotkeys } from './elevatedHotkeys';
 import { NativeLoopback, type AudioOutputDevice } from './audioLoopback';
 import { chatAppRunning, wantChatAudio } from '../shared/chatApps';
 import { AngleEditor, type AngleInfo } from './angleEditor';
 import { ANGLES_MAX, angleExportArgs, defaultRange, normalizeCuts, type AngleInput, type AngleProject } from '../shared/angles';
 import { ClipCompressor } from './compress';
 import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/compress';
-import { decodeAudioMono, exportSocial, extractFrame, finalMix, makeGif, makeThumbnail, mergeClips, renderFreeze, trimClip } from './edit';
+import { decodeAudioMono, exportSocial, extractFrame, finalMix, makeGif, makeThumbnail, mergeClips, renderCard, renderFreeze, trimClip } from './edit';
 import { AI_MUSIC_EXTENSIONS, CLOUD_SOUND_TYPES, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitToBeats, musicSummary, sanitizeAiMusic, type AiMusic, type MusicInfo } from '../shared/aiMusic';
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
@@ -120,7 +121,7 @@ import { SubtitleStore } from './subtitleStore';
 import { dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, aiEndpoints, aiJudgePrompt, aiModelsFrom, aiModelsHeaders, aiProviderAnswer, aiProviderOf, aiProviderRequest, aiWatchPrompt, sanitizeAiRef, type AiModelInfo, type AiPart, type AiProviderId, type AiRef, type AiThinking } from '../shared/aiProviders';
-import { aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart, type AiSceneFx } from '../shared/aiEffects';
+import { AI_XFADE, aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx, soloTransition, xfadeSeconds, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart, type AiSceneFx } from '../shared/aiEffects';
 import { PRO_MAX_CHUNK_BYTES, PRO_PROXY, PRO_PROXY_SMALL, buildProSubtitleDoc, mergeProWatch, proChunks, proWatchFrom, type ProSpeaker, type ProWatch } from '../shared/kinePro';
 import { DEFAULT_SUB_STYLE, SUB_ENGINE, SUB_ENGINE_ACCURATE, SUB_ENGINE_GEMINI, buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subtitlesOutdated, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
@@ -489,6 +490,8 @@ class KineApp {
   uploader!: Uploader;
   toast!: Toast;
   helper: WinHelper | null = null;
+  /** Hlídač zkratek pro hry spuštěné jako správce (elevatedHotkeys.ts). */
+  elevated: ElevatedHotkeys | null = null;
   /** Zvuk hry přímo z Windows (WASAPI loopback přes pomocníka) - jen když ho Chromium otevřít nejde. */
   loopback: NativeLoopback | null = null;
   /** Hlasový chat (Discord…) z jiného výstupu než výchozího - druhý pomocník v režimu "chat". */
@@ -771,8 +774,21 @@ class KineApp {
       },
     });
 
+    if (ElevatedHotkeys.supported() && !process.env.KINE_NO_HELPER && !TEST_MODE) {
+      this.elevated = new ElevatedHotkeys({
+        userDataDir: app.getPath('userData'),
+        variant: VARIANT,
+        onHit: (index) => this.hotkeys.fireElevated(index),
+        onState: () => {
+          if (this.elevated?.current() === 'on') this.dismissNotice('hotkey-admin');
+          this.pushStatus();
+        },
+      });
+    }
+
     this.hotkeys = new HotkeyManager({
       helper: this.helper,
+      elevated: (chords, blocked) => this.elevated?.setHotkeys(chords, blocked, this.profile().helperFastMs),
       onFire: (id) => this.onHotkey(id),
       onProblemsChanged: () => {
         this.syncHotkeyNotices();
@@ -780,6 +796,25 @@ class KineApp {
       },
       appFocused: () => BrowserWindow.getFocusedWindow() !== null,
       foregroundExe: () => this.helper?.foreground()?.exe ?? '',
+    });
+    // Hra (nebo Steam, anti-cheat) běží jako správce a appka ne: Windows z jejího okna appce nepředá
+    // žádné stisky kláves - systémová zkratka ani záložní hlídání se neozvou (deník 17. 12.: F9 šlo
+    // v okně jiné appky, v CS ne; se spuštěním jako správce šlo). Říct to hráči, jednou za běh okénkem.
+    this.helper?.on({
+      foreground: (info) => {
+        if (!info.admin || !this.games.current()) return;
+        // Hlídač jako správce běží - klávesy z téhle hry appka dostane přes něj.
+        if (this.elevated?.current() === 'on') return;
+        const text = this.t('hotkeyAdminNotice', { exe: info.exe || '?' });
+        if (!this.notices.some((n) => n.id === 'hotkey-admin')) {
+          log(`zkratky: okno v popředí (${info.exe}) běží jako správce - stisky kláves z něj appka nedostane`);
+          this.addNotice({ id: 'hotkey-admin', text, kind: 'warn', tab: 'settings:hotkeys' });
+        }
+        if (!this.hotkeyAdminToasted) {
+          this.hotkeyAdminToasted = true;
+          void this.toast.show(text, 'warn', { notification: true });
+        }
+      },
     });
 
     this.voice = new VoiceCommands({
@@ -942,6 +977,7 @@ class KineApp {
     this.registerHotkeys();
     this.applyHelperTiming();
     this.helper?.start();
+    void this.startElevatedHotkeys();
     this.createTray();
     this.applyLoginItem();
     initUpdater({
@@ -1401,8 +1437,12 @@ class KineApp {
     }
     const s = this.settings.get();
     if (this.capture.state !== 'on') {
-      const key: Key = s.detection === 'manual' ? 'toastNotCapturingManual' : 'toastNotCapturing';
-      void this.toast.show(this.t(key, { hotkey: hotkeyLabel(s.toggleHotkey) }), 'warn');
+      if (this.capture.state === 'error') void this.toast.show(this.t('toastCaptureError', { message: this.capture.error ?? '?' }), 'error');
+      else if (this.capture.state === 'starting') void this.toast.show(this.t('toastCaptureStarting'), 'warn');
+      else {
+        const key: Key = s.detection === 'manual' ? 'toastNotCapturingManual' : 'toastNotCapturing';
+        void this.toast.show(this.t(key, { hotkey: hotkeyLabel(s.toggleHotkey) }), 'warn');
+      }
       return;
     }
     try {
@@ -2479,6 +2519,58 @@ class KineApp {
    */
   /** Kdy naposledy vznikl klip (pauza mezi klipy - viz onClipHotkey). */
   private lastClipPress = 0;
+  private hotkeyAdminToasted = false;
+
+  /**
+   * Hlídač zkratek pro hry spuštěné jako správce: když ho hráč už zapnul (i v dřívější instalaci),
+   * rozjede se sám. Jinak se to stávajícím hráčům jednou nabídne (noví to mají v průvodci).
+   */
+  /**
+   * Rychlá kontrola pro průvodce (a Nastavení): co by hráči zkazilo první klip. Mikrofon a kameru
+   * si okno zjistí samo (zařízení vidí jen stránka).
+   */
+  healthCheck(): { id: string; state: 'ok' | 'warn' | 'bad' | 'info'; detail: string }[] {
+    const s = this.settings.get();
+    const out: { id: string; state: 'ok' | 'warn' | 'bad' | 'info'; detail: string }[] = [];
+    const hk = s.clipHotkey ? this.hotkeys.available(s.clipHotkey) : 'invalid';
+    out.push({ id: 'hotkey', state: hk === 'ok' ? 'ok' : 'bad', detail: hk === 'ok' ? hotkeyLabel(s.clipHotkey) : `${hotkeyLabel(s.clipHotkey)}: ${this.hotkeyReasonText(hk)}` });
+    const cap = this.capture.state;
+    out.push(
+      cap === 'on'
+        ? { id: 'capture', state: 'ok', detail: this.t('checkCaptureOn') }
+        : cap === 'error'
+          ? { id: 'capture', state: 'bad', detail: this.capture.error ?? '?' }
+          : cap === 'starting'
+            ? { id: 'capture', state: 'info', detail: this.t('toastCaptureStarting') }
+            : { id: 'capture', state: 'info', detail: this.t(s.detection === 'games' ? 'checkCaptureWaitsGame' : 'checkCaptureOff') }
+    );
+    if (process.platform === 'win32') {
+      out.push(
+        !s.systemAudio
+          ? { id: 'sound', state: 'warn', detail: this.t('checkSoundOff') }
+          : this.loopback?.running() || this.loopback?.workedBefore()
+            ? { id: 'sound', state: 'ok', detail: this.t('checkSoundOn') }
+            : { id: 'sound', state: 'info', detail: this.t('checkSoundLater') }
+      );
+    }
+    const free = freeDiskBytes(this.settings.clipsDir());
+    out.push({ id: 'disk', state: isDiskLow(free) ? 'bad' : 'ok', detail: this.t('checkDiskFree', { free: formatBytes(free) }) });
+    return out;
+  }
+
+  private async startElevatedHotkeys(): Promise<void> {
+    if (!this.elevated) return;
+    try {
+      await this.elevated.start();
+    } catch (e) {
+      log(`zkratky jako správce: ${(e as Error).message}`);
+    }
+    const s = this.settings.get();
+    if (this.elevated.current() === 'off' && s.onboarded && !s.elevatedHotkeysOffered) {
+      this.settings.update({ elevatedHotkeysOffered: true });
+      this.addNotice({ id: 'hotkey-elevated-offer', text: this.t('elevatedOffer'), kind: 'info', tab: 'settings:hotkeys' });
+    }
+  }
   onClipHotkey(opts: { auto?: boolean; label?: string; voice?: VoicePhrase; test?: boolean } = {}): Promise<Clip | null> {
     // Čas stisku (klipy se řadí za sebe - značka v nahrávce patří ke stisku, ne k chvíli, kdy na klip přijde řada).
     const pressedAt = Date.now();
@@ -2528,8 +2620,13 @@ class KineApp {
       };
       if (this.capture.state !== 'on') {
         if (opts.auto && !pending) return null;
-        const key: Key = s.detection === 'manual' ? 'toastNotCapturingManual' : 'toastNotCapturing';
-        finish(this.t(key, { hotkey: toggleLabel }), 'warn', { sound: false });
+        // Proč se nenahrává, říct pravdivě: chyba snímání a rozjíždění nejsou "žádná hra neběží".
+        if (this.capture.state === 'error') finish(this.t('toastCaptureError', { message: this.capture.error ?? '?' }), 'error', { sound: false });
+        else if (this.capture.state === 'starting') finish(this.t('toastCaptureStarting'), 'warn', { sound: false });
+        else {
+          const key: Key = s.detection === 'manual' ? 'toastNotCapturingManual' : 'toastNotCapturing';
+          finish(this.t(key, { hotkey: toggleLabel }), 'warn', { sound: false });
+        }
         return null;
       }
       const game = this.games.current();
@@ -3646,6 +3743,8 @@ class KineApp {
           }
         : null,
       paused: this.paused,
+      // Zkoušky mimo Windows: KINE_TEST_ELEVATED_UI ukáže řádek se zapnutím, ať je vidět na snímku.
+      elevatedHotkeys: this.elevated?.current() ?? (TEST_MODE && process.env.KINE_TEST_ELEVATED_UI ? 'off' : 'unsupported'),
       hotkeyProblems: this.hotkeys.currentProblems().map((p) => this.t('hotkeyProblem', { hotkey: hotkeyLabel(p.hotkey), reason: this.hotkeyReasonText(p.reason) })),
       chordsSupported: this.hotkeys.chordsSupported() && (this.helper?.isRunning() ?? false),
       version: app.getVersion(),
@@ -4682,13 +4781,13 @@ class KineApp {
     if (music && !existsSync(music.file)) throw new Error('ai-music-missing');
     let drawFailed = 0;
     try {
-      const parts: { file: string; durationSeconds: number }[] = [];
+      const parts: { file: string; durationSeconds: number; xfade?: { kind: string; seconds: number } | null }[] = [];
       let burnedAny = sources.some((c) => c.subsBurned === true);
       let result: Awaited<ReturnType<typeof trimClip>> | null = null;
       const sfxEvents: { source: string; at: number }[] = [];
       // Co se má stát po střizích: zvuky / hudba = ještě jeden průchod (obraz se jen kopíruje).
       const needsMix = !!music || plan.cuts.some((c) => !!sanitizeCutFx(c).sfx);
-      const needsSplit = plan.cuts.some((c) => !!sanitizeCutFx(c).freeze);
+      const needsSplit = plan.cuts.some((c) => !!sanitizeCutFx(c).freeze || !!sanitizeCutFx(c).card);
       const directOut = plan.cuts.length === 1 && !needsMix && !needsSplit;
       // Čas ve výsledku: plánovaný (podle plánu) a skutečný (podle hotových kousků) - rozdíl se
       // dorovná v dalším střihu, ať střihy s hudbou zůstanou na dobách.
@@ -4701,15 +4800,46 @@ class KineApp {
         // Efekty střihu (shared/aiEffects): rychlost a vzhled pro ffmpeg, nápis do titulků.
         const fx = sanitizeCutFx(cut);
         const speed = fx.speed ?? 1;
+        const frame = { w: clip.width || 1920, h: clip.height || 1080 };
+        // Černá obrazovka s nápisem před střihem (kapitola, "o 3 hodiny později").
+        if (fx.card) {
+          const target = join(tmp, `cut-${partNo}.mp4`);
+          let cardSubs: { dir: string; file: string } | null = null;
+          if (fx.card.text && (await ffmpegHasFilter('ass'))) {
+            const cardDoc: SubtitleDoc = { version: 1, language: s.lang, lines: [], speakers: [], style: { ...DEFAULT_SUB_STYLE }, burn: true };
+            writeFileSync(join(tmp, `card-${partNo}.ass`), buildAss(cardDoc, { width: frame.w, height: frame.h, font: subtitleFont(), cards: [{ t0: 0.05, t1: Math.max(0.3, fx.card.dur - 0.05), text: fx.card.text }] }));
+            cardSubs = { dir: tmp, file: `card-${partNo}.ass` };
+          }
+          const card = await renderCard(target, { width: frame.w, height: frame.h, fps: 30, seconds: fx.card.dur, subtitles: cardSubs }).catch((e) => {
+            log(`AI sestřih: černá obrazovka - ${(e as Error).message}`);
+            return null;
+          });
+          if (card) {
+            log(`AI sestřih: před střihem ${i + 1} černá obrazovka ${card.durationSeconds.toFixed(1)} s${cardSubs ? ' s nápisem' : ''}`);
+            parts.push({ file: target, durationSeconds: card.durationSeconds });
+            actual += card.durationSeconds;
+            result = card;
+            partNo++;
+          }
+        }
+        // Přechod, který se prolíná s koncem předchozího kousku (xfade): výsledek je o prolnutí kratší.
+        const prevPart = parts[parts.length - 1];
+        const blend = prevPart ? xfadeSeconds(fx.transition, prevPart.durationSeconds, (cut.end - cut.start) / speed) : 0;
+        const xfade = blend > 0 && fx.transition ? { kind: AI_XFADE[fx.transition]!.kind, seconds: blend } : null;
+        if (xfade) {
+          actual = Math.max(0, actual - blend);
+          log(`AI sestřih: střih ${i + 1} začíná prolnutím ${xfade.kind} (${blend} s)`);
+        }
+        else fx.transition = soloTransition(fx.transition);
         const cutStartOut = actual;
         let end = cut.end;
         if (music && i > 0) end = Math.max(cut.start + 0.3, Math.min(clip.durationSeconds || cut.end, cut.end - (actual - planned) * speed));
         planned += cutOutputSeconds(cut);
         const freeze = fx.freeze && cut.start + fx.freeze.at < end - 0.05 ? fx.freeze : null;
-        const { speed: _speed, text: _text, sfx: _sfx, sfxAt: _sfxAt, scene: _scene, freeze: _freeze, ...look } = fx;
+        const { speed: _speed, text: _text, sfx: _sfx, sfxAt: _sfxAt, scene: _scene, freeze: _freeze, card: _card, ...look } = fx;
+        if (xfade) look.transition = undefined;
         // Klip, který už titulky v obraze má, je podruhé nedostane.
         const doc = o.subtitles !== false && !clip.subsBurned ? this.subs.get(clip.id) : null;
-        const frame = { w: clip.width || 1920, h: clip.height || 1080 };
         const ranges: { start: number; end: number }[] = freeze
           ? [{ start: cut.start, end: cut.start + freeze.at }, { start: cut.start + freeze.at, end }]
           : [{ start: cut.start, end }];
@@ -4762,7 +4892,7 @@ class KineApp {
               },
               (p) => progress(((i + p / 100) / plan.cuts.length) * (directOut ? 100 : 80))
             );
-            parts.push({ file: target, durationSeconds: result.durationSeconds });
+            parts.push({ file: target, durationSeconds: result.durationSeconds, xfade: first ? xfade : null });
             actual += result.durationSeconds;
             partNo++;
             first = false;
@@ -6182,6 +6312,13 @@ class KineApp {
         primary: d.id === primary,
       }));
     });
+    ipc.handle('health:check', () => this.healthCheck());
+    ipc.handle('hotkey:elevatedInstall', async () => {
+      const result = (await this.elevated?.install()) ?? { ok: false as const, reason: 'unsupported' as const };
+      if (result.ok) this.dismissNotice('hotkey-elevated-offer');
+      return result;
+    });
+    ipc.handle('hotkey:elevatedRemove', async () => (await this.elevated?.remove()) ?? { ok: false as const, reason: 'unsupported' as const });
     ipc.handle('hotkey:available', (_e, hotkey: string) => this.hotkeys.available(String(hotkey)));
 
     ipc.handle('review:clips', (_e, sessionId: string) => this.library.bySession(sessionId));
@@ -6316,6 +6453,7 @@ class KineApp {
     log('konec kvůli aktualizaci');
     const started = await installUpdateNow(async () => {
       this.helper?.stop();
+      this.elevated?.stop();
       this.loopback?.stop();
       this.chatLoopback?.stop();
       this.compressor.cancel();
@@ -6345,6 +6483,7 @@ class KineApp {
     this.quitting = true;
     log('konec');
     this.helper?.stop();
+    this.elevated?.stop();
     this.loopback?.stop();
     this.chatLoopback?.stop();
     this.compressor.cancel();

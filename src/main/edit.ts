@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { ffmpegPath, spawnFfmpeg, probe, runFfmpeg } from './ffmpeg';
-import { GIF_FPS, GIF_WIDTH, finalMixArgs, freezeArgs, gifArgs, mergePlan, type FinalMixOptions, normalizeSpeed, progressPercent, socialExportArgs, trimArgs, type AudioChoice, type AudioTrackKind, type CameraBake, type MergeInput, type OverlayItem, type PipBake, type SocialExportOptions, type TextPosition } from './editPlan';
+import { GIF_FPS, GIF_WIDTH, finalMixArgs, cardArgs, freezeArgs, gifArgs, mergePlan, type FinalMixOptions, normalizeSpeed, progressPercent, socialExportArgs, trimArgs, type AudioChoice, type AudioTrackKind, type CameraBake, type MergeInput, type OverlayItem, type PipBake, type SocialExportOptions, type TextPosition } from './editPlan';
 import { log } from './log';
 
 /**
@@ -160,7 +160,7 @@ export async function trimClip(input: string, output: string, options: TrimOptio
  * a zvuk se srovnají podle editPlan.mergePlan, takže jde spojit i klipy
  * z různých her a rozlišení nebo klip bez zvuku s klipem se zvukem.
  */
-export async function mergeClips(inputs: { file: string; durationSeconds: number }[], output: string, onProgress?: (percent: number) => void): Promise<TrimResult> {
+export async function mergeClips(inputs: { file: string; durationSeconds: number; xfade?: { kind: string; seconds: number } | null }[], output: string, onProgress?: (percent: number) => void): Promise<TrimResult> {
   const described: MergeInput[] = [];
   for (const input of inputs) {
     const info = await probe(input.file);
@@ -171,6 +171,7 @@ export async function mergeClips(inputs: { file: string; durationSeconds: number
       hasAudio: info.hasAudio,
       fps: info.fps,
       durationSeconds: info.durationSeconds ?? input.durationSeconds,
+      xfade: input.xfade ?? null,
     });
   }
   const plan = mergePlan(described, output);
@@ -235,6 +236,13 @@ export async function extractFrame(video: string, at: number, output: string, ma
 export async function renderFreeze(image: string, output: string, o: Parameters<typeof freezeArgs>[2], onProgress?: (percent: number) => void): Promise<TrimResult> {
   const plan = freezeArgs(image, output, o);
   await runWithProgress(plan.args, plan.outputSeconds, 'zastavený snímek', onProgress);
+  return describe(output, plan.outputSeconds);
+}
+
+/** Černá obrazovka s nápisem jako kousek videa (editPlan.cardArgs). */
+export async function renderCard(output: string, o: Parameters<typeof cardArgs>[1], onProgress?: (percent: number) => void): Promise<TrimResult> {
+  const plan = cardArgs(output, o);
+  await runWithProgress(plan.args, plan.outputSeconds, 'černá obrazovka s nápisem', onProgress, false, plan.cwd);
   return describe(output, plan.outputSeconds);
 }
 

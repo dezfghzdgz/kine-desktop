@@ -85,8 +85,8 @@ namespace KineHelperTests
             Check("JSON: uvozovky, lomítka, řídicí znaky, čeština",
                 Logic.Str("a\"b\\c\nd\te\u0001ž") == "\"a\\\"b\\\\c\\nd\\te\\u0001ž\"", Logic.Str("a\"b\\c\nd\te\u0001ž"));
             Check("JSON: null", Logic.Str(null) == "\"\"", null);
-            string fg = Logic.FgJson(1234, "cs2.exe", "Counter-Strike \"2\"", 1920, 1080, true);
-            Check("JSON: okno v popředí", fg == "{\"t\":\"fg\",\"pid\":1234,\"exe\":\"cs2.exe\",\"title\":\"Counter-Strike \\\"2\\\"\",\"w\":1920,\"h\":1080,\"fs\":true}", fg);
+            string fg = Logic.FgJson(1234, "cs2.exe", "Counter-Strike \"2\"", 1920, 1080, true, false);
+            Check("JSON: okno v popředí", fg == "{\"t\":\"fg\",\"pid\":1234,\"exe\":\"cs2.exe\",\"title\":\"Counter-Strike \\\"2\\\"\",\"w\":1920,\"h\":1080,\"fs\":true,\"admin\":false}", fg);
             HashSet<string> set = new HashSet<string>(StringComparer.Ordinal);
             set.Add("steam.exe"); set.Add("cs2.exe"); set.Add("explorer.exe");
             string procs = Logic.ProcsJson(Logic.Sorted(set), new string[0], 730);

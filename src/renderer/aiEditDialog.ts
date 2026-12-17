@@ -24,7 +24,7 @@ import { clear, errorText, fileUrl, formatDate, formatDuration, h } from './ui';
 import { icon } from './icons';
 import { createKineAiBox, type KineAiApi, type KineAiInfo } from './kineAiPanel';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, AI_VIDEO_PROVIDERS, sanitizeAiRef, type AiModelInfo, type AiProviderId, type AiRef } from '../shared/aiProviders';
-import { AI_FILTERS, AI_FOCUS, AI_SPEEDS, AI_STYLES, AI_TEXT_MAX, AI_TRANSITIONS, AI_EMOJI, AI_SCENE_KINDS, AI_SCENE_MAX, AI_SFX, AI_BURST_TEXT_MAX, AI_DRAW_MAX, aiStyleOf, cutOutputSeconds, fxPreview, sanitizeCutFx, sceneArtAspect, sceneArtKey, sceneOverlayBox, type AiCutFx, type AiFilter, type AiSceneFx, type AiSceneKind, type AiSfx } from '../shared/aiEffects';
+import { AI_FILTERS, AI_FOCUS, AI_SPEEDS, AI_STYLES, AI_TEXT_MAX, AI_CARD_TEXT_MAX, AI_TRANSITIONS, AI_EMOJI, AI_SCENE_KINDS, AI_SCENE_MAX, AI_SFX, AI_BURST_TEXT_MAX, AI_DRAW_MAX, aiStyleOf, cutOutputSeconds, fxPreview, sanitizeCutFx, sceneArtAspect, sceneArtKey, sceneOverlayBox, type AiCutFx, type AiFilter, type AiSceneFx, type AiSceneKind, type AiSfx } from '../shared/aiEffects';
 import { formatMusicTime, parseMusicTime, sanitizeAiMusic, type AiMusic } from '../shared/aiMusic';
 import { sceneArtPng, sceneArtUrl } from './sceneArt';
 
@@ -952,7 +952,9 @@ export function openAiEdit(deps: {
       h('div', { class: 'row', style: 'gap:16px;align-items:center;flex-wrap:wrap' },
         h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiProvider')), provider),
         // Jednoduchý režim: délka a titulky se berou z posledního nastavení (mění se v Pro).
-        ...(simple() ? [] : [targetControl(() => undefined), h('label', { class: 'check', style: 'align-items:center' }, subs, t('aiSubtitles'))])
+        // Jednoduchý režim: délka se bere z posledního nastavení; titulky jdou vypnout i tady (dělají chyby, ne každý je chce).
+        ...(simple() ? [] : [targetControl(() => undefined)]),
+        h('label', { class: 'check', style: 'align-items:center' }, subs, t('aiSubtitles'))
       ),
     ];
     out.push(musicControl(false));
@@ -1232,13 +1234,15 @@ export function openAiEdit(deps: {
 
     // ---- efekty střihu (rychlost, přiblížení, filtr, přechod, otřes, nápis) ----
     const filterName = (f: AiFilter) => t(`aiFilter_${f}` as Key);
+    const transName = (v: string) => t((v === 'fade' ? 'aiTransFade' : v === 'flash' ? 'aiTransFlash' : `aiTrans_${v}`) as Key);
     const fxSummary = (cut: AiCut): string => {
       const fx = sanitizeCutFx(cut);
       const parts: string[] = [];
       if (fx.speed) parts.push(`${fx.speed}×`);
       if (fx.zoom) parts.push(`${t('aiFxZoom')} ${fx.zoom}×${fx.push ? '↗' : ''}`);
       if (fx.filter) parts.push(filterName(fx.filter));
-      if (fx.transition) parts.push(t(fx.transition === 'fade' ? 'aiTransFade' : 'aiTransFlash'));
+      if (fx.card) parts.push(`▮ ${fx.card.text || t('aiFxCard')}`);
+      if (fx.transition) parts.push(transName(fx.transition));
       if (fx.shake) parts.push(t('aiFxShake'));
       if (fx.text) parts.push(`„${fx.text}“`);
       if (fx.sfx) parts.push(`♪ ${t(`aiSfx_${fx.sfx}` as Key)}`);
@@ -1248,7 +1252,7 @@ export function openAiEdit(deps: {
     };
     const setFx = (cut: AiCut, patch: Partial<AiCutFx>) => {
       const next = sanitizeCutFx({ ...sanitizeCutFx(cut), ...patch });
-      for (const k of ['speed', 'zoom', 'focus', 'push', 'filter', 'transition', 'shake', 'text', 'sfx', 'sfxAt', 'scene', 'freeze'] as const) delete (cut as Partial<AiCutFx>)[k];
+      for (const k of ['speed', 'zoom', 'focus', 'push', 'filter', 'transition', 'shake', 'text', 'sfx', 'sfxAt', 'scene', 'freeze', 'card'] as const) delete (cut as Partial<AiCutFx>)[k];
       Object.assign(cut, next);
     };
     const fxEditor = (cut: AiCut, redraw: () => void): HTMLElement => {
@@ -1277,15 +1281,29 @@ export function openAiEdit(deps: {
       focusSel.disabled = !fx.zoom;
       const text = h('input', { type: 'text', class: 'ai-fx-text', value: fx.text ?? '', maxlength: String(AI_TEXT_MAX), placeholder: t('aiFxTextPlaceholder'), spellcheck: 'false' }) as HTMLInputElement;
       text.addEventListener('change', () => { setFx(cut, { text: text.value }); redraw(); });
+      // Černá obrazovka s nápisem před střihem (kapitola): text + jak dlouho.
+      const cardText = h('input', { type: 'text', class: 'ai-fx-card', value: fx.card?.text ?? '', maxlength: String(AI_CARD_TEXT_MAX), placeholder: t('aiFxCardPlaceholder'), spellcheck: 'false' }) as HTMLInputElement;
+      const cardDur = h('input', { type: 'number', class: 'ai-fx-card-dur', value: String(fx.card?.dur ?? 0), min: '0', max: '4', step: '0.1', title: t('aiFxCardDur') }) as HTMLInputElement;
+      const saveCard = (fromText: boolean) => {
+        const dur = Math.max(0, Math.min(4, Number(cardDur.value) || 0));
+        const text = cardText.value.trim();
+        setFx(cut, { card: dur > 0 || (fromText && text) ? { text, dur: dur > 0 ? dur : 1.6 } : undefined });
+        if (playing) stop();
+        refreshTotal();
+        redraw();
+      };
+      cardText.addEventListener('change', () => saveCard(true));
+      cardDur.addEventListener('change', () => saveCard(false));
       return h('div', { class: 'ai-fx-edit' },
         field(t('aiFxSpeed'), select('ai-fx-speed', AI_SPEEDS.map((v) => [String(v), `${v}×`]), String(fx.speed ?? 1), (v) => setFx(cut, { speed: Number(v) }))),
         field(t('aiFxZoom'), select('ai-fx-zoom', [['1', t('aiFxOff')], ...[...new Set([1.15, 1.3, 1.5, ...(fx.zoom ? [fx.zoom] : [])])].sort((a, b) => a - b).map((v) => [String(v), `${v}×`] as [string, string])], String(fx.zoom ?? 1), (v) => setFx(cut, { zoom: Number(v) }))),
         field(t('aiFxFocus'), focusSel),
         h('label', { class: 'check ai-fx-check' }, push, t('aiFxPush')),
         field(t('aiFxFilter'), select('ai-fx-filter', [['', t('aiFxOff')], ...AI_FILTERS.map((v) => [v, filterName(v)] as [string, string])], fx.filter ?? '', (v) => setFx(cut, { filter: (v || undefined) as AiFilter | undefined }))),
-        field(t('aiFxTransition'), select('ai-fx-transition', [['', t('aiFxOff')], ...AI_TRANSITIONS.map((v) => [v, t(v === 'fade' ? 'aiTransFade' : 'aiTransFlash')] as [string, string])], fx.transition ?? '', (v) => setFx(cut, { transition: (v || undefined) as AiCutFx['transition'] }))),
+        field(t('aiFxTransition'), select('ai-fx-transition', [['', t('aiFxOff')], ...AI_TRANSITIONS.map((v) => [v, transName(v)] as [string, string])], fx.transition ?? '', (v) => setFx(cut, { transition: (v || undefined) as AiCutFx['transition'] }))),
         h('label', { class: 'check ai-fx-check' }, shake, t('aiFxShake')),
         field(t('aiFxText'), text),
+        h('label', { class: 'ai-fx-field ai-fx-card-field' }, h('span', { class: 'faint' }, t('aiFxCard')), h('span', { class: 'row', style: 'gap:4px;align-items:center' }, cardText, cardDur, h('span', { class: 'faint' }, 's'))),
         ...(simple() ? [] : [moreFx(cut, redraw)])
       );
     };

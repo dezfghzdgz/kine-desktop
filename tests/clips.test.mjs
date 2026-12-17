@@ -169,3 +169,40 @@ test('purge: soubor mimo složku (podstrčený za běhu) se nesmaže', () => {
   assert.ok(!existsSync(join(dir, 'a.mp4')));
   assert.ok(existsSync(victim), 'náhled mimo složku zůstal');
 });
+
+test('vlastní složka klipu: do koše jde klip, kamera i druhá obrazovka, prázdná složka zmizí a vrácení ji obnoví', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kine-clips-'));
+  const lib = new ClipLibrary(dir);
+  lib.load();
+  const home = join(dir, 'Kine 2026-01-02 10-00-00');
+  mkdirSync(home);
+  const c = clip(home, 'Kine 2026-01-02 10-00-00.mp4');
+  for (const n of ['Kine 2026-01-02 10-00-00.camera.webm', 'Kine 2026-01-02 10-00-00.pip.webm']) writeFileSync(join(home, n), 'x');
+  lib.add({ ...c, id: 'k', camera: { file: join(home, 'Kine 2026-01-02 10-00-00.camera.webm'), offsetMs: 0, x: 0, y: 0, w: 0.2, shape: 'rect', mirror: false, width: 1, height: 1 }, pip: { file: join(home, 'Kine 2026-01-02 10-00-00.pip.webm'), offsetMs: 0, x: 0, y: 0, w: 0.3, width: 1, height: 1 } });
+  // Klip naplocho vedle (starý způsob) se chová jako dřív.
+  lib.add(clip(dir, 'flat.mp4'));
+  lib.remove('k');
+  assert.ok(!existsSync(home), 'prázdná složka klipu má zmizet');
+  const t = lib.get('k');
+  for (const f of [t.file, t.camera.file, t.pip.file]) assert.ok(f.startsWith(join(dir, '.trash')) && existsSync(f), f);
+  lib.restore('k');
+  const r = lib.get('k');
+  assert.equal(r.file, join(home, 'Kine 2026-01-02 10-00-00.mp4'));
+  assert.equal(r.camera.file, join(home, 'Kine 2026-01-02 10-00-00.camera.webm'));
+  assert.equal(r.pip.file, join(home, 'Kine 2026-01-02 10-00-00.pip.webm'));
+  assert.equal(r.homeDir, undefined);
+  for (const f of [r.file, r.camera.file, r.pip.file]) assert.ok(existsSync(f), f);
+  // Nadobro: soubory i složka pryč; cizí soubor ve složce by ji podržel.
+  lib.remove('k');
+  lib.remove('k');
+  assert.equal(lib.get('k'), null);
+  assert.ok(!existsSync(join(dir, '.trash', 'Kine 2026-01-02 10-00-00.pip.webm')));
+  const kept = join(dir, 'Other');
+  mkdirSync(kept);
+  const c2 = clip(kept, 'o.mp4');
+  writeFileSync(join(kept, 'poznamky.txt'), 'moje');
+  lib.add({ ...c2, id: 'o' });
+  lib.remove('o');
+  assert.ok(existsSync(join(kept, 'poznamky.txt')), 'složka s cizím souborem zůstává');
+  assert.ok(existsSync(join(dir, 'flat.mp4')));
+});

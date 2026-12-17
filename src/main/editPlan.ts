@@ -17,6 +17,8 @@ export type MergeInput = {
   hasAudio: boolean;
   fps: number | null;
   durationSeconds: number;
+  /** Prolnutí s koncem předchozího vstupu (ffmpeg xfade: druh a vteřiny); bez něj obyčejný střih. */
+  xfade?: { kind: string; seconds: number } | null;
 };
 
 export type MergePlan = {
@@ -41,21 +43,61 @@ export function mergePlan(inputs: MergeInput[], output: string): MergePlan {
   const width = even(Math.max(...inputs.map((i) => i.width ?? 0), 320));
   const height = even(Math.max(...inputs.map((i) => i.height ?? 0), 180));
   const fps = Math.max(...inputs.map((i) => i.fps ?? 0)) >= 50 ? 60 : 30;
-  const totalSeconds = inputs.reduce((sum, i) => sum + Math.max(0, i.durationSeconds), 0);
+  let totalSeconds = inputs.reduce((sum, i) => sum + Math.max(0, i.durationSeconds), 0);
 
   const args: string[] = ['-y'];
   for (const input of inputs) args.push('-i', input.file);
   const parts: string[] = [];
   const chain: string[] = [];
-  inputs.forEach((input, i) => {
-    parts.push(
-      `[${i}:v:0]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}]`
-    );
-    if (input.hasAudio) parts.push(`[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`);
-    else parts.push(`aevalsrc=0:s=48000:c=stereo:d=${Math.max(0.1, input.durationSeconds).toFixed(3)}[a${i}]`);
-    chain.push(`[v${i}][a${i}]`);
-  });
-  parts.push(`${chain.join('')}concat=n=${inputs.length}:v=1:a=1[v][a]`);
+  const blend = inputs.some((input, i) => i > 0 && !!input.xfade && /^[a-z]{2,16}$/.test(input.xfade.kind) && input.xfade.seconds >= 0.1);
+  if (blend) {
+    // Prolínání (xfade) potřebuje přesně znát, kde který vstup končí: každý se proto dorovná na celé
+    // snímky (poslední snímek se podrží, zvuk doplní tichem) a spojuje se po dvojicích - prolnutím,
+    // nebo obyčejným střihem. (setpts ruší údaj o snímkové frekvenci, kterou xfade vyžaduje - proto je
+    // před fps, ne za ním.)
+    const lengths = inputs.map((input) => Math.max(2, Math.floor(Math.max(0, input.durationSeconds) * fps)) / fps);
+    inputs.forEach((input, i) => {
+      const d = lengths[i].toFixed(4);
+      parts.push(
+        `[${i}:v:0]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1,fps=${fps},trim=duration=${d}[v${i}]`
+      );
+      if (input.hasAudio) parts.push(`[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${d},asetpts=PTS-STARTPTS[a${i}]`);
+      else parts.push(`aevalsrc=0:s=48000:c=stereo:d=${d}[a${i}]`);
+    });
+    let v = '[v0]';
+    let a = '[a0]';
+    let at = lengths[0];
+    for (let i = 1; i < inputs.length; i++) {
+      const x = inputs[i].xfade;
+      const last = i === inputs.length - 1;
+      const vOut = last ? '[v]' : `[xv${i}]`;
+      const aOut = last ? '[a]' : `[xa${i}]`;
+      const wanted = x && /^[a-z]{2,16}$/.test(x.kind) ? Math.min(x.seconds, lengths[i - 1] / 3, lengths[i] / 3) : 0;
+      const d = Math.round(wanted * fps) / fps;
+      if (x && d >= 0.1) {
+        parts.push(`${v}[v${i}]xfade=transition=${x.kind}:duration=${d.toFixed(4)}:offset=${(at - d).toFixed(4)}${vOut}`);
+        parts.push(`${a}[a${i}]acrossfade=d=${d.toFixed(4)}:c1=tri:c2=tri${aOut}`);
+        at += lengths[i] - d;
+      } else {
+        // concat nedává stálou snímkovou frekvenci, kterou další xfade vyžaduje - proto fps za ním.
+        parts.push(`${v}${a}[v${i}][a${i}]concat=n=2:v=1:a=1[cv${i}]${aOut}`, `[cv${i}]fps=${fps}${vOut}`);
+        at += lengths[i];
+      }
+      v = vOut;
+      a = aOut;
+    }
+    totalSeconds = at;
+  } else {
+    inputs.forEach((input, i) => {
+      parts.push(
+        `[${i}:v:0]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}]`
+      );
+      if (input.hasAudio) parts.push(`[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`);
+      else parts.push(`aevalsrc=0:s=48000:c=stereo:d=${Math.max(0.1, input.durationSeconds).toFixed(3)}[a${i}]`);
+      chain.push(`[v${i}][a${i}]`);
+    });
+    parts.push(`${chain.join('')}concat=n=${inputs.length}:v=1:a=1[v][a]`);
+  }
   args.push(
     '-filter_complex',
     parts.join(';'),
@@ -1123,6 +1165,31 @@ export function freezeArgs(image: string, output: string, o: { width: number; he
     output,
   ];
   return { args, outputSeconds: seconds };
+}
+
+/**
+ * Černá obrazovka s nápisem jako kousek videa (efekt AI sestřihu "card"): černý podklad, ticho,
+ * nápis z titulků ASS (`subtitles`; bez něj jen černá pauza). Kódování stejné jako ostatní kousky.
+ */
+export function cardArgs(output: string, o: { width: number; height: number; fps: number; seconds: number; subtitles?: { dir: string; file: string } | null }): { args: string[]; outputSeconds: number; cwd?: string } {
+  const w = even(Math.max(16, o.width));
+  const h = even(Math.max(16, o.height));
+  const fps = Math.max(1, Math.min(120, Math.round(o.fps || 30)));
+  const seconds = Math.max(0.4, Math.min(4, o.seconds));
+  const sub = o.subtitles && /^[a-z0-9_-]{1,80}\.ass$/i.test(o.subtitles.file) ? o.subtitles : null;
+  const args = [
+    '-y',
+    '-f', 'lavfi', '-i', `color=c=black:s=${w}x${h}:r=${fps}`,
+    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+    '-vf', `${sub ? `ass=${sub.file},` : ''}format=yuv420p`,
+    '-map', '0:v', '-map', '1:a',
+    '-t', seconds.toFixed(3),
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', String(fps),
+    '-c:a', 'aac', '-b:a', '160k',
+    '-progress', 'pipe:1', '-nostats', '-loglevel', 'error',
+    output,
+  ];
+  return sub ? { args, outputSeconds: seconds, cwd: sub.dir } : { args, outputSeconds: seconds };
 }
 
 export type FinalMixOptions = {

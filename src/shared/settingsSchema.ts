@@ -3,7 +3,7 @@ import { SPEECH_LANGUAGES } from './speech';
 import { aiInstructionsOf, aiTargetOf } from './aiEdit';
 import { aiProviderOf, sanitizeAiRef } from './aiProviders';
 import { aiStyleOf } from './aiEffects';
-import { type FrameStyle, CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
+import { type FrameStyle, AUDIO_QUALITIES, CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
 import { isHotkey } from './hotkeys';
 import { LIVE_QUALITIES, liveBitrate } from './live';
 import { defaultScenes, sanitizeScenes, sanitizeSourceRef, sceneIdOrFirst } from './scenes';
@@ -68,6 +68,7 @@ export const DEFAULT_SETTINGS: Settings = {
   fps: 60,
   codec: 'auto',
   videoMbps: 20,
+  audioQuality: 'high',
   systemAudio: true,
   systemAudioDevice: '',
   systemAudioOutput: '',
@@ -384,6 +385,7 @@ export function sanitizeSettings(input: unknown): Settings {
     gsiToken: /^[a-z0-9]{16,64}$/i.test(String(raw.gsiToken ?? '')) ? String(raw.gsiToken) : '',
     discordWebhook: isDiscordWebhook(raw.discordWebhook) ? (raw.discordWebhook as string).trim() : '',
     performance: oneOf(raw.performance, ['low', 'balanced', 'high'] as const, d.performance),
+    audioQuality: oneOf(raw.audioQuality, AUDIO_QUALITIES, d.audioQuality),
     lastVersion: /^\d+\.\d+\.\d+$/.test(String(raw.lastVersion ?? '')) ? String(raw.lastVersion) : '',
     clipsSort: oneOf(raw.clipsSort, ['newest', 'oldest', 'longest', 'largest'] as const, d.clipsSort),
     uploadAsk: bool(raw.uploadAsk, d.uploadAsk),
@@ -445,4 +447,11 @@ export function suggestedMbps(maxHeight: Settings['maxHeight'], fps: Settings['f
   const h = maxHeight === 0 ? 1080 : maxHeight;
   const base = h >= 1440 ? 20 : h >= 1080 ? 12 : 6;
   return fps === 60 ? Math.round(base * 1.65) : base;
+}
+
+/** Kvalita zvuku (hudba v klipech): datový tok nahrávání (Opus) a ukládání / střihu (AAC), kb/s. */
+export function audioRates(quality: Settings['audioQuality'] | undefined): { capture: number; aac: number; opus: number } {
+  if (quality === 'max') return { capture: 320, aac: 320, opus: 256 };
+  if (quality === 'standard') return { capture: 160, aac: 192, opus: 128 };
+  return { capture: 256, aac: 256, opus: 192 };
 }

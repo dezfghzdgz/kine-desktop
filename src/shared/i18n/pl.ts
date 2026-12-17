@@ -1693,4 +1693,9 @@ export const pl: Record<Key, string> = {
   aiFxCard: "Czarna plansza z napisem przed",
   aiFxCardPlaceholder: "np. 3 godziny później",
   aiFxCardDur: "Jak długo plansza zostaje (sekundy, 0 = brak)",
+  audioQuality: "Jakość dźwięku",
+  audioQuality_standard: "Standardowa (160 kb/s, najmniejsze pliki)",
+  audioQuality_high: "Wysoka (256 kb/s, zalecana)",
+  audioQuality_max: "Maksymalna (320 kb/s, najlepsza do muzyki)",
+  audioQualityHint: "Ile danych dostaje dźwięk przy nagrywaniu oraz przy zapisie i montażu klipów. Wyższa brzmi czyściej w muzyce (talerze, góra) i daje nieco większe pliki - najwyżej kilka MB więcej na minutę. Dotyczy nowych klipów; po wrzuceniu Kine kompresuje dźwięk jeszcze raz.",
 };

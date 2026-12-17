@@ -889,6 +889,15 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.33.1
+
+**Kvalita zvuku v nastavení** (Nastavení → Nahrávání, pod datovým tokem videa; `audioQuality`):
+Běžná 160 kb/s (jako dřív), Vysoká 256 kb/s (nový základ), Nejvyšší 320 kb/s. Řídí datový tok
+zvuku hry při nahrávání (Opus v MediaRecorderu) i AAC při ukládání klipu, střihu, AI sestřihu a
+míchání hudby (`editPlan.setAudioRates`, `settingsSchema.audioRates`). Důvod: hudba v klipech zněla
+hůř než na YouTube - zvuk prochází 3-4 ztrátovými kompresemi (zásobník, klip, střih, Cloudflare).
+Poslední kompresi (Cloudflare Stream po nahrání na Kine) appka neovlivní.
+
 ## Novinky 0.33.0
 
 F9 ve hrách spuštěných jako správce, průvodce, složka na každý klip, přechody jako ve střižně.

@@ -1693,4 +1693,9 @@ export const fr: Record<Key, string> = {
   aiFxCard: "Carton noir avant",
   aiFxCardPlaceholder: "ex. 3 heures plus tard",
   aiFxCardDur: "Durée du carton (secondes, 0 = aucun)",
+  audioQuality: "Qualité du son",
+  audioQuality_standard: "Standard (160 kb/s, fichiers les plus petits)",
+  audioQuality_high: "Haute (256 kb/s, recommandé)",
+  audioQuality_max: "Maximale (320 kb/s, idéale pour la musique)",
+  audioQualityHint: "Combien de données reçoit le son à l'enregistrement et à la sauvegarde ou au montage. Plus haut = plus propre avec la musique (cymbales, aigus) et des fichiers un peu plus gros - quelques Mo de plus par minute au maximum. Vaut pour les nouveaux clips ; après l'envoi, Kine compresse le son une fois de plus.",
 };

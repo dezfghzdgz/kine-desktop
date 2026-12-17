@@ -1708,6 +1708,11 @@ export const en = {
   aiFxCard: "Black title card before",
   aiFxCardPlaceholder: "e.g. 3 hours later",
   aiFxCardDur: "How long the black screen stays (seconds, 0 = none)",
+  audioQuality: "Sound quality",
+  audioQuality_standard: "Standard (160 kb/s, smallest files)",
+  audioQuality_high: "High (256 kb/s, recommended)",
+  audioQuality_max: "Maximum (320 kb/s, best for music)",
+  audioQualityHint: "How much data the sound gets while recording and when clips are saved or edited. Higher sounds cleaner with music (cymbals, highs) and makes files slightly bigger - a few MB more per minute at most. Applies to new clips; after uploading, Kine compresses the sound once more.",
 } as const;
 
 export type Key = keyof typeof en;

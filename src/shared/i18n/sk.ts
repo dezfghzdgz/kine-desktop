@@ -1693,4 +1693,9 @@ export const sk: Record<Key, string> = {
   aiFxCard: "Čierna obrazovka s nápisom pred",
   aiFxCardPlaceholder: "napr. O 3 hodiny neskôr",
   aiFxCardDur: "Ako dlho čierna obrazovka zostane (sekundy, 0 = žiadna)",
+  audioQuality: "Kvalita zvuku",
+  audioQuality_standard: "Bežná (160 kb/s, najmenšie súbory)",
+  audioQuality_high: "Vysoká (256 kb/s, odporúčané)",
+  audioQuality_max: "Najvyššia (320 kb/s, najlepšia pre hudbu)",
+  audioQualityHint: "Koľko dát dostane zvuk pri nahrávaní a pri ukladaní alebo strihu klipov. Vyššia znie čistejšie pri hudbe (činely, výšky) a súbory sú o trochu väčšie - najviac o pár MB na minútu. Platí pre nové klipy; po nahratí na Kine sa zvuk komprimuje ešte raz.",
 };

@@ -3527,6 +3527,16 @@ function qualityPanel() {
         { cls: 'grow' }
       )
     ),
+    // Kvalita zvuku (hudba): kolik dat dostane zvuk při nahrávání i při ukládání / střihu.
+    field(
+      t('audioQuality'),
+      h(
+        'select',
+        { class: 'audio-quality', style: 'width:auto', onchange: (e: Event) => update({ audioQuality: (e.target as HTMLSelectElement).value as Settings['audioQuality'] }) },
+        ...(['standard', 'high', 'max'] as const).map((q) => h('option', { value: q, selected: settings.audioQuality === q }, t(`audioQuality_${q}` as Key)))
+      ),
+      { icon: 'volume', help: t('audioQualityHint') }
+    ),
     // Kdo kóduje: grafika (skoro zadarmo) / procesor (náročné - appka pak nahrává nejvýš 30 fps).
     h(
       'p',

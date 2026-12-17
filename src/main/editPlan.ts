@@ -9,6 +9,20 @@ import type { LiveCameraShape } from '../shared/types';
 import { fxAudioFilters, fxFilters, type AiCutFx } from '../shared/aiEffects';
 
 /** Co o vstupním klipu víme (z knihovny a z hlavičky souboru). */
+/**
+ * Datový tok zvuku při ukládání a střihu (nastavení "Kvalita zvuku"; hlavní proces ho nastaví při
+ * startu a při změně). Základ odpovídá dřívějším pevným hodnotám.
+ */
+let AAC_KBPS = 192;
+let OPUS_KBPS = 128;
+export function setAudioRates(rates: { aac: number; opus: number }): void {
+  AAC_KBPS = Math.max(96, Math.min(320, Math.round(rates.aac)));
+  OPUS_KBPS = Math.max(64, Math.min(256, Math.round(rates.opus)));
+}
+/** AAC pro tenhle krok; kroky, které dřív braly 160 kb/s (spojování, zastavený snímek), je berou dál, dokud si hráč nezvolí víc. */
+const aac = (was = 192) => `${was === 160 && AAC_KBPS <= 192 ? 160 : AAC_KBPS}k`;
+const opus = () => `${OPUS_KBPS}k`;
+
 export type MergeInput = {
   file: string;
   width: number | null;
@@ -118,7 +132,7 @@ export function mergePlan(inputs: MergeInput[], output: string): MergePlan {
     '-c:a',
     'aac',
     '-b:a',
-    '160k',
+    aac(160),
     '-progress',
     'pipe:1',
     '-nostats',
@@ -414,7 +428,7 @@ export function clipMuxArgs(input: ClipMuxInput): string[] {
   if (tracks.length > 0) {
     if (copyGame) args.push('-c:a', 'copy');
     // AAC 192k: zvuk už jednou prošel Opusem v nahrávání - vyšší datový tok, ať druhé kódování není slyšet.
-    else args.push('-c:a', mp4 ? 'aac' : 'libopus', '-b:a', mp4 ? '192k' : '128k');
+    else args.push('-c:a', mp4 ? 'aac' : 'libopus', '-b:a', mp4 ? aac() : opus());
     // Název stopy: title (VLC a spol.) i handler_name - podle něj ji jmenuje Chromium (přehrávač v appce, nabídka ⋮ Audio Tracks).
     titles.forEach((title, i) => args.push(`-metadata:s:a:${i}`, `title=${title}`, `-metadata:s:a:${i}`, `handler_name=${title}`));
     // Jen první stopa je výchozí - přehrávače bez výběru stop hrají ji.
@@ -966,7 +980,7 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   else {
     // Smíchaná dvojice má rychlost, hlasitost i zatmívačky už ve svém filtru (-af na výstup složitého filtru nejde).
     if (audioFilters.length && !audioMix) args.push('-af', audioFilters.join(','));
-    args.push('-c:a', o.webm ? 'libopus' : 'aac', '-b:a', o.webm ? '128k' : '192k');
+    args.push('-c:a', o.webm ? 'libopus' : 'aac', '-b:a', o.webm ? opus() : aac());
   }
   // Překryvy (a maska kamery, rámečky, podržený obraz v obraze) jsou nekonečné vstupy - výsledek se usekne na délku videa.
   if (overlays.length > 0 || camera || pip) args.push('-t', (outputSeconds + 0.05).toFixed(3));
@@ -1122,7 +1136,7 @@ export function socialExportArgs(input: string, output: string, o: SocialExportO
   }
   args.push('-filter_complex', chains.join(';'), ...maps);
   args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', o.target === 'vertical' ? '20' : '19', '-profile:v', 'high', '-pix_fmt', 'yuv420p');
-  if (o.hasAudio) args.push('-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2');
+  if (o.hasAudio) args.push('-c:a', 'aac', '-b:a', aac(), '-ar', '48000', '-ac', '2');
   else args.push('-an');
   args.push('-movflags', '+faststart', '-t', (outputSeconds + 0.02).toFixed(3), output);
   return { args, outputSeconds, frame };
@@ -1160,7 +1174,7 @@ export function freezeArgs(image: string, output: string, o: { width: number; he
     '-map', '[vout]', '-map', '1:a',
     '-t', seconds.toFixed(3),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', String(fps),
-    '-c:a', 'aac', '-b:a', '160k',
+    '-c:a', 'aac', '-b:a', aac(160),
     '-progress', 'pipe:1', '-nostats', '-loglevel', 'error',
     output,
   ];
@@ -1185,7 +1199,7 @@ export function cardArgs(output: string, o: { width: number; height: number; fps
     '-map', '0:v', '-map', '1:a',
     '-t', seconds.toFixed(3),
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', String(fps),
-    '-c:a', 'aac', '-b:a', '160k',
+    '-c:a', 'aac', '-b:a', aac(160),
     '-progress', 'pipe:1', '-nostats', '-loglevel', 'error',
     output,
   ];
@@ -1242,7 +1256,7 @@ export function finalMixArgs(input: string, output: string, o: FinalMixOptions):
   args.push(
     '-filter_complex', graph.join(';'),
     '-map', '0:v:0', '-map', '[a]',
-    '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+    '-c:v', 'copy', '-c:a', 'aac', '-b:a', aac(),
     '-t', d.toFixed(3),
     '-movflags', '+faststart',
     '-progress', 'pipe:1', '-nostats', '-loglevel', 'error',

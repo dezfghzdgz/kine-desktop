@@ -1,5 +1,6 @@
 import { openCamera, setCameraFallback } from './cameraOpen';
 import type { KineCaptureBridge } from '../preload/preload';
+import { audioRates } from '../shared/settingsSchema';
 import type { CaptureCommand, LiveAudio, LivePreset, LiveScene, PreviewKind, SceneCamera, Settings } from '../shared/types';
 import { LiveCompositor } from './liveCompositor';
 import { VoiceTap } from './voiceTap';
@@ -1070,7 +1071,8 @@ function startRecorders(settings: Settings, gen: number) {
   const options: MediaRecorderOptions & { videoKeyFrameIntervalDuration?: number } = {
     mimeType,
     videoBitsPerSecond: Math.round(settings.videoMbps * 1_000_000),
-    audioBitsPerSecond: 160_000,
+    // Kvalita zvuku z nastavení (hudba): 160 / 256 / 320 kb/s.
+    audioBitsPerSecond: audioRates(settings.audioQuality).capture * 1000,
     // Klíčový snímek každé 2 s = segmenty po 2 s = klip nejvýš o 2 s delší.
     videoKeyFrameIntervalDuration: 2000,
   };

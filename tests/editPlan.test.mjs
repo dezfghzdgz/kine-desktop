@@ -895,3 +895,27 @@ test('černá obrazovka: černý podklad + ticho, nápis jen z bezpečně pojmen
   assert.ok(b.args.includes('format=yuv420p'));
   assert.equal(b.cwd, undefined);
 });
+
+// ---- 0.33.1: kvalita zvuku z nastavení ----
+test('kvalita zvuku: základ jako dřív, vyšší nastavení zvedne datový tok ve všech krocích', async () => {
+  const { mergePlan, cardArgs, setAudioRates } = await import('../dist/esm/editPlan.js');
+  const { audioRates, sanitizeSettings } = await import('../dist/esm/settingsSchema.js');
+  assert.deepEqual(audioRates('standard'), { capture: 160, aac: 192, opus: 128 });
+  assert.deepEqual(audioRates('high'), { capture: 256, aac: 256, opus: 192 });
+  assert.deepEqual(audioRates('max'), { capture: 320, aac: 320, opus: 256 });
+  assert.deepEqual(audioRates('nesmysl'), audioRates('high'));
+  const base = { width: 1280, height: 720, hasAudio: true, fps: 30 };
+  const rate = () => { const a = mergePlan([{ ...base, file: 'a.mp4', durationSeconds: 3 }, { ...base, file: 'b.mp4', durationSeconds: 3 }], 'o.mp4').args; return a[a.indexOf('-b:a') + 1]; };
+  try {
+    setAudioRates(audioRates('standard'));
+    assert.equal(rate(), '160k');
+    setAudioRates(audioRates('max'));
+    assert.equal(rate(), '320k');
+    assert.ok(cardArgs('o.mp4', { width: 1280, height: 720, fps: 30, seconds: 1 }).args.includes('320k'));
+    setAudioRates({ aac: 9999, opus: 1 });
+    assert.equal(rate(), '320k');
+  } finally {
+    setAudioRates(audioRates('standard'));
+  }
+  if (typeof sanitizeSettings === 'function') assert.equal(sanitizeSettings({ audioQuality: 'ultra' }).audioQuality, 'high');
+});

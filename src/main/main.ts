@@ -70,7 +70,8 @@ import { hexToRgbTriplet } from '../shared/plan';
 import { makeT, type Key } from '../shared/i18n';
 import { hotkeyLabel } from '../shared/hotkeys';
 import { clipFileBase, defaultClipTitle, formatBytes, safeFilePart } from '../shared/clipNaming';
-import { DISCORD_FILE_MAX_BYTES, LIVE_PANEL_IDS, isDiskLow, musicLibraryAdd } from '../shared/settingsSchema';
+import { DISCORD_FILE_MAX_BYTES, LIVE_PANEL_IDS, audioRates, isDiskLow, musicLibraryAdd } from '../shared/settingsSchema';
+import { setAudioRates } from './editPlan';
 import { clipsPlusActive, maxClipSecondsFor } from '../shared/plan';
 import { kineAppHeader, withKineHeader } from '../shared/kineClient';
 import { redactStreamKeys } from '../shared/redact';
@@ -976,6 +977,7 @@ class KineApp {
     // Nejdřív zkratky (pomocník si je vezme při startu), pak pomocník - ať se nespouští dvakrát.
     this.registerHotkeys();
     this.applyHelperTiming();
+    setAudioRates(audioRates(this.settings.get().audioQuality));
     this.helper?.start();
     void this.startElevatedHotkeys();
     this.createTray();
@@ -2797,7 +2799,7 @@ class KineApp {
     if (!s.clipCamera && prev.clipCamera) this.dismissNotice('capture:camera');
     // Kamera zvlášť (vlastní stopa) místo kamery v obraze = jiné recordery - nový start zásobníku.
     // Monitor / aplikace (displayId, captureWindow) sem nepatří: přepne se za běhu (applyCaptureSource).
-    const captureKeys: (keyof Settings)[] = ['maxHeight', 'fps', 'codec', 'videoMbps', 'systemAudio', 'systemAudioDevice', 'systemAudioOutput', 'chatAudio', 'microphone', 'microphoneDevice', 'systemGain', 'micGain', 'clipCamera', 'clipCameraSeparate'];
+    const captureKeys: (keyof Settings)[] = ['maxHeight', 'fps', 'codec', 'videoMbps', 'audioQuality', 'systemAudio', 'systemAudioDevice', 'systemAudioOutput', 'chatAudio', 'microphone', 'microphoneDevice', 'systemGain', 'micGain', 'clipCamera', 'clipCameraSeparate'];
     // Kamera zvlášť nemá povel za běhu - jiná kamera (zařízení) = taky nový start.
     const separateDeviceChanged = s.clipCamera && s.clipCameraSeparate && s.clipCameraDevice !== prev.clipCameraDevice;
     if (captureKeys.some((k) => s[k] !== prev[k]) || separateDeviceChanged) {
@@ -2819,6 +2821,10 @@ class KineApp {
     if (s.appMode !== prev.appMode && s.appMode === 'clipper') this.destroyKineView();
     if (s.siteUrl !== prev.siteUrl) this.destroyKineView();
     if (s.brandColor !== prev.brandColor) this.applyBrandIcons();
+    if (s.audioQuality !== prev.audioQuality) {
+      setAudioRates(audioRates(s.audioQuality));
+      log(`kvalita zvuku: ${s.audioQuality}`);
+    }
     if (s.performance !== prev.performance) {
       log(`výkon appky: ${s.performance}`);
       this.applyHelperTiming();

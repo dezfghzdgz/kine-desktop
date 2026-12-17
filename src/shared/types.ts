@@ -259,6 +259,8 @@ export type Settings = {
   elevatedHotkeysOffered: boolean;
   /** Každý nový klip do vlastní složky (klip + kamera zvlášť + druhá obrazovka pohromadě). */
   clipFolders: boolean;
+  /** Kvalita zvuku klipů a nahrávek: standard 160/192 kb/s, high 256, max 320 (větší soubory). */
+  audioQuality: 'standard' | 'high' | 'max';
   /** Šířka kamery v klipu jako podíl šířky obrazu (0,08-0,6); null = podle clipCameraSize. */
   clipCameraScale: number | null;
   /** Vlastní poloha kamery (levý horní roh, podíl obrazu 0-1); null = roh podle clipCameraPosition. */
@@ -1026,3 +1028,5 @@ export type AudioLevels = {
 
 /** Zvukové zařízení pro výběr v nastavení (z enumerateDevices v okně). */
 export type AudioDevice = { id: string; label: string; kind: 'input' | 'output' };
+
+export const AUDIO_QUALITIES = ['standard', 'high', 'max'] as const;

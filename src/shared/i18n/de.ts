@@ -1693,4 +1693,9 @@ export const de: Record<Key, string> = {
   aiFxCard: "Schwarze Texttafel davor",
   aiFxCardPlaceholder: "z. B. 3 Stunden später",
   aiFxCardDur: "Wie lange die Tafel bleibt (Sekunden, 0 = keine)",
+  audioQuality: "Tonqualität",
+  audioQuality_standard: "Standard (160 kb/s, kleinste Dateien)",
+  audioQuality_high: "Hoch (256 kb/s, empfohlen)",
+  audioQuality_max: "Maximum (320 kb/s, am besten für Musik)",
+  audioQualityHint: "Wie viele Daten der Ton bei der Aufnahme und beim Speichern oder Schneiden bekommt. Höher klingt bei Musik sauberer (Becken, Höhen) und macht Dateien etwas größer - höchstens ein paar MB mehr pro Minute. Gilt für neue Clips; nach dem Hochladen komprimiert Kine den Ton noch einmal.",
 };

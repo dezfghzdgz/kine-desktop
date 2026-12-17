@@ -2839,6 +2839,7 @@ export async function runTestDriver(kine: {
       const ready = await aboutWin.webContents.executeJavaScript(
         `(() => { const b = document.querySelector('.update-progress.ready .update-now'); return !!b && !b.disabled && !!document.querySelector('.side-update.ready') && /9\\.9\\.9/.test(document.querySelector('.update-progress').textContent); })()`
       );
+      await shot(aboutWin, 'settings-about-update-ready');
       // Název appky v O appce (od 0.10.8 podnadpis pod "Appka"; dřív nadpis stránky).
       const title = await aboutWin.webContents.executeJavaScript(`(document.querySelector('.about-name') || document.querySelector('h1') || {}).textContent || ''`);
       await shot(aboutWin, 'settings-about-update-ready');

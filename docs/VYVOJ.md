@@ -889,6 +889,13 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.33.2
+
+**Aktualizace v levém sloupci** vypadala jako cizí tlačítko (obecný styl tlačítka s rámečkem).
+Teď je to malá kartička v barvě značky: ikona, "Aktualizace připravena" + číslo verze a tlačítko
+**Aktualizovat**, které ji rovnou nainstaluje (dřív klik jen vedl do O appce). Při stahování
+kartička ukazuje procenta a proužek průběhu.
+
 ## Novinky 0.33.1
 
 **Kvalita zvuku v nastavení** (Nastavení → Nahrávání, pod datovým tokem videa; `audioQuality`):

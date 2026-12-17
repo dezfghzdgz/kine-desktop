@@ -1698,4 +1698,6 @@ export const es: Record<Key, string> = {
   audioQuality_high: "Alta (256 kb/s, recomendada)",
   audioQuality_max: "Máxima (320 kb/s, la mejor para música)",
   audioQualityHint: "Cuántos datos recibe el sonido al grabar y al guardar o editar clips. Más alta suena más limpia con música (platillos, agudos) y hace archivos algo mayores: como mucho unos MB más por minuto. Se aplica a clips nuevos; al subirlos, Kine comprime el sonido una vez más.",
+  sideUpdateTitle: "Actualización lista",
+  sideUpdateGo: "Actualizar",
 };

@@ -1698,4 +1698,6 @@ export const cs: Record<Key, string> = {
   audioQuality_high: "Vysoká (256 kb/s, doporučeno)",
   audioQuality_max: "Nejvyšší (320 kb/s, nejlepší pro hudbu)",
   audioQualityHint: "Kolik dat dostane zvuk při nahrávání a při ukládání nebo střihu klipů. Vyšší zní čistěji u hudby (činely, výšky) a soubory jsou o trochu větší - nejvýš o pár MB na minutu. Platí pro nové klipy; po nahrání na Kine se zvuk komprimuje ještě jednou.",
+  sideUpdateTitle: "Aktualizace připravena",
+  sideUpdateGo: "Aktualizovat",
 };

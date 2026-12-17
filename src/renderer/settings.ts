@@ -2399,9 +2399,19 @@ function renderSide() {
       status.batterySaverActive ? h('div', { class: 'side-sub side-line', title: t('batterySaverHint') }, icon('battery', 14), t('sideBatterySaver')) : null,
       // Aktualizace: stahuje se (procenta) / stažená - klik vede do O appce (tam je "Aktualizovat teď").
       status.update?.phase === 'downloading'
-        ? h('button', { class: 'side-sub side-update side-line', onclick: () => void navigateTo('app:about') }, icon('download', 14), t('sideUpdateDownloading', { percent: status.update.percent ?? 0 }))
+        ? h(
+            'button',
+            { class: 'side-update downloading', onclick: () => void navigateTo('app:about') },
+            h('span', { class: 'side-update-icon' }, icon('download', 14)),
+            h('span', { class: 'side-update-text' }, h('b', {}, t('sideUpdateDownloading', { percent: status.update.percent ?? 0 })), h('span', { class: 'side-update-bar' }, h('i', { style: `width:${Math.max(0, Math.min(100, status.update.percent ?? 0))}%` })))
+          )
         : status.update?.phase === 'ready'
-          ? h('button', { class: 'side-sub side-update side-line ready', onclick: () => void navigateTo('app:about') }, icon('refresh', 14), t('sideUpdateReady', { version: status.update.version ?? '' }))
+          ? h(
+              'div',
+              { class: 'side-update ready' },
+              h('button', { class: 'side-update-main', title: t('sideUpdateReady', { version: status.update.version ?? '' }), onclick: () => void navigateTo('app:about') }, h('span', { class: 'side-update-icon' }, icon('refresh', 14)), h('span', { class: 'side-update-text' }, h('b', {}, t('sideUpdateTitle')), h('small', {}, status.update.version ?? ''))),
+              h('button', { class: 'side-update-go', disabled: updateInstalling, title: updateBusy ? t('aboutUpdateBusy') : t('aboutUpdateNow'), onclick: installUpdateClick }, updateInstalling ? h('span', { class: 'spin' }) : t('sideUpdateGo'))
+            )
           : null,
       // Upozornění, která appka neukázala okénkem (zkratka nejde, mikrofon…) - klik vede tam, kde se to řeší.
       ...status.notices.map((n) => noticeRow(n)),

@@ -1702,4 +1702,5 @@ export const de: Record<Key, string> = {
   sideUpdateGo: "Updaten",
   updateSplashTitle: "{app} wird aktualisiert",
   updateSplashText: "Version {version} wird installiert. Die App startet gleich von selbst neu.",
+  aiProFallback: "Kine AI Pro konnte {count} von {total} Clips nicht ansehen (KI-Anbieter überlastet oder Kontingent aufgebraucht). Diese wurden anhand von Standbildern und Ton geschnitten.",
 };

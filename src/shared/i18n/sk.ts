@@ -1702,4 +1702,5 @@ export const sk: Record<Key, string> = {
   sideUpdateGo: "Aktualizovať",
   updateSplashTitle: "{app} sa aktualizuje",
   updateSplashText: "Inštaluje sa verzia {version}. Appka sa o chvíľu sama znova spustí.",
+  aiProFallback: "Kine AI Pro nezhliadla {count} z {total} klipov (poskytovateľ AI je preťažený alebo mu došiel limit). Tie sa strihli podľa snímok a zvuku.",
 };

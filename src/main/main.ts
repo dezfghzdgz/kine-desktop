@@ -4046,6 +4046,8 @@ class KineApp {
   }
 
   /** Klipy pro AI sestřih (nejvýš AI_MAX_CLIPS, popořadě) a jejich přepis; chybějící titulky se nejdřív rozpoznají. */
+  /** Klipy, které Kine AI Pro v tomhle sestřihu nezhlédla (poskytovatel přetížený) - jdou do plánu se snímky. */
+  private aiProSkipped = new Set<string>();
   private async aiClipInfos(ids: string[], transcribe: boolean, pro: ProWatcher | null = null): Promise<AiClipInfo[]> {
     const clips = ids
       .map((id) => this.library.get(id))
@@ -4054,19 +4056,38 @@ class KineApp {
       .slice(0, AI_MAX_CLIPS);
     if (clips.length === 0) throw new Error('too-few');
     const infos: AiClipInfo[] = [];
+    this.aiProSkipped = new Set();
     for (let i = 0; i < clips.length; i++) {
       const c = clips[i];
       let doc = this.subs.get(c.id);
-      if (pro) {
-        // Kine AI Pro (nebo vlastní AI se sledováním videa): klip se zhlédne jednou; co už AI zhlédla
-        // (nebo hráč ručně upravil a popis dění má), se znovu neposílá.
-        if (!doc || !(doc.engine === SUB_ENGINE_GEMINI || (doc.edited === true && (doc.scenes?.length ?? 0) > 0))) doc = await this.aiProWatch(c, i + 1, clips.length, pro);
+      // Kine AI Pro (nebo vlastní AI se sledováním videa): klip se zhlédne jednou; co už AI zhlédla
+      // (nebo hráč ručně upravil a popis dění má), se znovu neposílá.
+      const needsWatch = !!pro && (!doc || !(doc.engine === SUB_ENGINE_GEMINI || (doc.edited === true && (doc.scenes?.length ?? 0) > 0)));
+      let watched = !!pro && !needsWatch;
+      if (pro && needsWatch && this.aiProSkipped.size < 2) {
+        try {
+          doc = await this.aiProWatch(c, i + 1, clips.length, pro);
+          watched = true;
+        } catch (e) {
+          // Poskytovatel AI je přetížený / došel mu limit / nestíhá (deník 18. 12.: ai-busy a pak
+          // ai-timeout, celý sestřih kvůli tomu spadl). Místo konce: tenhle klip pojede bez
+          // zhlédnutí - z přepisu, zvuku a snímků jako u obyčejné Kine AI. Jiné chyby (limit minut,
+          // přihlášení, zrušení) dál sestřih ukončí, ty musí hráč vidět.
+          const message = (e as Error).message;
+          if (!/ai-kine-pro-(ai-timeout|ai-busy|ai-failed)|ai-unreachable/.test(message)) throw e;
+          log(`Kine AI Pro: ${basename(c.file)} se nepodařilo zhlédnout (${message.slice(0, 60)}) - pokračuji bez zhlédnutí`);
+        }
+      }
+      if (pro && !watched) this.aiProSkipped.add(c.id);
+      if (pro && watched) {
+        // zhlédnuto - nic dalšího
       } else if ((!doc || subtitlesOutdated(doc, this.settings.get().speechAccurate ? SUB_ENGINE_ACCURATE : SUB_ENGINE)) && transcribe) {
         // Titulky ze starší verze měly věty i o několik vteřin vedle - vytvoří se znovu (ručně upravené nikdy).
         this.broadcast('ai:progress', { stage: 'speech', index: i + 1, total: clips.length });
         const made = await this.generateSubtitles(c.id, {}).catch((e: Error) => {
           // Bez modelů nebo po zrušení nemá smysl pokračovat; jiná chyba = tenhle klip bez (nového) přepisu.
-          if (/models-missing|cancelled/.test(e.message)) throw e;
+          // (Náhrada za nezhlédnutý klip u Kine AI Pro kvůli chybějícím modelům sestřih neukončí - pojede jen ze zvuku a snímků.)
+          if (/cancelled/.test(e.message) || (/models-missing/.test(e.message) && !pro)) throw e;
           log(`AI sestřih: přepis ${basename(c.file)} se nepovedl (${e.message})`);
           return null;
         });
@@ -4310,6 +4331,13 @@ class KineApp {
         this.broadcast('ai:progress', { stage: 'frames', index: 1, total: 1 });
         frames = await this.aiFrames(infos, AI_FRAME_BUDGET);
         this.lastAiFrames = frames;
+      } else if (this.aiProSkipped.size > 0) {
+        // Klipy, které Pro nezhlédla, dostanou aspoň snímky (jako u obyčejné Kine AI) - a hráč se to dozví.
+        const skipped = infos.filter((c) => this.aiProSkipped.has(c.id));
+        log(`AI sestřih: ${skipped.length} z ${infos.length} klipů bez zhlédnutí Kine AI Pro - posílám k nim snímky`);
+        this.broadcast('ai:progress', { stage: 'frames', index: 1, total: 1 });
+        frames = await this.aiFrames(skipped, AI_FRAME_BUDGET);
+        void this.toast.show(this.t('aiProFallback', { count: skipped.length, total: infos.length }), 'warn', { sound: false });
       }
       this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
       let answer: { plan: unknown } | null = null;

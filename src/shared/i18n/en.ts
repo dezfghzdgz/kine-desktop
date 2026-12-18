@@ -1717,6 +1717,7 @@ export const en = {
   sideUpdateGo: "Update",
   updateSplashTitle: "Updating {app}",
   updateSplashText: "Installing version {version}. The app restarts by itself in a moment.",
+  aiProFallback: "Kine AI Pro could not watch {count} of {total} clips (the AI provider is overloaded or out of quota). Those were edited from still frames and sound instead.",
 } as const;
 
 export type Key = keyof typeof en;

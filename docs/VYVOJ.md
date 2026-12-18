@@ -889,6 +889,16 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.34.2
+
+**Kine AI Pro: když poskytovatel AI nestíhá, sestřih neskončí chybou.** Deník hráče (18. 12.):
+krok "AI se dívá na video" dostal od serveru `ai-busy` (poskytovatel přetížený / došel limit klíče)
+a po opakování `ai-timeout`; celý sestřih pak skončil hláškou "did not finish in time". Teď se
+takový klip nechá bez zhlédnutí (`aiProSkipped`) a jede z přepisu, změřeného zvuku a snímků jako
+u obyčejné Kine AI; po dvou nezhlédnutých klipech se Pro pro zbytek sestřihu už nezkouší (ať
+hráč nečeká 4 minuty na každý klip). Hráč dostane okénko, kolik klipů Pro nezhlédla a proč.
+Limit minut, přihlášení a zrušení dál sestřih ukončí. Neověřeno se skutečným serverem.
+
 ## Novinky 0.34.1
 
 **Aktualizace s vlastním okénkem** (Windows). Šedé okno instalátoru "Installing, please wait…"

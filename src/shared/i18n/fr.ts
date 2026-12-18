@@ -1702,4 +1702,5 @@ export const fr: Record<Key, string> = {
   sideUpdateGo: "Mettre à jour",
   updateSplashTitle: "Mise à jour de {app}",
   updateSplashText: "Installation de la version {version}. L'appli redémarre toute seule dans un instant.",
+  aiProFallback: "Kine AI Pro n'a pas pu regarder {count} clips sur {total} (fournisseur d'IA surchargé ou quota épuisé). Ils ont été montés à partir d'images et du son.",
 };

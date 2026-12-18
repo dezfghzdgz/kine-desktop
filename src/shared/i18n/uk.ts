@@ -1702,4 +1702,5 @@ export const uk: Record<Key, string> = {
   sideUpdateGo: "Оновити",
   updateSplashTitle: "Оновлення {app}",
   updateSplashText: "Встановлюється версія {version}. Застосунок за мить запуститься сам.",
+  aiProFallback: "Kine AI Pro не переглянула {count} з {total} кліпів (постачальник AI перевантажений або вичерпав ліміт). Їх змонтовано за кадрами та звуком.",
 };

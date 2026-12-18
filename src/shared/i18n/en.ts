@@ -1715,6 +1715,8 @@ export const en = {
   audioQualityHint: "How much data the sound gets while recording and when clips are saved or edited. Higher sounds cleaner with music (cymbals, highs) and makes files slightly bigger - a few MB more per minute at most. Applies to new clips; after uploading, Kine compresses the sound once more.",
   sideUpdateTitle: "Update ready",
   sideUpdateGo: "Update",
+  updateSplashTitle: "Updating {app}",
+  updateSplashText: "Installing version {version}. The app restarts by itself in a moment.",
 } as const;
 
 export type Key = keyof typeof en;

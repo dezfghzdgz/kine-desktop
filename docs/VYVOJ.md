@@ -889,6 +889,20 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.34.1
+
+**Aktualizace s vlastním okénkem** (Windows). Šedé okno instalátoru "Installing, please wait…"
+nahrazuje tmavé okénko v barvě appky: ikona, "Kine Clipper se aktualizuje", verze a běžící proužek.
+Instalátor běží potichu (`quitAndInstall(true, true)`); okénko kreslí samostatný PowerShell
+(WinForms, `src/main/updateSplash.ts`), protože appka se kvůli výměně souborů musí zavřít. Zavře
+se, když se appka znovu spustí (soubor-značka), nejpozději za 150 s. Kde PowerShell okna kreslit
+nesmí (omezený režim - Smart App Control), zůstává okno instalátoru jako dřív. Pojistky instalátoru
+(build/installer.nsh: při zablokování zůstane stará verze, spustí se a řekne proč) platí i potichu.
+**Na Windows neověřeno** - skript projde parserem, vzhled jsem neviděl.
+
+**"Kine AI did not finish in time"** u velkých sestřihů (6 klipů, cíl 3 min): druhý pokus appka
+posílá s `fast: true` a server (web 0171) pak - a u každého velkého zadání rovnou - přemýšlí méně.
+
 ## Novinky 0.34.0
 
 **AI sestřih: přesné okamžiky ze zvuku** (první krok plánu "počítač najde momenty, AI jen vybírá").

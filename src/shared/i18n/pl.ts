@@ -1700,4 +1700,6 @@ export const pl: Record<Key, string> = {
   audioQualityHint: "Ile danych dostaje dźwięk przy nagrywaniu oraz przy zapisie i montażu klipów. Wyższa brzmi czyściej w muzyce (talerze, góra) i daje nieco większe pliki - najwyżej kilka MB więcej na minutę. Dotyczy nowych klipów; po wrzuceniu Kine kompresuje dźwięk jeszcze raz.",
   sideUpdateTitle: "Aktualizacja gotowa",
   sideUpdateGo: "Aktualizuj",
+  updateSplashTitle: "Aktualizacja {app}",
+  updateSplashText: "Instalowanie wersji {version}. Aplikacja zaraz uruchomi się sama.",
 };

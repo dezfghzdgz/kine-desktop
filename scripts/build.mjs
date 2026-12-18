@@ -122,6 +122,7 @@ await build({
     audioLoopback: 'src/main/audioLoopback.ts',
     winHelperScript: 'src/main/winHelperScript.ts',
     elevatedHotkeys: 'src/main/elevatedHotkeys.ts',
+    updateSplash: 'src/main/updateSplash.ts',
     ico: 'src/shared/ico.ts',
     redact: 'src/shared/redact.ts',
     webGuard: 'src/shared/webGuard.ts',

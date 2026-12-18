@@ -1700,4 +1700,6 @@ export const cs: Record<Key, string> = {
   audioQualityHint: "Kolik dat dostane zvuk při nahrávání a při ukládání nebo střihu klipů. Vyšší zní čistěji u hudby (činely, výšky) a soubory jsou o trochu větší - nejvýš o pár MB na minutu. Platí pro nové klipy; po nahrání na Kine se zvuk komprimuje ještě jednou.",
   sideUpdateTitle: "Aktualizace připravena",
   sideUpdateGo: "Aktualizovat",
+  updateSplashTitle: "{app} se aktualizuje",
+  updateSplashText: "Instaluje se verze {version}. Appka se za chvilku sama znovu spustí.",
 };

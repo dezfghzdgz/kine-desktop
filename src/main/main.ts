@@ -108,6 +108,7 @@ import {
 import { runTestDriver } from './testDriver';
 import { WinHelper } from './winHelper';
 import { ElevatedHotkeys } from './elevatedHotkeys';
+import { closeUpdateSplash, showUpdateSplash } from './updateSplash';
 import { MOMENTS_SAMPLE_RATE, audioMoments, momentsLine, snapFxToMoments, type AudioMoments } from '../shared/aiMoments';
 import { NativeLoopback, type AudioOutputDevice } from './audioLoopback';
 import { chatAppRunning, wantChatAudio } from '../shared/chatApps';
@@ -974,6 +975,7 @@ class KineApp {
     this.installDisplayMediaHandler();
     // Pravidla pro web Kine v appce dřív, než ho otevře jakékoli okno (záložka Kine, chat vysílání).
     this.installKineWebSession();
+    closeUpdateSplash(app.getPath('userData'));
     this.registerIpc();
     // Nejdřív zkratky (pomocník si je vezme při startu), pak pomocník - ať se nespouští dvakrát.
     this.registerHotkeys();
@@ -4311,11 +4313,12 @@ class KineApp {
       }
       this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
       let answer: { plan: unknown } | null = null;
-      const ask = (useFrames: typeof frames) => this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, lines: c.audio ? [{ t0: 0, t1: c.durationSeconds, who: 'audio', text: c.audio }, ...c.lines] : c.lines, frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
+      const ask = (useFrames: typeof frames, fast = false) => this.kineApi.aiEdit({ ...(fast ? { fast: true } : {}), language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, lines: c.audio ? [{ t0: 0, t1: c.durationSeconds, who: 'audio', text: c.audio }, ...c.lines] : c.lines, frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
       for (let attempt = 0; attempt < 2 && !answer; attempt++) {
         try {
           // Druhý pokus (AI nestihla / neodpověděla): s polovinou snímků - kratší zadání stihne dřív.
-          answer = await ask(attempt === 0 ? frames : frames.map((f) => ({ id: f.id, frames: f.frames.filter((_, i) => i % 2 === 0) })));
+          // (a s pokynem serveru odpovědět rychleji - méně přemýšlení, web 0171).
+          answer = await ask(attempt === 0 ? frames : frames.map((f) => ({ id: f.id, frames: f.frames.filter((_, i) => i % 2 === 0) })), attempt > 0);
         } catch (e) {
           if (e instanceof KineApiError) {
             const code = kineErrorCode(e);
@@ -6490,7 +6493,15 @@ class KineApp {
       await Promise.race([this.gameEvents.stop(), new Promise((r) => setTimeout(r, 2000))]).catch(() => undefined);
       await Promise.race([this.stopCapture('quit'), new Promise((r) => setTimeout(r, 6000))]).catch(() => undefined);
       this.toast.destroy();
+    }, (version) => {
+      // Vlastní okénko jen tam, kde PowerShell smí kreslit okna (ne v omezeném režimu - Smart App Control).
+      if (process.platform !== 'win32' || this.helper?.isBlocked()) return false;
+      const st = this.settings.get();
+      const name = PRODUCT_NAMES[VARIANT];
+      return showUpdateSplash(app.getPath('userData'), { title: this.t('updateSplashTitle', { app: name }), text: this.t('updateSplashText', { version }), color: /^#[0-9a-f]{6}$/i.test(st.brandColor) ? st.brandColor : '#00c9a7', exe: process.execPath });
     });
+    // Instalace se nerozjela: okénko "Aktualizuje se" (jestli se ukázalo) zavřít hned.
+    if (started !== 'started') closeUpdateSplash(app.getPath('userData'));
     if (started === 'not-ready') {
       this.quitting = false;
       return 'not-ready';

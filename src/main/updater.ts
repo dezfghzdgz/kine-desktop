@@ -323,11 +323,18 @@ export function downloadUpdateNow(): void {
  * spustí. `prepare` = co appka musí dodělat před koncem (uložit nahrávku,
  * ukončit vysílání a snímání).
  */
-export async function installUpdateNow(prepare: () => Promise<void>): Promise<'started' | 'failed' | 'not-ready'> {
+export async function installUpdateNow(prepare: () => Promise<void>, splash?: (version: string) => boolean): Promise<'started' | 'failed' | 'not-ready'> {
   if (!updater || progress.phase !== 'ready') return 'not-ready';
   const version = progress.version;
-  log(`aktualizace ${version}: instaluje se hned (restart, okénko instalátoru)`);
   await prepare().catch(() => undefined);
+  // Vlastní okénko v barvách appky (updateSplash.ts) + tichý instalátor; když okénko nejde, instalátor se svým oknem jako dřív.
+  let silent = false;
+  try {
+    silent = !!version && !!splash?.(version);
+  } catch {
+    silent = false;
+  }
+  log(`aktualizace ${version}: instaluje se hned (restart, ${silent ? 'vlastní okénko, instalátor potichu' : 'okénko instalátoru'})`);
   // Pokus si zapsat: po startu appka pozná, jestli aktualizace prošla (a když ne, proč).
   recordAttempt(version);
   // Instalátor chybí / nejde spustit: electron-updater to ohlásí hned (událost error) a appku nezavře.
@@ -337,10 +344,11 @@ export async function installUpdateNow(prepare: () => Promise<void>): Promise<'s
   };
   updater.once('error', onError);
   try {
-    // S okénkem instalátoru ("Installing, please wait…"): hráč vidí, že se něco
-    // děje, a když Windows část instalátoru zablokuje, instalátor to řekne a
-    // nechá starou verzi. Po instalaci se appka spustí sama (--force-run).
-    updater.quitAndInstall(false, true);
+    // Potichu jen s vlastním okénkem (hráč vidí, že se něco děje); jinak s okénkem instalátoru
+    // ("Installing, please wait…"). Když Windows část instalátoru zablokuje, stará verze zůstane,
+    // spustí se znovu a po startu řekne proč (build/installer.nsh) - v obou případech.
+    // Po instalaci se appka spustí sama (--force-run).
+    updater.quitAndInstall(silent, true);
   } catch (e) {
     failed = shortError(e);
   }

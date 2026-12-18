@@ -889,6 +889,23 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.34.0
+
+**AI sestřih: přesné okamžiky ze zvuku** (první krok plánu "počítač najde momenty, AI jen vybírá").
+AI čas neumí - vidí snímek za vteřinu nebo jen přepis, takže efekty dávala o 1-2 s vedle.
+
+- `src/shared/aiMoments.ts`: ze zvuku klipu (mono 8 kHz přes `decodeAudioMono`) se najdou údery
+  (výstřel, rána, výkřik, drop - hlasitost vyskočí proti posledním 0,3 s i proti běžné hlasitosti
+  klipu; dávka ran do 0,35 s = jeden okamžik; síla 1-3) a tichá místa (aspoň 2,5 s).
+- AI dostane u každého klipu řádek `audio` s přesnými časy (nejvýš 14 úderů, 4 tichá místa) a
+  v zadání větu, co s nimi (efekty přesně na úder, ticho vynechat). Jde stejnou cestou jako
+  přepis, takže ho dostane AI v počítači, vlastní AI i Kine AI (web 0170 přidává vysvětlení).
+- Po plánu se časy zvuku, zastavení a efektů ve scéně přichytí na nejbližší úder
+  (`snapFxToMoments`: do 0,6 s vždy, do 1,5 s jen výrazný) - po dosavadním přichycení na
+  události z titulků (`snapFxToEvents`). Do deníku: kolik úderů se našlo a u kolika střihů se čas posunul.
+- Ověřeno na umělém zvuku (testy: časy na ±0,03 s) a průchodem appkou. Na skutečných herních
+  klipech neověřeno - prahy se doladí podle zkušební sady.
+
 ## Novinky 0.33.2
 
 **Aktualizace v levém sloupci** vypadala jako cizí tlačítko (obecný styl tlačítka s rámečkem).

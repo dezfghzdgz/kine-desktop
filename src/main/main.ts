@@ -108,6 +108,7 @@ import {
 import { runTestDriver } from './testDriver';
 import { WinHelper } from './winHelper';
 import { ElevatedHotkeys } from './elevatedHotkeys';
+import { MOMENTS_SAMPLE_RATE, audioMoments, momentsLine, snapFxToMoments, type AudioMoments } from '../shared/aiMoments';
 import { NativeLoopback, type AudioOutputDevice } from './audioLoopback';
 import { chatAppRunning, wantChatAudio } from '../shared/chatApps';
 import { AngleEditor, type AngleInfo } from './angleEditor';
@@ -2560,6 +2561,24 @@ class KineApp {
     return out;
   }
 
+  /** Údery a tichá místa ze zvuku klipu (jednou za klip a běh appky; soubor se pozná podle velikosti). */
+  private momentsCache = new Map<string, { size: number; moments: AudioMoments }>();
+  private async aiMoments(clip: Clip): Promise<AudioMoments | null> {
+    const cached = this.momentsCache.get(clip.id);
+    if (cached && cached.size === clip.sizeBytes) return cached.moments;
+    try {
+      const samples = await decodeAudioMono(clip.file, 0, Math.min(900, Math.max(1, clip.durationSeconds)), MOMENTS_SAMPLE_RATE);
+      const moments = audioMoments(samples, MOMENTS_SAMPLE_RATE);
+      this.momentsCache.set(clip.id, { size: clip.sizeBytes, moments });
+      if (this.momentsCache.size > 200) this.momentsCache.delete(this.momentsCache.keys().next().value as string);
+      log(`AI sestřih: zvuk ${basename(clip.file)} - ${moments.peaks.length} úderů, ${moments.quiet.length} tichých míst`);
+      return moments;
+    } catch (e) {
+      log(`AI sestřih: rozbor zvuku ${basename(clip.file)} se nepovedl (${(e as Error).message})`);
+      return null;
+    }
+  }
+
   private async startElevatedHotkeys(): Promise<void> {
     if (!this.elevated) return;
     try {
@@ -4052,7 +4071,9 @@ class KineApp {
         if (made) doc = made;
       }
       // Řeč se jmény mluvčích a zvuky (smích, křik, střelba) věcně popsané - vtipná hláška z titulků by AI mátla.
-      infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc), ...(doc?.summary ? { summary: doc.summary } : {}) });
+      // Přesné okamžiky ze zvuku (údery, ticho) - AI čas jen odhaduje, počítač ho změří.
+      const audio = momentsLine(await this.aiMoments(c), c.durationSeconds)?.text;
+      infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc), ...(doc?.summary ? { summary: doc.summary } : {}), ...(audio ? { audio } : {}) });
     }
     // Klipy, které se časově překrývají (dva stisky krátce po sobě): AI se to řekne, ať chvíli nepoužije dvakrát.
     const notes = overlapNotes(this.aiSpans(infos.map((c) => c.id)));
@@ -4270,7 +4291,9 @@ class KineApp {
       // Stejná chvíle ze dvou klipů jen jednou; časy efektů přichycené na skutečný zvuk (smích, výstřel...).
       const deduped = dedupeCuts(raw.cuts, this.aiSpans(infos.map((c) => c.id)));
       if (deduped.length < raw.cuts.length) log(`AI sestřih: ${raw.cuts.length - deduped.length} střihů se stejnou chvílí z jiného klipu vynecháno`);
-      const plan: AiPlan = { ...raw, cuts: deduped.map((cut) => snapFxToEvents(cut, this.subs.get(cut.clip)?.events ?? [])) };
+      const plan: AiPlan = { ...raw, cuts: deduped.map((cut) => snapFxToMoments(snapFxToEvents(cut, this.subs.get(cut.clip)?.events ?? []), this.momentsCache.get(cut.clip)?.moments.peaks ?? [])) };
+      const moved = plan.cuts.filter((cut, k) => JSON.stringify(cut) !== JSON.stringify(deduped[k])).length;
+      if (moved > 0) log(`AI sestřih: časy efektů u ${moved} střihů přichycené na skutečný zvuk`);
       if (!music || !musicInfo) return plan;
       const length = musicInfo.durationSeconds;
       const duration = (id: string) => infos.find((c) => c.id === id)?.durationSeconds ?? 0;
@@ -4288,7 +4311,7 @@ class KineApp {
       }
       this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
       let answer: { plan: unknown } | null = null;
-      const ask = (useFrames: typeof frames) => this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
+      const ask = (useFrames: typeof frames) => this.kineApi.aiEdit({ language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, lines: c.audio ? [{ t0: 0, t1: c.durationSeconds, who: 'audio', text: c.audio }, ...c.lines] : c.lines, frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
       for (let attempt = 0; attempt < 2 && !answer; attempt++) {
         try {
           // Druhý pokus (AI nestihla / neodpověděla): s polovinou snímků - kratší zadání stihne dřív.

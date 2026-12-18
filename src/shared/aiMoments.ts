@@ -1,0 +1,154 @@
+/**
+ * Přesné okamžiky ze zvuku klipu - podklad pro AI sestřih (0.34.0).
+ *
+ * AI čas neumí: vidí snímek za vteřinu (nebo jen přepis), takže efekt, zvuk nebo zastavení
+ * dává o vteřinu dvě vedle. Počítač to naopak změří na setiny: tady se ze zvuku najdou
+ * údery (výstřel, rána, výkřik, drop v hudbě) a tichá místa. AI dostane jejich seznam
+ * (momentsLine) a časy efektů z jejího plánu se na údery přichytí (snapFxToMoments).
+ *
+ * Čistá logika bez Electronu a ffmpeg (vzorky dodá hlavní proces) - test tests/aiMoments.test.mjs.
+ */
+import type { AiCutFx } from './aiEffects';
+
+/** Úder ve zvuku: čas (s) a síla 1-3 (3 = nejvýraznější v klipu). */
+export type AudioPeak = { t: number; strength: 1 | 2 | 3 };
+export type AudioMoments = { peaks: AudioPeak[]; quiet: { t0: number; t1: number }[] };
+
+/** Vzorkovací frekvence, ve které se zvuk pro rozbor dekóduje (na údery bohatě stačí). */
+export const MOMENTS_SAMPLE_RATE = 8000;
+const HOP_S = 0.01;
+const FRAME_S = 0.02;
+/** Dva údery blíž než tohle se berou jako jeden (dávka ze samopalu = jeden okamžik). */
+const MIN_GAP_S = 0.35;
+const QUIET_MIN_S = 2.5;
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+function quantile(sorted: Float32Array | number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const i = Math.max(0, Math.min(sorted.length - 1, Math.round(q * (sorted.length - 1))));
+  return sorted[i];
+}
+
+/**
+ * Údery a tichá místa z mono vzorků. Úder = hlasitost vyskočí proti průměru posledních ~0,3 s
+ * výrazně víc, než je v klipu běžné (práh se bere z klipu samotného - hlasitá střílečka i tichý
+ * rozhovor dají rozumný počet). Tiché místo = aspoň 2,5 s hluboko pod běžnou hlasitostí klipu.
+ */
+export function audioMoments(samples: Float32Array, sampleRate = MOMENTS_SAMPLE_RATE): AudioMoments {
+  const hop = Math.max(1, Math.round(sampleRate * HOP_S));
+  const frame = Math.max(hop, Math.round(sampleRate * FRAME_S));
+  const n = Math.floor((samples.length - frame) / hop) + 1;
+  if (n < 30) return { peaks: [], quiet: [] };
+  // Hlasitost po 10 ms v dB (podlaha -80).
+  const db = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    const from = i * hop;
+    for (let k = 0; k < frame; k++) {
+      const v = samples[from + k];
+      sum += v * v;
+    }
+    db[i] = Math.max(-80, 10 * Math.log10(sum / frame + 1e-10));
+  }
+  const sortedDb = Float32Array.from(db).sort();
+  const loud = quantile(sortedDb, 0.95);
+  const usual = quantile(sortedDb, 0.5);
+  // Nárůst proti klouzavému průměru předchozích 30 kroků (0,3 s) - a zároveň proti běžné hlasitosti
+  // klipu: když se zvuk po tichu jen vrátí na obvyklou úroveň, není to úder.
+  const rise = new Float32Array(n);
+  let acc = 0;
+  const win = 30;
+  for (let i = 0; i < n; i++) {
+    const avg = i === 0 ? db[0] : acc / Math.min(i, win);
+    rise[i] = Math.max(0, db[i] - Math.max(avg, usual));
+    acc += db[i];
+    if (i >= win) acc -= db[i - win];
+  }
+  const sortedRise = Float32Array.from(rise).sort();
+  const median = quantile(sortedRise, 0.5);
+  const high = quantile(sortedRise, 0.98);
+  // Práh: aspoň 6 dB skok, a zároveň jasně nad tím, co je v klipu běžné.
+  const threshold = Math.max(6, median + (high - median) * 0.45);
+  const gap = Math.round(MIN_GAP_S / HOP_S);
+  const found: { i: number; rise: number }[] = [];
+  for (let i = 1; i < n - 1; i++) {
+    // Úder musí být i sám o sobě slyšet (ne šum, který vyskočil z úplného ticha).
+    if (rise[i] < threshold || rise[i] < rise[i - 1] || rise[i] < rise[i + 1] || db[i] < loud - 25 || db[i] < -55) continue;
+    const last = found[found.length - 1];
+    if (last && i - last.i < gap) {
+      if (rise[i] > last.rise) found[found.length - 1] = { i, rise: rise[i] };
+    } else found.push({ i, rise: rise[i] });
+  }
+  // Síla podle odstupu od nejsilnějšího úderu v klipu: do 3 dB = výrazný (3), do 9 dB = střední (2).
+  const top = found.reduce((max, f) => Math.max(max, f.rise), 0);
+  const peaks: AudioPeak[] = found.map((f) => ({ t: round2(f.i * HOP_S), strength: f.rise >= top - 3 ? 3 : f.rise >= top - 9 ? 2 : 1 }));
+  // Ticho: souvislé úseky aspoň 25 dB pod běžnou hlasitostí klipu (nebo pod -55 dB).
+  const quietBelow = Math.max(-55, loud - 25);
+  const quiet: { t0: number; t1: number }[] = [];
+  let start = -1;
+  for (let i = 0; i <= n; i++) {
+    const isQuiet = i < n && db[i] < quietBelow;
+    if (isQuiet && start < 0) start = i;
+    else if (!isQuiet && start >= 0) {
+      if ((i - start) * HOP_S >= QUIET_MIN_S) quiet.push({ t0: round2(start * HOP_S), t1: round2(i * HOP_S) });
+      start = -1;
+    }
+  }
+  return { peaks, quiet };
+}
+
+/** Nejvýš kolik úderů / tichých míst se AI napíše k jednomu klipu (nejsilnější mají přednost). */
+export const MOMENTS_MAX_PEAKS = 14;
+export const MOMENTS_MAX_QUIET = 4;
+
+/**
+ * Řádek pro AI (who "audio"): přesné časy úderů a tichá místa. Prochází stejnou cestou jako
+ * přepis (i na server Kine), takže ho dostane každá AI. Bez úderů i ticha null.
+ */
+export function momentsLine(m: AudioMoments | null | undefined, durationSeconds: number): { t0: number; t1: number; who: string; text: string } | null {
+  if (!m || !(durationSeconds > 0)) return null;
+  const top = [...m.peaks].sort((a, b) => b.strength - a.strength || a.t - b.t).slice(0, MOMENTS_MAX_PEAKS).sort((a, b) => a.t - b.t);
+  const quiet = [...m.quiet].sort((a, b) => b.t1 - b.t0 - (a.t1 - a.t0)).slice(0, MOMENTS_MAX_QUIET).sort((a, b) => a.t0 - b.t0);
+  const parts: string[] = [];
+  if (top.length > 0) parts.push(`loud hits at ${top.map((p) => `${p.t}${p.strength === 3 ? ' (strong)' : ''}`).join(', ')}`);
+  if (quiet.length > 0) parts.push(`quiet ${quiet.map((q) => `${q.t0}-${q.t1}`).join(', ')}`);
+  if (parts.length === 0) return null;
+  return { t0: 0, t1: round2(durationSeconds), who: 'audio', text: `(measured from the sound, exact seconds: ${parts.join('; ')})` };
+}
+
+/** Věta do zadání pro AI, co řádky "audio" znamenají (stejná je na serveru Kine). */
+export const MOMENTS_PROMPT =
+  'Lines from "audio" are measurements, not speech: exact times (seconds in the clip) of loud hits - shots, impacts, shouts, bass drops - and of quiet stretches. They are precise, unlike your own guess from frames or transcript: put sound effects, freezes, shakes and scene effects exactly on a hit time, start a cut shortly before the hit it is about, and leave quiet stretches out unless someone is talking there.';
+
+/**
+ * Časy efektů z plánu AI na skutečné údery. `time` je čas v klipu, který AI myslela (už případně
+ * přichycený na událost z titulků): nejbližší úder do 0,6 s vyhraje vždy (je to tentýž okamžik,
+ * jen přesně), jinak nejbližší výrazný úder (síla 2-3) do `window` s. Bez vhodného úderu beze změny.
+ */
+export function nearestPeak(time: number, peaks: readonly AudioPeak[], window = 1.5): number | null {
+  let close: number | null = null;
+  let wide: number | null = null;
+  for (const p of peaks) {
+    const d = Math.abs(p.t - time);
+    if (d <= 0.6 && (close === null || d < Math.abs(close - time))) close = p.t;
+    if (p.strength >= 2 && d <= window && (wide === null || d < Math.abs(wide - time))) wide = p.t;
+  }
+  return close ?? wide;
+}
+
+export function snapFxToMoments<C extends { start: number; end: number } & AiCutFx>(cut: C, peaks: readonly AudioPeak[]): C {
+  const inside = peaks.filter((p) => p.t >= cut.start - 0.05 && p.t <= cut.end);
+  if (inside.length === 0) return cut;
+  const length = cut.end - cut.start;
+  const snap = (at: number, lead = 0): number => {
+    const hit = nearestPeak(cut.start + at + lead, inside);
+    return hit === null ? at : round2(Math.max(0, Math.min(length, hit - cut.start - lead)));
+  };
+  const out: C = { ...cut };
+  if (out.sfx && out.sfxAt !== undefined && out.sfxAt > 0) out.sfxAt = snap(out.sfxAt);
+  // Zastavení kousek před úderem (ať je vidět, co přichází), efekt ve scéně přesně na něj.
+  if (out.freeze) out.freeze = { ...out.freeze, at: snap(out.freeze.at, 0.15) };
+  if (out.scene) out.scene = out.scene.map((sc) => (sc.kind === 'lines' ? sc : { ...sc, at: snap(sc.at) }));
+  return out;
+}

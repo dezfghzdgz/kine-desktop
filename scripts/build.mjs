@@ -141,6 +141,7 @@ await build({
     aiProviders: 'src/shared/aiProviders.ts',
     aiEffects: 'src/shared/aiEffects.ts',
     aiMusic: 'src/shared/aiMusic.ts',
+    aiMoments: 'src/shared/aiMoments.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

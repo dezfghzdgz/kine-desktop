@@ -119,7 +119,7 @@ export function momentsLine(m: AudioMoments | null | undefined, durationSeconds:
 
 /** Věta do zadání pro AI, co řádky "audio" znamenají (stejná je na serveru Kine). */
 export const MOMENTS_PROMPT =
-  'Lines from "audio" are measurements, not speech: exact times (seconds in the clip) of loud hits - shots, impacts, shouts, bass drops - and of quiet stretches. They are precise, unlike your own guess from frames or transcript: put sound effects, freezes, shakes and scene effects exactly on a hit time, start a cut shortly before the hit it is about, and leave quiet stretches out unless someone is talking there.';
+  'Lines from "audio" are measurements, not speech: exact times (seconds in the clip) of loud hits - shots, impacts, shouts, bass drops - and of quiet stretches. They are precise, unlike your own guess from frames or transcript: put sound effects, freezes, shakes and scene effects exactly on a hit time, start a cut shortly before the hit it is about, and leave quiet stretches out unless someone is talking there. When you get still frames, some of them are larger and taken right after a loud hit - look at those closely for what actually happened (score, kill feed, the ball, faces) before you decide.';
 
 /**
  * Časy efektů z plánu AI na skutečné údery. `time` je čas v klipu, který AI myslela (už případně

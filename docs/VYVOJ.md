@@ -889,6 +889,18 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.35.0
+
+**AI sestřih: ostré snímky z okamžiků ve zvuku.** Kine AI dostávala jen snímky 384 px rozmístěné
+rovnoměrně - pozná z nich scénu, ale ne detail, o který ve hře jde (skóre, killfeed, míček).
+Descript o svém agentovi píše totéž: stejný záběr model ve 4K pochopí a ve 360p ne. Teď jde čtvrtina
+rozpočtu snímků (nejvýš 16 z 64) na větší snímky (768 px) přesně z okamžiků, které počítač našel ve
+zvuku (`aiMoments`) - 0,12 s za úderem, ať je vidět, co se stalo (`sharpFrameTimes`, `aiSharpFrames`,
+`mergeFrames`). Nejsilnější údery napříč klipy, v klipu nejvýš 4 a aspoň 1,5 s od sebe. Zadání pro
+AI říká, že větší snímky jsou z úderů a má se na ně dívat pozorně (web 0172 totéž). Platí pro
+obyčejnou Kine AI, vlastní AI se snímky a pro klipy, které Kine AI Pro nezhlédla.
+Ověřeno testy a skutečným ffmpeg (snímek 768 px ~40 kB); přínos pro střih neověřen.
+
 ## Novinky 0.34.2
 
 **Kine AI Pro: když poskytovatel AI nestíhá, sestřih neskončí chybou.** Deník hráče (18. 12.):

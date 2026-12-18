@@ -121,7 +121,7 @@ import { AI_MUSIC_EXTENSIONS, CLOUD_SOUND_TYPES, MUSIC_SAMPLE_RATE, accentDrop, 
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
 import { SubtitleStore } from './subtitleStore';
-import { dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
+import { AI_FRAME_SHARP_SIDE, AI_SHARP_BUDGET, AI_SHARP_MAX_CHARS, mergeFrames, sharpFrameTimes, dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, aiEndpoints, aiJudgePrompt, aiModelsFrom, aiModelsHeaders, aiProviderAnswer, aiProviderOf, aiProviderRequest, aiWatchPrompt, sanitizeAiRef, type AiModelInfo, type AiPart, type AiProviderId, type AiRef, type AiThinking } from '../shared/aiProviders';
 import { AI_XFADE, aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx, soloTransition, xfadeSeconds, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart, type AiSceneFx } from '../shared/aiEffects';
@@ -4706,13 +4706,53 @@ class KineApp {
     return out;
   }
 
+  /** Větší snímky přesně v daných časech (okamžiky ze zvuku). Moc velký snímek se zkusí víc zmáčknout, jinak se vynechá. */
+  private async aiSharpFrames(file: string, times: number[]): Promise<{ t: number; jpeg: string }[]> {
+    const scale = `scale='if(gt(iw,ih),min(iw,${AI_FRAME_SHARP_SIDE}),-2)':'if(gt(iw,ih),-2,min(ih,${AI_FRAME_SHARP_SIDE}))'`;
+    const grab = (t: number, q: number) =>
+      new Promise<string>((resolve) => {
+        const child = spawnFfmpeg(['-loglevel', 'error', '-ss', Math.max(0, t).toFixed(3), '-i', file, '-an', '-vf', scale, '-frames:v', '1', '-q:v', String(q), '-f', 'image2pipe', '-c:v', 'mjpeg', 'pipe:1'], { low: true });
+        const chunks: Buffer[] = [];
+        let size = 0;
+        child.stdout?.on('data', (d: Buffer) => {
+          size += d.length;
+          if (size <= 2 * 1024 * 1024) chunks.push(d);
+        });
+        const timer = setTimeout(() => child.kill(), 20000);
+        child.on('close', () => {
+          clearTimeout(timer);
+          resolve(Buffer.concat(chunks).toString('base64'));
+        });
+        child.on('error', () => {
+          clearTimeout(timer);
+          resolve('');
+        });
+      });
+    const out: { t: number; jpeg: string }[] = [];
+    for (const t of times.slice(0, 8)) {
+      let jpeg = await grab(t, 6);
+      if (jpeg.length > AI_SHARP_MAX_CHARS) jpeg = await grab(t, 13);
+      if (jpeg.length >= 200 && jpeg.length <= AI_SHARP_MAX_CHARS && jpeg.startsWith('/9j/')) out.push({ t, jpeg });
+    }
+    return out;
+  }
+
   /** Snímky ze všech vybraných klipů, rozdělené podle délky; dohromady se musí vejít do požadavku. */
   private async aiFrames(infos: AiClipInfo[], budget: number): Promise<{ id: string; frames: { t: number; jpeg: string }[] }[]> {
     const out: { id: string; frames: { t: number; jpeg: string }[] }[] = [];
-    for (const p of framePlan(infos, budget)) {
+    // Část rozpočtu na ostré snímky z okamžiků, které se našly ve zvuku (tam se něco stalo).
+    const sharpPlan = sharpFrameTimes(infos.map((c) => ({ id: c.id, durationSeconds: c.durationSeconds, peaks: this.momentsCache.get(c.id)?.moments.peaks ?? [] })), Math.min(AI_SHARP_BUDGET, Math.floor(budget / 4)));
+    const sharpCount = sharpPlan.reduce((n, c) => n + c.times.length, 0);
+    let sharpMade = 0;
+    for (const p of framePlan(infos, Math.max(1, budget - sharpCount))) {
       const clip = this.library.get(p.id);
-      out.push({ id: p.id, frames: clip && existsSync(clip.file) ? await this.aiClipFrames(clip.file, p.step, p.count) : [] });
+      const ok = !!clip && existsSync(clip.file);
+      const uniform = ok ? await this.aiClipFrames(clip.file, p.step, p.count) : [];
+      const sharp = ok ? await this.aiSharpFrames(clip.file, sharpPlan.find((c) => c.id === p.id)?.times ?? []) : [];
+      sharpMade += sharp.length;
+      out.push({ id: p.id, frames: mergeFrames(uniform, sharp) });
     }
+    if (sharpCount > 0) log(`AI sestřih: ${sharpMade} ostrých snímků z okamžiků ve zvuku (z ${sharpCount} plánovaných)`);
     return fitFrames(out);
   }
 

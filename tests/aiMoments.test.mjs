@@ -72,3 +72,25 @@ test('efekty se přichytí na skutečný úder: blízký vždy, vzdálenější 
   const far = { clip: 'a', start: 20, end: 25, note: '', sfx: 'boom', sfxAt: 1 };
   assert.equal(snapFxToMoments(far, peaks), far);
 });
+
+// ---- 0.35.0: ostré snímky z okamžiků ve zvuku ----
+test('ostré snímky: nejsilnější údery napříč klipy, kousek za úderem, s rozestupem a v rozpočtu', async () => {
+  const { sharpFrameTimes, mergeFrames, AI_SHARP_BUDGET } = await import('../dist/esm/aiEdit.js');
+  const clips = [
+    { id: 'a', durationSeconds: 30, peaks: [{ t: 5, strength: 3 }, { t: 5.4, strength: 3 }, { t: 12, strength: 2 }, { t: 20, strength: 1 }, { t: 29.99, strength: 3 }] },
+    { id: 'b', durationSeconds: 20, peaks: [{ t: 3, strength: 2 }] },
+    { id: 'c', durationSeconds: 20, peaks: [{ t: 3, strength: 1 }] },
+  ];
+  const plan = sharpFrameTimes(clips);
+  // 5,4 je moc blízko 5 (stejný okamžik); slabý úder (síla 1) ostrý snímek nedostane; konec klipu se nepřeleze.
+  assert.deepEqual(plan, [{ id: 'a', times: [5.12, 12.12, 29.95] }, { id: 'b', times: [3.12] }]);
+  // Malý rozpočet: napřed nejsilnější, a ne všechno z jednoho klipu.
+  assert.deepEqual(sharpFrameTimes(clips, 2), [{ id: 'a', times: [5.12, 29.95] }]);
+  const loud = Array.from({ length: 10 }, (_, i) => ({ id: 'k' + i, durationSeconds: 60, peaks: Array.from({ length: 10 }, (_, k) => ({ t: 2 + k * 5, strength: 3 })) }));
+  const big = sharpFrameTimes(loud);
+  assert.equal(big.reduce((n, c) => n + c.times.length, 0), AI_SHARP_BUDGET);
+  assert.ok(big.length >= 8, 'ostré snímky se mají rozdělit mezi klipy');
+  assert.deepEqual(sharpFrameTimes([{ id: 'x', durationSeconds: 10, peaks: [] }]), []);
+  // Sloučení: malý snímek těsně u ostrého vypadne, pořadí podle času.
+  assert.deepEqual(mergeFrames([{ t: 1 }, { t: 5 }, { t: 9 }], [{ t: 5.12, s: 1 }]), [{ t: 1 }, { t: 5.12, s: 1 }, { t: 9 }]);
+});

@@ -469,6 +469,53 @@ export function kineAiStateFrom(data: unknown): KineAiState {
 /** Kolik zmenšených snímků jde Kine AI nejvýš (víc by neprošlo velikostí požadavku) a jak velké. */
 export const AI_FRAME_BUDGET = 64;
 export const AI_FRAME_LONG_SIDE = 384;
+/**
+ * Ostré snímky (0.35.0): malý snímek 384 px AI ukáže, co je to za scénu, ale ne detail, o který
+ * ve hře jde (skóre, killfeed, míček, zaměřovač). Část rozpočtu proto jde na větší snímky přímo
+ * z okamžiků, které počítač našel ve zvuku (aiMoments) - tam se něco stalo.
+ */
+export const AI_FRAME_SHARP_SIDE = 768;
+export const AI_SHARP_BUDGET = 16;
+/** Největší ostrý snímek v base64 (server bere nejvýš 160 000 znaků na snímek). */
+export const AI_SHARP_MAX_CHARS = 150_000;
+
+/**
+ * Kde vzít ostré snímky: nejsilnější údery napříč klipy (aspoň síla 2), v každém klipu nejvýš
+ * `perClip` a aspoň 1,5 s od sebe. Snímek je kousek ZA úderem (0,12 s) - má ukázat, co se stalo.
+ */
+export function sharpFrameTimes(
+  clips: readonly { id: string; durationSeconds: number; peaks: readonly { t: number; strength: number }[] }[],
+  budget = AI_SHARP_BUDGET,
+  perClip = 4
+): { id: string; times: number[] }[] {
+  const all: { id: string; t: number; strength: number }[] = [];
+  for (const c of clips) {
+    const picked: number[] = [];
+    for (const p of [...c.peaks].filter((x) => x.strength >= 2).sort((a, b) => b.strength - a.strength || a.t - b.t)) {
+      if (picked.length >= perClip) break;
+      const t = Math.round(Math.min(Math.max(0, c.durationSeconds - 0.05), p.t + 0.12) * 100) / 100;
+      if (picked.some((x) => Math.abs(x - t) < 1.5)) continue;
+      picked.push(t);
+      all.push({ id: c.id, t, strength: p.strength });
+    }
+  }
+  // Rozpočet: napřed nejsilnější; při shodě střídavě po klipech (ať jeden hlasitý klip nesebere všechno).
+  const taken = new Map<string, number>();
+  const chosen: { id: string; t: number }[] = [];
+  const pool = [...all];
+  while (chosen.length < budget && pool.length > 0) {
+    pool.sort((a, b) => b.strength - a.strength || (taken.get(a.id) ?? 0) - (taken.get(b.id) ?? 0) || a.t - b.t);
+    const next = pool.shift()!;
+    chosen.push(next);
+    taken.set(next.id, (taken.get(next.id) ?? 0) + 1);
+  }
+  return clips.map((c) => ({ id: c.id, times: chosen.filter((x) => x.id === c.id).map((x) => x.t).sort((a, b) => a - b) })).filter((c) => c.times.length > 0);
+}
+
+/** Ostré snímky mezi rovnoměrné: malý snímek do 0,6 s od ostrého je zbytečný (ostrý ukáže totéž líp). */
+export function mergeFrames<T extends { t: number }>(uniform: readonly T[], sharp: readonly T[]): T[] {
+  return [...uniform.filter((u) => !sharp.some((s) => Math.abs(s.t - u.t) < 0.6)), ...sharp].sort((a, b) => a.t - b.t);
+}
 /** Tělo požadavku na Kine AI - server pustí 4,2 MB, rezerva na přepis. */
 export const AI_KINE_MAX_FRAME_CHARS = 3_300_000;
 

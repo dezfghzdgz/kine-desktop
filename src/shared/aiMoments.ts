@@ -12,7 +12,8 @@ import type { AiCutFx } from './aiEffects';
 
 /** Úder ve zvuku: čas (s) a síla 1-3 (3 = nejvýraznější v klipu). */
 export type AudioPeak = { t: number; strength: 1 | 2 | 3 };
-export type AudioMoments = { peaks: AudioPeak[]; quiet: { t0: number; t1: number }[] };
+/** `still` = úseky, kde se v obraze nic nehýbe (tabulka, menu, čekání) - z rozboru obrazu (stillRanges). */
+export type AudioMoments = { peaks: AudioPeak[]; quiet: { t0: number; t1: number }[]; still?: { t0: number; t1: number }[] };
 
 /** Vzorkovací frekvence, ve které se zvuk pro rozbor dekóduje (na údery bohatě stačí). */
 export const MOMENTS_SAMPLE_RATE = 8000;
@@ -81,8 +82,33 @@ export function audioMoments(samples: Float32Array, sampleRate = MOMENTS_SAMPLE_
     } else found.push({ i, rise: rise[i] });
   }
   // Síla podle odstupu od nejsilnějšího úderu v klipu: do 3 dB = výrazný (3), do 9 dB = střední (2).
-  const top = found.reduce((max, f) => Math.max(max, f.rise), 0);
+  // (Kraje klipu se do síly nepočítají - naskočení zvuku na začátku bývá nejhlasitější "úder" a ostatní by zastínilo.)
+  const edge = Math.round(0.35 / HOP_S);
+  const top = found.filter((f) => f.i >= edge && f.i <= n - edge).reduce((max, f) => Math.max(max, f.rise), 0);
   const peaks: AudioPeak[] = found.map((f) => ({ t: round2(f.i * HOP_S), strength: f.rise >= top - 3 ? 3 : f.rise >= top - 9 ? 2 : 1 }));
+  return { peaks: calmPeaks(peaks, n * HOP_S), quiet: quietRanges(db, loud, n) };
+}
+
+/**
+ * Úklid úderů podle skutečných klipů (19. 12.): ve 30 s klipu s hovorem našel rozbor 30
+ * "úderů" - každá slabika je pro něj skok hlasitosti. Proto:
+ *  - kraj klipu není úder (zvuk tam naskočí / utne se střihem, ne dějem),
+ *  - když je úderů víc než jeden za dvě vteřiny, je to řeč nebo rušná scéna: zůstanou jen
+ *    výrazné (síla 2-3), při hustém sledu i těch jen nejsilnější, a když nevyčnívá nic, tak nic -
+ *    radši žádný údaj než špatný.
+ */
+export function calmPeaks(peaks: AudioPeak[], durationSeconds: number): AudioPeak[] {
+  const inner = peaks.filter((p) => p.t >= 0.35 && p.t <= durationSeconds - 0.35);
+  if (inner.length <= durationSeconds / 2) return inner;
+  const clear = inner.filter((p) => p.strength >= 2);
+  if (clear.length <= durationSeconds / 3) return clear;
+  // Pořád hustě: jen ty nejvýraznější - a když je i těch moc (všechny "údery" jsou stejně silné,
+  // typicky plynulý hovor), nevyčnívá nic a AI se neřekne nic.
+  const strong = clear.filter((p) => p.strength === 3);
+  return strong.length <= durationSeconds / 3 ? strong : [];
+}
+
+function quietRanges(db: Float32Array, loud: number, n: number): { t0: number; t1: number }[] {
   // Ticho: souvislé úseky aspoň 25 dB pod běžnou hlasitostí klipu (nebo pod -55 dB).
   const quietBelow = Math.max(-55, loud - 25);
   const quiet: { t0: number; t1: number }[] = [];
@@ -95,7 +121,45 @@ export function audioMoments(samples: Float32Array, sampleRate = MOMENTS_SAMPLE_
       start = -1;
     }
   }
-  return { peaks, quiet };
+  return quiet;
+}
+
+/** Obraz pro rozbor pohybu: malý šedý snímek, pár snímků za vteřinu (hlavní proces ho dekóduje přes ffmpeg). */
+export const MOTION_W = 64;
+export const MOTION_H = 36;
+export const MOTION_FPS = 4;
+const STILL_MIN_S = 2.5;
+/** Průměrný rozdíl jasu mezi snímky (0-255), pod kterým se "nic nehýbe" (skutečný klip: čekání 0,1-0,8, hra 17-43). */
+const STILL_BELOW = 2;
+
+/**
+ * Kde se v obraze nic nehýbe: z malých šedých snímků za sebou (MOTION_W × MOTION_H, MOTION_FPS za
+ * vteřinu) spočítá průměrný rozdíl sousedních snímků a vrátí úseky aspoň 2,5 s, kde je skoro nulový.
+ * Podle skutečného herního klipu (19. 12.): 5 s tabulka, 14 s hra, 11 s čekání na ostatní - zvuk to
+ * nepozná (mluví se pořád), obraz ano.
+ */
+export function stillRanges(frames: Uint8Array, fps = MOTION_FPS, w = MOTION_W, h = MOTION_H): { t0: number; t1: number }[] {
+  const size = w * h;
+  const n = Math.floor(frames.length / size);
+  if (n < 2) return [];
+  const out: { t0: number; t1: number }[] = [];
+  let start = -1;
+  for (let i = 1; i <= n; i++) {
+    let moving = true;
+    if (i < n) {
+      let sum = 0;
+      const a = (i - 1) * size;
+      const b = i * size;
+      for (let k = 0; k < size; k++) sum += Math.abs(frames[b + k] - frames[a + k]);
+      moving = sum / size >= STILL_BELOW;
+    }
+    if (!moving && start < 0) start = i - 1;
+    else if (moving && start >= 0) {
+      if ((i - 1 - start) / fps >= STILL_MIN_S) out.push({ t0: round2(start / fps), t1: round2((i - 1) / fps) });
+      start = -1;
+    }
+  }
+  return out;
 }
 
 /** Nejvýš kolik úderů / tichých míst se AI napíše k jednomu klipu (nejsilnější mají přednost). */
@@ -108,18 +172,22 @@ export const MOMENTS_MAX_QUIET = 4;
  */
 export function momentsLine(m: AudioMoments | null | undefined, durationSeconds: number): { t0: number; t1: number; who: string; text: string } | null {
   if (!m || !(durationSeconds > 0)) return null;
-  const top = [...m.peaks].sort((a, b) => b.strength - a.strength || a.t - b.t).slice(0, MOMENTS_MAX_PEAKS).sort((a, b) => a.t - b.t);
+  // Slabé údery (síla 1) AI jen matou, když je jich hodně - do zadání jdou jen u klipu, kde je úderů pár.
+  const worth = m.peaks.length <= 6 ? m.peaks : m.peaks.filter((p) => p.strength >= 2);
+  const top = [...worth].sort((a, b) => b.strength - a.strength || a.t - b.t).slice(0, MOMENTS_MAX_PEAKS).sort((a, b) => a.t - b.t);
   const quiet = [...m.quiet].sort((a, b) => b.t1 - b.t0 - (a.t1 - a.t0)).slice(0, MOMENTS_MAX_QUIET).sort((a, b) => a.t0 - b.t0);
   const parts: string[] = [];
   if (top.length > 0) parts.push(`loud hits at ${top.map((p) => `${p.t}${p.strength === 3 ? ' (strong)' : ''}`).join(', ')}`);
   if (quiet.length > 0) parts.push(`quiet ${quiet.map((q) => `${q.t0}-${q.t1}`).join(', ')}`);
+  const still = [...(m.still ?? [])].sort((a, b) => b.t1 - b.t0 - (a.t1 - a.t0)).slice(0, MOMENTS_MAX_QUIET).sort((a, b) => a.t0 - b.t0);
+  if (still.length > 0) parts.push(`picture still ${still.map((q) => `${q.t0}-${q.t1}`).join(', ')}`);
   if (parts.length === 0) return null;
-  return { t0: 0, t1: round2(durationSeconds), who: 'audio', text: `(measured from the sound, exact seconds: ${parts.join('; ')})` };
+  return { t0: 0, t1: round2(durationSeconds), who: 'audio', text: `(measured from the sound and picture, exact seconds: ${parts.join('; ')})` };
 }
 
 /** Věta do zadání pro AI, co řádky "audio" znamenají (stejná je na serveru Kine). */
 export const MOMENTS_PROMPT =
-  'Lines from "audio" are measurements, not speech: exact times (seconds in the clip) of loud hits - shots, impacts, shouts, bass drops - and of quiet stretches. They are precise, unlike your own guess from frames or transcript: put sound effects, freezes, shakes and scene effects exactly on a hit time, start a cut shortly before the hit it is about, and leave quiet stretches out unless someone is talking there. When you get still frames, some of them are larger and taken right after a loud hit - look at those closely for what actually happened (score, kill feed, the ball, faces) before you decide.';
+  'Lines from "audio" are measurements, not speech: exact times (seconds in the clip) of loud hits - shots, impacts, shouts, bass drops - and of quiet stretches. They are precise, unlike your own guess from frames or transcript: put sound effects, freezes, shakes and scene effects exactly on a hit time, start a cut shortly before the hit it is about, and leave quiet stretches out unless someone is talking there. When you get still frames, some of them are larger and taken right after a loud hit - look at those closely for what actually happened (score, kill feed, the ball, faces) before you decide. "picture still" means nothing moves on screen in that stretch (a scoreboard, a menu, waiting for other players): the viewer sees a frozen picture there, so keep such a stretch only when what is said in it is clearly worth it - otherwise cut it out or keep just its best few seconds.';
 
 /**
  * Časy efektů z plánu AI na skutečné údery. `time` je čas v klipu, který AI myslela (už případně

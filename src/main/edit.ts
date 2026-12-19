@@ -252,14 +252,39 @@ export async function finalMix(input: string, output: string, o: FinalMixOptions
   return describe(output, o.durationSeconds);
 }
 
+/** Malé šedé snímky klipu za sebou (rozbor pohybu - aiMoments.stillRanges). Nejvýš 15 minut. */
+export function decodeGrayFrames(file: string, seconds: number, w: number, h: number, fps: number): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const length = Math.max(1, Math.min(900, seconds));
+    const child = spawnFfmpeg(['-hide_banner', '-nostdin', '-loglevel', 'error', '-t', length.toFixed(3), '-i', file, '-an', '-vf', `fps=${fps},scale=${w}:${h},format=gray`, '-f', 'rawvideo', 'pipe:1'], { low: true });
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const max = Math.ceil(length * fps + 4) * w * h;
+    child.stdout?.on('data', (d: Buffer) => {
+      size += d.length;
+      if (size <= max) chunks.push(d);
+    });
+    const timer = setTimeout(() => child.kill(), 120000);
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      const all = Buffer.concat(chunks);
+      resolve(new Uint8Array(all.buffer, all.byteOffset, all.length));
+    });
+  });
+}
+
 /**
  * Úsek písničky jako mono vzorky (pro rozbor rytmu): od `offset` nejvýš `seconds` vteřin.
  * Nejvýš 15 minut (víc sestřih nepotřebuje), jinak by vzorky zabraly zbytečně paměti.
  */
-export function decodeAudioMono(file: string, offset: number, seconds: number, sampleRate: number): Promise<Float32Array> {
+export function decodeAudioMono(file: string, offset: number, seconds: number, sampleRate: number, track: number | null = null): Promise<Float32Array> {
   return new Promise((resolve, reject) => {
     const length = Math.max(1, Math.min(900, seconds));
-    const child = spawn(ffmpegPath(), ['-hide_banner', '-nostdin', '-loglevel', 'error', '-ss', Math.max(0, offset).toFixed(3), '-t', length.toFixed(3), '-i', file, '-vn', '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1'], { windowsHide: true });
+    const child = spawn(ffmpegPath(), ['-hide_banner', '-nostdin', '-loglevel', 'error', '-ss', Math.max(0, offset).toFixed(3), '-t', length.toFixed(3), '-i', file, '-vn', ...(track !== null && track >= 0 ? ['-map', `0:a:${Math.floor(track)}`] : []), '-ac', '1', '-ar', String(sampleRate), '-f', 'f32le', 'pipe:1'], { windowsHide: true });
     const chunks: Buffer[] = [];
     let size = 0;
     const max = Math.ceil(length * sampleRate * 4) + 4096;

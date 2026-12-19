@@ -889,6 +889,22 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.35.3
+
+**AI sestřih podle prvního skutečného klipu** (30 s herního klipu: 5 s tabulka, 14 s hra,
+11 s čekání na ostatní, u toho se pořád mluví).
+
+- **Údery ze zvuku byly k ničemu:** ve smíchané stopě našel rozbor 30 "úderů" za 30 s - každá
+  slabika hovoru. Teď se hledají ve stopě hry, když ji klip má zvlášť (`decodeAudioMono(…, track)`),
+  kraje klipu se nepočítají a hustý sled se zredukuje na výrazné, nebo na nic (`calmPeaks`).
+  Na tom klipu: 30 -> 2. Slabé údery se AI říkají jen u klipu, kde je jich pár.
+- **Kde stojí obraz** (`stillRanges`, `decodeGrayFrames`): z malých šedých snímků (64×36, 4/s) se
+  pozná, kde se nic nehýbe. Na tom klipu přesně 1-5,5 s a 18,8-30,3 s. AI to dostane jako
+  "picture still …" s pokynem takový úsek nechat jen kvůli tomu, co se v něm říká (web 0173 totéž).
+  Rozbor 30 s klipu 1080p trvá tady ~5 s na dvou jádrech, běží s nízkou prioritou a jednou za klip.
+- Poznatek: u takového klipu je obsah v hovoru, ne v obraze ani ve zvuku hry - kvalita střihu tu
+  stojí hlavně na přepisu řeči.
+
 ## Novinky 0.35.2
 
 **Okénko aktualizace v barvách appky - tentokrát jen navíc.** Instalátor běží vždy se svým oknem

@@ -110,14 +110,14 @@ import { runTestDriver } from './testDriver';
 import { WinHelper } from './winHelper';
 import { ElevatedHotkeys } from './elevatedHotkeys';
 import { closeUpdateSplash, showUpdateSplash } from './updateSplash';
-import { MOMENTS_SAMPLE_RATE, audioMoments, momentsLine, snapFxToMoments, type AudioMoments } from '../shared/aiMoments';
+import { MOMENTS_SAMPLE_RATE, MOTION_FPS, MOTION_H, MOTION_W, audioMoments, momentsLine, snapFxToMoments, stillRanges, type AudioMoments } from '../shared/aiMoments';
 import { NativeLoopback, type AudioOutputDevice } from './audioLoopback';
 import { chatAppRunning, wantChatAudio } from '../shared/chatApps';
 import { AngleEditor, type AngleInfo } from './angleEditor';
 import { ANGLES_MAX, angleExportArgs, defaultRange, normalizeCuts, type AngleInput, type AngleProject } from '../shared/angles';
 import { ClipCompressor } from './compress';
 import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/compress';
-import { decodeAudioMono, exportSocial, extractFrame, finalMix, makeGif, makeThumbnail, mergeClips, renderCard, renderFreeze, trimClip } from './edit';
+import { decodeAudioMono, decodeGrayFrames, exportSocial, extractFrame, finalMix, makeGif, makeThumbnail, mergeClips, renderCard, renderFreeze, trimClip } from './edit';
 import { AI_MUSIC_EXTENSIONS, CLOUD_SOUND_TYPES, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitToBeats, musicSummary, sanitizeAiMusic, type AiMusic, type MusicInfo } from '../shared/aiMusic';
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
@@ -2570,11 +2570,15 @@ class KineApp {
     const cached = this.momentsCache.get(clip.id);
     if (cached && cached.size === clip.sizeBytes) return cached.moments;
     try {
-      const samples = await decodeAudioMono(clip.file, 0, Math.min(900, Math.max(1, clip.durationSeconds)), MOMENTS_SAMPLE_RATE);
+      // Údery se hledají ve zvuku HRY, když ho klip má zvlášť - ve smíchané stopě je za úder každá slabika hovoru.
+      const gameTrack = (clip.audioTracks ?? []).indexOf('game');
+      const samples = await decodeAudioMono(clip.file, 0, Math.min(900, Math.max(1, clip.durationSeconds)), MOMENTS_SAMPLE_RATE, gameTrack > 0 ? gameTrack : null);
       const moments = audioMoments(samples, MOMENTS_SAMPLE_RATE);
+      // Kde se v obraze nic nehýbe (tabulka, čekání) - zvuk to nepozná, když se u toho mluví.
+      moments.still = await decodeGrayFrames(clip.file, clip.durationSeconds, MOTION_W, MOTION_H, MOTION_FPS).then((f) => stillRanges(f), () => []);
       this.momentsCache.set(clip.id, { size: clip.sizeBytes, moments });
       if (this.momentsCache.size > 200) this.momentsCache.delete(this.momentsCache.keys().next().value as string);
-      log(`AI sestřih: zvuk ${basename(clip.file)} - ${moments.peaks.length} úderů, ${moments.quiet.length} tichých míst`);
+      log(`AI sestřih: zvuk ${basename(clip.file)} (${gameTrack > 0 ? 'stopa hry' : 'smíchaná stopa'}) - ${moments.peaks.length} úderů, ${moments.quiet.length} tichých míst, obraz stojí ${moments.still.reduce((n, r) => n + r.t1 - r.t0, 0).toFixed(0)} s z ${clip.durationSeconds.toFixed(0)}`);
       return moments;
     } catch (e) {
       log(`AI sestřih: rozbor zvuku ${basename(clip.file)} se nepovedl (${(e as Error).message})`);

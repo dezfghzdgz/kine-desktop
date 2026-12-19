@@ -45,15 +45,18 @@ test('dávka ran těsně po sobě je jeden okamžik; síla rozliší výrazné �
 
 test('řádek pro AI: přesné časy, nejvýš pár nejsilnějších, a zadání vysvětlí, co znamená', () => {
   const line = momentsLine({ peaks: [{ t: 3.42, strength: 3 }, { t: 7.9, strength: 1 }], quiet: [{ t0: 14, t1: 18.5 }] }, 22);
-  assert.deepEqual(line, { t0: 0, t1: 22, who: 'audio', text: '(measured from the sound, exact seconds: loud hits at 3.42 (strong), 7.9; quiet 14-18.5)' });
+  assert.deepEqual(line, { t0: 0, t1: 22, who: 'audio', text: '(measured from the sound and picture, exact seconds: loud hits at 3.42 (strong), 7.9; quiet 14-18.5)' });
   assert.equal(momentsLine({ peaks: [], quiet: [] }, 22), null);
   assert.equal(momentsLine(null, 22), null);
   const many = momentsLine({ peaks: Array.from({ length: 40 }, (_, i) => ({ t: i, strength: i % 5 === 0 ? 3 : 1 })), quiet: [] }, 60);
-  assert.equal(many.text.split('hits at ')[1].split(',').length, MOMENTS_MAX_PEAKS);
+  // Když je úderů hodně, slabé (síla 1) se AI neříkají - jen by ji mátly.
+  assert.equal(many.text.split('hits at ')[1].split(',').length, 8);
+  const strong = momentsLine({ peaks: Array.from({ length: 40 }, (_, i) => ({ t: i, strength: 3 })), quiet: [] }, 60);
+  assert.equal(strong.text.split('hits at ')[1].split(',').length, MOMENTS_MAX_PEAKS);
   assert.ok(many.text.includes('0 (strong)') && many.text.includes('35 (strong)'));
   const p = aiPrompt([{ id: 'a', title: 'Klip', game: null, durationSeconds: 22, lines: [], audio: line.text }], 30, 'čeština');
   assert.ok(p.system.includes(MOMENTS_PROMPT));
-  assert.match(p.user, /\[0-22\] audio: \(measured from the sound, exact seconds: loud hits at 3\.42 \(strong\)/);
+  assert.match(p.user, /\[0-22\] audio: \(measured from the sound and picture, exact seconds: loud hits at 3\.42 \(strong\)/);
 });
 
 test('efekty se přichytí na skutečný úder: blízký vždy, vzdálenější jen výrazný, jinak nic', () => {
@@ -93,4 +96,52 @@ test('ostré snímky: nejsilnější údery napříč klipy, kousek za úderem, 
   assert.deepEqual(sharpFrameTimes([{ id: 'x', durationSeconds: 10, peaks: [] }]), []);
   // Sloučení: malý snímek těsně u ostrého vypadne, pořadí podle času.
   assert.deepEqual(mergeFrames([{ t: 1 }, { t: 5 }, { t: 9 }], [{ t: 5.12, s: 1 }]), [{ t: 1 }, { t: 5.12, s: 1 }, { t: 9 }]);
+});
+
+// ---- 0.35.3: úklid úderů podle skutečného klipu (30 s klipu s hovorem dávalo 30 "úderů") ----
+test('kraj klipu není úder a hustý sled úderů (řeč) se zredukuje na výrazné', async () => {
+  const { calmPeaks } = await import('../dist/esm/aiMoments.js');
+  // Kraje pryč.
+  assert.deepEqual(calmPeaks([{ t: 0.1, strength: 3 }, { t: 5, strength: 1 }, { t: 29.9, strength: 3 }], 30), [{ t: 5, strength: 1 }]);
+  // Řídké údery zůstanou i slabé.
+  const sparse = [{ t: 3, strength: 1 }, { t: 9, strength: 2 }, { t: 20, strength: 1 }];
+  assert.deepEqual(calmPeaks(sparse, 30), sparse);
+  // Víc než jeden za dvě vteřiny = řeč / rušno: jen síla 2-3.
+  const dense = Array.from({ length: 28 }, (_, i) => ({ t: 1 + i, strength: i % 7 === 0 ? 3 : 1 }));
+  assert.deepEqual(calmPeaks(dense, 30).map((p) => p.t), [1, 8, 15, 22]);
+  // Hovor přes celý klip (slabiky jako samé "údery" podobné síly) nesmí dát úder za vteřinu.
+  const sr = SR;
+  const out = new Float32Array(20 * sr);
+  let s = 3;
+  const rnd = () => ((s = (s * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+  for (let i = 0; i < out.length; i++) {
+    const t = i / sr;
+    const syll = (t * 3.3) % 1 < 0.45 ? 0.25 + 0.1 * Math.sin(t * 1.7) : 0.01; // slabiky ~3 za vteřinu
+    out[i] = rnd() * syll;
+  }
+  const m = audioMoments(out, sr);
+  assert.ok(m.peaks.length <= 6, `z řeči ${m.peaks.length} úderů`);
+});
+
+// ---- 0.35.3: kde se v obraze nic nehýbe ----
+test('stojící obraz: úseky bez pohybu aspoň 2,5 s; krátké zastavení a pohyb ne; AI se to řekne', async () => {
+  const { stillRanges, momentsLine, MOTION_W, MOTION_H, MOTION_FPS, MOMENTS_PROMPT } = await import('../dist/esm/aiMoments.js');
+  const size = MOTION_W * MOTION_H;
+  // 0-5 s stojí, 5-12 s se hýbe, 12-13 s stojí (krátké - nepočítá se), 13-15 hýbe, 15-20 stojí.
+  const moving = (t) => (t >= 5 && t < 12) || (t >= 13 && t < 15);
+  const n = 20 * MOTION_FPS;
+  const frames = new Uint8Array(n * size);
+  let v = 100;
+  for (let i = 0; i < n; i++) {
+    if (moving(i / MOTION_FPS)) v = (v + 37) % 200;
+    frames.fill(v, i * size, (i + 1) * size);
+  }
+  const still = stillRanges(frames);
+  assert.equal(still.length, 2, JSON.stringify(still));
+  assert.ok(Math.abs(still[0].t0 - 0) < 0.3 && Math.abs(still[0].t1 - 4.75) < 0.5, JSON.stringify(still));
+  assert.ok(Math.abs(still[1].t0 - 14.75) < 0.5 && still[1].t1 >= 19.5, JSON.stringify(still));
+  assert.deepEqual(stillRanges(new Uint8Array(size)), []);
+  const line = momentsLine({ peaks: [], quiet: [], still }, 20);
+  assert.match(line.text, /picture still \d/);
+  assert.match(MOMENTS_PROMPT, /"picture still" means nothing moves on screen/);
 });

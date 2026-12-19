@@ -4,15 +4,16 @@ import { join } from 'node:path';
 import { log } from './log';
 
 /**
- * Okénko "Aktualizuje se…" v barvách appky místo šedého okna instalátoru (Windows).
+ * Okénko "Aktualizuje se…" v barvách appky při aktualizaci (Windows).
  *
- * Instalátor se při aktualizaci pustí potichu (bez svého okna "Installing, please wait…")
- * a appka se kvůli výměně souborů musí zavřít - proto okénko kreslí samostatný malý
- * PowerShell (WinForms), který appku přežije. Zavře se, jakmile se appka znovu spustí
- * (ta při startu zapíše soubor-značku), nejpozději za 150 s. Nic neinstaluje ani nemění.
+ * Instalátor běží SE SVÝM oknem jako vždycky ("Installing, please wait…") - to je jistota, která
+ * funguje. Tohle okénko je navíc: je větší, vždy navrchu a uprostřed obrazovky, takže šedé okno
+ * instalátoru zakryje. Když se neukáže (0.34.1 se hráči neukázalo), je vidět okno instalátoru
+ * a aktualizace proběhne stejně - nic se tím nemůže rozbít.
  *
- * Když okénko nejde ukázat (PowerShell v omezeném režimu - Smart App Control), appka to ví
- * předem a nechá instalátor běžet s jeho vlastním oknem jako dřív (main.ts).
+ * Kreslí ho samostatný malý PowerShell (WinForms), protože appka se kvůli výměně souborů zavře.
+ * Zavře se, jakmile instalátor zapíše výsledek (i neúspěch - jeho hláška pak nesmí zůstat schovaná),
+ * jakmile se appka znovu spustí (soubor-značka), nejpozději za 150 s. Nic neinstaluje ani nemění.
  */
 
 /** Skript okénka: jen ASCII, texty a barvu dostane v proměnných prostředí (jména s diakritikou projdou). */
@@ -28,53 +29,54 @@ try {
   $form.Text = [string]$env:KINE_SPLASH_TITLE
   $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
   $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
-  $form.ClientSize = New-Object System.Drawing.Size(440, 148)
+  $form.ClientSize = New-Object System.Drawing.Size(560, 230)
   $form.BackColor = [System.Drawing.Color]::FromArgb(13, 13, 17)
   $form.TopMost = $true
   $form.ShowInTaskbar = $true
 
   $stripe = New-Object System.Windows.Forms.Panel
-  $stripe.SetBounds(0, 0, 440, 3)
+  $stripe.SetBounds(0, 0, 560, 4)
   $stripe.BackColor = $brand
   $form.Controls.Add($stripe)
 
-  $left = 26
+  $left = 40
   try {
     if ($env:KINE_SPLASH_EXE -and (Test-Path -LiteralPath $env:KINE_SPLASH_EXE)) {
       $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($env:KINE_SPLASH_EXE)
       $pic = New-Object System.Windows.Forms.PictureBox
-      $pic.SetBounds(26, 30, 44, 44)
+      $pic.SetBounds(40, 52, 56, 56)
       $pic.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
       $pic.Image = $icon.ToBitmap()
       $form.Controls.Add($pic)
-      $left = 86
+      $left = 116
     }
   } catch {}
 
   $title = New-Object System.Windows.Forms.Label
   $title.Text = [string]$env:KINE_SPLASH_TITLE
   $title.ForeColor = [System.Drawing.Color]::FromArgb(242, 242, 240)
-  $title.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
-  $title.SetBounds($left, 26, 440 - $left - 20, 28)
+  $title.Font = New-Object System.Drawing.Font('Segoe UI', 15, [System.Drawing.FontStyle]::Bold)
+  $title.SetBounds($left, 48, 560 - $left - 30, 32)
   $form.Controls.Add($title)
 
   $text = New-Object System.Windows.Forms.Label
   $text.Text = [string]$env:KINE_SPLASH_TEXT
   $text.ForeColor = [System.Drawing.Color]::FromArgb(156, 156, 165)
-  $text.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
-  $text.SetBounds($left, 56, 440 - $left - 20, 44)
+  $text.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+  $text.SetBounds($left, 84, 560 - $left - 30, 50)
   $form.Controls.Add($text)
 
   $track = New-Object System.Windows.Forms.Panel
-  $track.SetBounds(26, 116, 388, 5)
+  $track.SetBounds(40, 176, 480, 6)
   $track.BackColor = [System.Drawing.Color]::FromArgb(38, 38, 46)
   $form.Controls.Add($track)
   $bar = New-Object System.Windows.Forms.Panel
-  $bar.SetBounds(-120, 0, 120, 5)
+  $bar.SetBounds(-140, 0, 140, 6)
   $bar.BackColor = $brand
   $track.Controls.Add($bar)
 
   $flag = [string]$env:KINE_SPLASH_FLAG
+  $result = [string]$env:KINE_SPLASH_RESULT
   $started = Get-Date
   $ticks = 0
   $timer = New-Object System.Windows.Forms.Timer
@@ -86,10 +88,17 @@ try {
     if ($script:ticks % 15 -eq 0) {
       $done = $false
       try { if ($flag -and (Test-Path -LiteralPath $flag)) { $done = $true } } catch {}
+      try { if ($result -and (Test-Path -LiteralPath $result)) { $done = $true } } catch {}
       if ($done -or ((Get-Date) - $started).TotalSeconds -gt 150) { $timer.Stop(); $form.Close() }
     }
   })
   $timer.Start()
+  # Proces spusteny "skryte" muze prvni zobrazeni okna ignorovat (Windows pouzije stav ze spusteni) -
+  # proto se okno ukaze, schova a ukaze znovu; druhe zobrazeni uz plati.
+  $form.Add_Shown({ $form.Activate() })
+  $form.Show()
+  $form.Hide()
+  $form.Show()
   [System.Windows.Forms.Application]::Run($form)
 } catch {
   exit 1
@@ -102,10 +111,10 @@ const files = (userDataDir: string) => {
 };
 
 /**
- * Ukáže okénko (samostatný proces, appku přežije). True = spuštěno; false = nešlo spustit
- * (pak má instalátor běžet se svým oknem).
+ * Ukáže okénko (samostatný proces, appku přežije). True = spuštěno; false = nešlo spustit.
+ * Instalátor běží se svým oknem tak jako tak.
  */
-export function showUpdateSplash(userDataDir: string, o: { title: string; text: string; color: string; exe: string }): boolean {
+export function showUpdateSplash(userDataDir: string, o: { title: string; text: string; color: string; exe: string; resultFile?: string | null }): boolean {
   if (process.platform !== 'win32') return false;
   try {
     const f = files(userDataDir);
@@ -116,7 +125,7 @@ export function showUpdateSplash(userDataDir: string, o: { title: string; text: 
       detached: true,
       windowsHide: true,
       stdio: 'ignore',
-      env: { ...process.env, KINE_SPLASH_TITLE: o.title.slice(0, 80), KINE_SPLASH_TEXT: o.text.slice(0, 200), KINE_SPLASH_COLOR: o.color, KINE_SPLASH_EXE: o.exe, KINE_SPLASH_FLAG: f.flag },
+      env: { ...process.env, KINE_SPLASH_TITLE: o.title.slice(0, 80), KINE_SPLASH_TEXT: o.text.slice(0, 200), KINE_SPLASH_COLOR: o.color, KINE_SPLASH_EXE: o.exe, KINE_SPLASH_FLAG: f.flag, KINE_SPLASH_RESULT: o.resultFile ?? '' },
     });
     child.on('error', (e) => log(`okénko aktualizace: ${e.message}`));
     child.unref();

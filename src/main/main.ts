@@ -98,6 +98,7 @@ import {
   downloadUpdateNow,
   initUpdater,
   installUpdateNow,
+  installerResultFile,
   onGameEnded as updaterGameEnded,
   onUpdateProgress,
   requireUpdateSoon,
@@ -6562,11 +6563,10 @@ class KineApp {
       await Promise.race([this.stopCapture('quit'), new Promise((r) => setTimeout(r, 6000))]).catch(() => undefined);
       this.toast.destroy();
     }, (version) => {
-      // Vlastní okénko jen tam, kde PowerShell smí kreslit okna (ne v omezeném režimu - Smart App Control).
+      // Vlastní okénko navíc přes okno instalátoru; v omezeném režimu PowerShellu (Smart App Control) se nezkouší.
       if (process.platform !== 'win32' || this.helper?.isBlocked()) return false;
       const st = this.settings.get();
-      const name = PRODUCT_NAMES[VARIANT];
-      return showUpdateSplash(app.getPath('userData'), { title: this.t('updateSplashTitle', { app: name }), text: this.t('updateSplashText', { version }), color: /^#[0-9a-f]{6}$/i.test(st.brandColor) ? st.brandColor : '#00c9a7', exe: process.execPath });
+      return showUpdateSplash(app.getPath('userData'), { title: this.t('updateSplashTitle', { app: PRODUCT_NAMES[VARIANT] }), text: this.t('updateSplashText', { version }), color: /^#[0-9a-f]{6}$/i.test(st.brandColor) ? st.brandColor : '#00c9a7', exe: process.execPath, resultFile: installerResultFile(VARIANT) });
     });
     // Instalace se nerozjela: okénko "Aktualizuje se" (jestli se ukázalo) zavřít hned.
     if (started !== 'started') closeUpdateSplash(app.getPath('userData'));

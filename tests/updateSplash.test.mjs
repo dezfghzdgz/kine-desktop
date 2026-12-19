@@ -12,6 +12,11 @@ test('skript okénka: ASCII, zavře se značkou i časem, nic nespouští', () =
   assert.match(SPLASH_SCRIPT, /^[\x09\x0a\x0d\x20-\x7e]*$/);
   assert.match(SPLASH_SCRIPT, /Test-Path -LiteralPath \$flag/);
   assert.match(SPLASH_SCRIPT, /TotalSeconds -gt 150/);
+  // Zavře se i ve chvíli, kdy instalátor zapíše výsledek (jeho případná hláška nesmí zůstat schovaná pod okénkem).
+  assert.match(SPLASH_SCRIPT, /Test-Path -LiteralPath \$result/);
+  // Je větší než okno instalátoru a ukáže se dvakrát (první zobrazení může Windows u skrytě spuštěného procesu ignorovat).
+  assert.match(SPLASH_SCRIPT, /Size\(560, 230\)/);
+  assert.match(SPLASH_SCRIPT, /\$form\.Show\(\)\s+\$form\.Hide\(\)\s+\$form\.Show\(\)/);
   assert.doesNotMatch(SPLASH_SCRIPT, /Start-Process|Invoke-Expression|Remove-Item|Set-Content|DownloadString|-Verb/i);
   const WIN = process.platform === 'win32';
   const ps = spawnSync(WIN ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', '1'], { encoding: 'utf8' });

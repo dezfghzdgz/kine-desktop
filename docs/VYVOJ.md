@@ -889,6 +889,25 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.35.2
+
+**Okénko aktualizace v barvách appky - tentokrát jen navíc.** Instalátor běží vždy se svým oknem
+(jistota). Vlastní okénko (`updateSplash.ts`: 560×230, vždy navrchu, uprostřed) se ukáže přes něj
+a zakryje ho; když se neukáže, je vidět okno instalátoru a nic se nerozbije. Zavře se, když
+instalátor zapíše výsledek (`installer-result.txt` - i při neúspěchu, ať jeho hláška nezůstane
+schovaná), když se appka znovu spustí, nejpozději za 150 s. Možná příčina, proč se v 0.34.1
+neukázalo: proces spuštěný skrytě může první zobrazení okna ignorovat - okno se proto ukáže,
+schová a ukáže znovu. **Na Windows neověřeno**; neúspěch = vypadá to jako dřív.
+
+## Novinky 0.35.1
+
+**Aktualizace zpátky s oknem instalátoru.** Tichý instalátor s vlastním okénkem z 0.34.1 se na
+Windows neosvědčil: okénko se neukázalo, chvíli nebylo nic vidět, hráč klikl na zástupce a Windows
+hlásil "Problem with Shortcut" (soubory appky se zrovna vyměňovaly). Aktualizace teď běží zase
+s oknem instalátoru ("Installing, please wait…"), které bylo spolehlivé. Appka při startu dál
+zapisuje značku, aby se případné okénko ze starší verze zavřelo. Poučení: věc, která běží jen na
+Windows a nejde tu spustit, nepouštět do vydání bez zkoušky na skutečném PC.
+
 ## Novinky 0.35.0
 
 **AI sestřih: ostré snímky z okamžiků ve zvuku.** Kine AI dostávala jen snímky 384 px rozmístěné

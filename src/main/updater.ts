@@ -327,14 +327,16 @@ export async function installUpdateNow(prepare: () => Promise<void>, splash?: (v
   if (!updater || progress.phase !== 'ready') return 'not-ready';
   const version = progress.version;
   await prepare().catch(() => undefined);
-  // Vlastní okénko v barvách appky (updateSplash.ts) + tichý instalátor; když okénko nejde, instalátor se svým oknem jako dřív.
-  let silent = false;
+  // Instalátor vždy se svým oknem (jistota). Vlastní okénko v barvách appky (updateSplash.ts) se
+  // ukáže navíc přes něj; když se neukáže, nic se neděje (0.34.1 jelo potichu jen s ním a neosvědčilo se).
+  const silent = false;
+  let own = false;
   try {
-    silent = !!version && !!splash?.(version);
+    own = !!version && !!splash?.(version);
   } catch {
-    silent = false;
+    own = false;
   }
-  log(`aktualizace ${version}: instaluje se hned (restart, ${silent ? 'vlastní okénko, instalátor potichu' : 'okénko instalátoru'})`);
+  log(`aktualizace ${version}: instaluje se hned (restart, okénko instalátoru${own ? ' + vlastní okénko' : ''})`);
   // Pokus si zapsat: po startu appka pozná, jestli aktualizace prošla (a když ne, proč).
   recordAttempt(version);
   // Instalátor chybí / nejde spustit: electron-updater to ohlásí hned (událost error) a appku nezavře.
@@ -402,6 +404,12 @@ function clearAttempt(): void {
  * Složka electron-updateru (%LOCALAPPDATA%\<appka>-updater) - sem zapisuje
  * instalátor installer-result.txt (build/installer.nsh).
  */
+/** Kam instalátor zapíše výsledek (build/installer.nsh); mimo Windows null. */
+export function installerResultFile(variant: Variant): string | null {
+  const dir = process.platform === 'win32' ? updaterCacheDir(variant) : null;
+  return dir ? join(dir, 'installer-result.txt') : null;
+}
+
 function updaterCacheDir(variant: Variant): string | null {
   const base = process.env.LOCALAPPDATA;
   if (!base) return null;

@@ -331,6 +331,42 @@ export function aiInstructionsOf(value: unknown): string {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f]/g, ' ').replace(/`{3,}/g, "'").replace(/\s+/g, ' ').trim().slice(0, AI_MAX_INSTRUCTIONS) : '';
 }
 
+/** Nejdelší přání "co změnit" u úpravy hotového plánu. */
+export const AI_REVISE_MAX_NOTE = 600;
+
+/**
+ * Zadání pro úpravu hotového plánu ("Upravit s AI"): AI dostane současný plán střihů a jednu větu,
+ * co změnit - a má vrátit celý plán znovu, jinak beze změny. Jde to stejnou cestou jako přání hráče
+ * (všechny AI ho berou jako nejdůležitější vstup), takže to umí Kine AI i vlastní AI bez změny serveru.
+ * Klipy se číslují stejně jako v zadání (pořadí `clipIds`, od 1). Vejde se do AI_MAX_INSTRUCTIONS.
+ */
+export function aiReviseBrief(brief: string, cuts: readonly ({ clip: string; start: number; end: number; text?: string } & AiCutFx)[], clipIds: readonly string[], note: string): string {
+  const wish = aiInstructionsOf(note).slice(0, AI_REVISE_MAX_NOTE);
+  if (!wish || cuts.length === 0) return aiInstructionsOf(brief);
+  const lines = cuts.map((cut, i) => {
+    const fx = sanitizeCutFx(cut);
+    const bits: string[] = [];
+    if (fx.speed && fx.speed !== 1) bits.push(`speed ${fx.speed}`);
+    if (fx.zoom) bits.push(`zoom ${fx.zoom}`);
+    if (fx.filter) bits.push(`filter ${fx.filter}`);
+    if (fx.transition) bits.push(`transition ${fx.transition}`);
+    if (fx.shake) bits.push('shake');
+    if (fx.sfx) bits.push(`sfx ${fx.sfx}@${fx.sfxAt ?? 0}`);
+    if (fx.freeze) bits.push(`freeze@${fx.freeze.at}`);
+    if (fx.scene?.length) bits.push(`scene ${fx.scene.map((sc) => `${sc.kind}@${sc.at}`).join('+')}`);
+    if (fx.card) bits.push('card');
+    if (cut.text) bits.push(`text "${String(cut.text).replace(/["\s]+/g, ' ').trim().slice(0, 40)}"`);
+    return `${i + 1}) clip ${clipIds.indexOf(cut.clip) + 1} ${round2(cut.start)}-${round2(cut.end)}${bits.length ? ` [${bits.join(', ')}]` : ''}`;
+  });
+  const head = `THIS IS A REVISION of an edit the creator already has. Requested change: ${wish} - Return the complete plan again. Keep every cut, its order, times and effects exactly as listed below, and change only what the requested change needs. Current plan (cut number, clip number, start-end in seconds of that clip, effects): `;
+  const tail = aiInstructionsOf(brief);
+  const original = tail ? ` Original wishes for the video (still valid unless the change says otherwise): ${tail}` : '';
+  const room = AI_MAX_INSTRUCTIONS - head.length - 40;
+  let plan = lines.join('; ');
+  if (plan.length > room) plan = `${plan.slice(0, room - 20)}… (more cuts follow)`;
+  return `${head}${plan}.${original}`.slice(0, AI_MAX_INSTRUCTIONS);
+}
+
 /** Odpověď AI -> objekt: vezme první blok {...} (AI občas přidá větu okolo nebo ```json). */
 export function parseAiAnswer(text: string): unknown {
   const s = String(text ?? '');
@@ -654,10 +690,14 @@ export function dedupeCuts<C extends { clip: string; start: number; end: number 
   return kept.length > 0 ? kept : [...cuts];
 }
 
+/** O kolik dřív než reakce (smích, křik) zazní zvukový efekt - událost reakci předchází. */
+export const SFX_BEFORE_REACTION = 0.4;
+
 /**
  * Efekty na správný okamžik: AI vidí jen snímek za vteřinu (nebo míň), takže čas zvuku, zastavení
  * a efektu ve scéně bývá o vteřinu dvě vedle. Když je do `window` s poblíž skutečná zvuková událost
  * (smích, křik, střelba, výbuch - z titulků klipu), čas se na ni přichytí. Bez událostí beze změny.
+ * Zvukový efekt se na reakci (smích, křik) nepřichytává - viz níže.
  */
 export function snapFxToEvents<C extends { start: number; end: number } & AiCutFx>(cut: C, events: readonly { t0: number; t1: number }[], window = 2.5): C {
   const inside = events.filter((e) => e.t0 >= cut.start - 0.2 && e.t0 <= cut.end);
@@ -669,7 +709,22 @@ export function snapFxToEvents<C extends { start: number; end: number } & AiCutF
     return best === null ? at : round2(Math.max(0, Math.min(cut.end - cut.start, best - cut.start - lead)));
   };
   const out: C = { ...cut };
-  if (out.sfx && out.sfxAt !== undefined && out.sfxAt > 0) out.sfxAt = snap(out.sfxAt);
+  // Zvuk patří na to, co se stalo, ne na reakci: smích a křik přijdou až PO události. Dřív se zvuk
+  // přichytil na začátek smíchu a hrál opožděně - teď se u reakce dá kousek před ni (a jen když ho
+  // AI dala až do reakce); na výstřel / výbuch se přichytává přesně jako dřív.
+  if (out.sfx && out.sfxAt !== undefined && out.sfxAt > 0) {
+    const t = cut.start + out.sfxAt;
+    const kindOf = (e: { t0: number; t1: number }) => (e as { kind?: string }).kind;
+    const hits = inside.filter((e) => kindOf(e) === 'gunfire' || kindOf(e) === 'explosion');
+    const reactions = inside.filter((e) => kindOf(e) !== 'gunfire' && kindOf(e) !== 'explosion');
+    let hit: number | null = null;
+    for (const e of hits) if (Math.abs(e.t0 - t) <= window && (hit === null || Math.abs(e.t0 - t) < Math.abs(hit - t))) hit = e.t0;
+    if (hit !== null) out.sfxAt = round2(Math.max(0, Math.min(cut.end - cut.start, hit - cut.start)));
+    else {
+      const late = reactions.filter((e) => t >= e.t0 - 0.1 && t <= e.t0 + window).sort((x, y) => y.t0 - x.t0)[0];
+      if (late) out.sfxAt = round2(Math.max(0, late.t0 - SFX_BEFORE_REACTION - cut.start));
+    }
+  }
   // Zastavení těsně před reakcí (ať je vidět, co ji vyvolalo), efekt ve scéně na ni.
   if (out.freeze) out.freeze = { ...out.freeze, at: snap(out.freeze.at, 0.15) };
   if (out.scene) out.scene = out.scene.map((sc) => (sc.kind === 'lines' ? sc : { ...sc, at: snap(sc.at) }));

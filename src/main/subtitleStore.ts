@@ -65,6 +65,11 @@ export class SubtitleStore {
     return this.read(clipId)?.doc ?? null;
   }
 
+  /** Otisky hlasů mluvčích klipu (id mluvčího -> otisk); bez titulků prázdné. */
+  prints(clipId: string): Record<string, number[]> {
+    return this.read(clipId)?.voiceprints ?? {};
+  }
+
   /** Nově rozpoznané titulky (s otisky hlasů) - přepíšou, co u klipu bylo. */
   put(clipId: string, doc: SubtitleDoc, voiceprints: Record<string, number[]> = {}): SubtitleDoc | null {
     const file = this.file(clipId);

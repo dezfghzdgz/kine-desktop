@@ -122,12 +122,12 @@ import { AI_MUSIC_EXTENSIONS, CLOUD_SOUND_TYPES, MUSIC_SAMPLE_RATE, accentDrop, 
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
 import { SubtitleStore } from './subtitleStore';
-import { AI_FRAME_SHARP_SIDE, AI_SHARP_BUDGET, AI_SHARP_MAX_CHARS, mergeFrames, sharpFrameTimes, dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
+import { AI_FRAME_SHARP_SIDE, AI_SHARP_BUDGET, AI_SHARP_MAX_CHARS, mergeFrames, sharpFrameTimes, dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, aiReviseBrief, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, aiEndpoints, aiJudgePrompt, aiModelsFrom, aiModelsHeaders, aiProviderAnswer, aiProviderOf, aiProviderRequest, aiWatchPrompt, sanitizeAiRef, type AiModelInfo, type AiPart, type AiProviderId, type AiRef, type AiThinking } from '../shared/aiProviders';
 import { AI_XFADE, aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx, soloTransition, xfadeSeconds, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart, type AiSceneFx } from '../shared/aiEffects';
 import { PRO_MAX_CHUNK_BYTES, PRO_PROXY, PRO_PROXY_SMALL, buildProSubtitleDoc, mergeProWatch, proChunks, proWatchFrom, type ProSpeaker, type ProWatch } from '../shared/kinePro';
-import { DEFAULT_SUB_STYLE, SUB_ENGINE, SUB_ENGINE_ACCURATE, SUB_ENGINE_GEMINI, buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subtitlesOutdated, type SubtitleDoc } from '../shared/subtitles';
+import { DEFAULT_SUB_STYLE, SUB_ENGINE, SUB_ENGINE_ACCURATE, SUB_ENGINE_GEMINI, buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subtitlesOutdated, unifyVoiceColors, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
 import { LIVE_QUALITIES, cleanLiveError, liveElapsed, liveErrorTextKey, looksLikeLiveThumbnail } from '../shared/live';
 import { GIF_MAX_SECONDS, OVERLAY_MAX, SOCIAL_CORNERS, choiceSources, defaultSocialCorner, normalizeOverlays, normalizeSpeed, shiftMarkers, type AudioChoice, type CameraBake, type FrameBake, type OverlayItem, type PipBake, type SocialCorner, type SocialTarget, type TextPosition, importPlan } from './editPlan';
@@ -4294,7 +4294,7 @@ class KineApp {
    * najednou), jinak plán bez AI podle řeči. Přání hráče ("Popiš, jaké video chceš") dostane každá AI.
    */
   async aiPlan(ids: string[], opts: unknown): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> {
-    const o = (opts && typeof opts === 'object' ? opts : {}) as { skipSpeech?: unknown; music?: unknown };
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { skipSpeech?: unknown; music?: unknown; revise?: unknown };
     const s = this.settings.get();
     // Hudba (vlastní soubor hráče): rozbor rytmu v počítači dřív, než se cokoli pošle - ať chyba se souborem přijde hned.
     const music = sanitizeAiMusic(o.music);
@@ -4316,7 +4316,12 @@ class KineApp {
     // S hudbou je video dlouhé jako úsek písničky (nejvýš zvolená délka).
     const target = musicInfo ? Math.max(5, Math.round(musicInfo.durationSeconds)) : aiTargetOf(s.aiTargetSeconds);
     const musicText = musicInfo ? musicSummary(musicInfo, musicInfo.durationSeconds) : '';
-    const instructions = aiInstructionsOf(s.aiInstructions);
+    // "Upravit s AI": současný plán + co změnit jde AI jako přání (viz aiReviseBrief) - jinak beze změny.
+    const rev = o.revise && typeof o.revise === 'object' ? (o.revise as { note?: unknown; cuts?: unknown }) : null;
+    const revCuts = rev && Array.isArray(rev.cuts) ? (rev.cuts as { clip: string; start: number; end: number }[]).filter((c) => c && typeof c.clip === 'string' && Number.isFinite(c.start) && Number.isFinite(c.end) && ids.includes(c.clip)).slice(0, 80) : [];
+    const revising = !!rev && typeof rev.note === 'string' && rev.note.trim() !== '' && revCuts.length > 0;
+    const instructions = revising ? aiReviseBrief(s.aiInstructions, revCuts, infos.map((c) => c.id), String(rev!.note)) : aiInstructionsOf(s.aiInstructions);
+    if (revising) log(`AI sestřih: úprava hotového plánu (${revCuts.length} střihů) podle přání hráče`);
     const title = this.aiDefaultTitle(infos);
     const clips = infos.map((c) => ({ id: c.id, title: c.title, durationSeconds: c.durationSeconds }));
     // Po plánu (od kohokoli): střihy přesně na doby, drop zvýraznit, hudbu uložit k plánu.
@@ -4893,6 +4898,12 @@ class KineApp {
     try {
       const parts: { file: string; durationSeconds: number; xfade?: { kind: string; seconds: number } | null }[] = [];
       let burnedAny = sources.some((c) => c.subsBurned === true);
+      // Titulky klipů se stejnou barvou pro stejného člověka přes celý sestřih (hlasy se párují podle otisků).
+      const subDocs = new Map<string, SubtitleDoc>();
+      if (o.subtitles !== false) {
+        const withDocs = sources.filter((c) => !c.subsBurned).map((c) => ({ id: c.id, doc: this.subs.get(c.id), prints: this.subs.prints(c.id) })).filter((e): e is { id: string; doc: SubtitleDoc; prints: Record<string, number[]> } => !!e.doc);
+        unifyVoiceColors(withDocs).forEach((doc, k) => subDocs.set(withDocs[k].id, doc));
+      }
       let result: Awaited<ReturnType<typeof trimClip>> | null = null;
       const sfxEvents: { source: string; at: number }[] = [];
       // Co se má stát po střizích: zvuky / hudba = ještě jeden průchod (obraz se jen kopíruje).
@@ -4949,7 +4960,7 @@ class KineApp {
         const { speed: _speed, text: _text, sfx: _sfx, sfxAt: _sfxAt, scene: _scene, freeze: _freeze, card: _card, ...look } = fx;
         if (xfade) look.transition = undefined;
         // Klip, který už titulky v obraze má, je podruhé nedostane.
-        const doc = o.subtitles !== false && !clip.subsBurned ? this.subs.get(clip.id) : null;
+        const doc = o.subtitles !== false && !clip.subsBurned ? (subDocs.get(clip.id) ?? null) : null;
         const ranges: { start: number; end: number }[] = freeze
           ? [{ start: cut.start, end: cut.start + freeze.at }, { start: cut.start + freeze.at, end }]
           : [{ start: cut.start, end }];

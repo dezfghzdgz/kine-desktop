@@ -1765,3 +1765,7 @@ button.icon-btn.danger:hover:not(:disabled) { background-color: rgba(255, 107, 1
 .check-item.bad svg, .check-item.warn svg { color: var(--warn); }
 .check-item.bad .check-detail { color: var(--warn); }
 @media (max-width: 620px) { .wizard-mode-grid { grid-template-columns: 1fr; } }
+
+/* AI sestřih: úprava hotového plánu slovy. */
+.ai-revise { display: flex; flex-direction: column; gap: 4px; }
+.ai-revise-input { flex: 1; min-width: 0; }

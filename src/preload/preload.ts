@@ -104,7 +104,7 @@ const kine = {
   subsCancel: (): Promise<void> => ipcRenderer.invoke('subs:cancel'),
   onSubsProgress: (cb: (p: { id: string; percent: number }) => void) => on<{ id: string; percent: number }>('subs:progress', cb),
   // AI sestřih: plán střihů z přepisu a jeho vyrenderování (průběh renderu jako onTrimProgress s id "ai").
-  aiPlan: (ids: string[], opts: { skipSpeech?: boolean; music?: AiMusic | null }): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> => ipcRenderer.invoke('ai:plan', ids, opts),
+  aiPlan: (ids: string[], opts: { skipSpeech?: boolean; music?: AiMusic | null; revise?: { note: string; cuts: unknown[] } }): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> => ipcRenderer.invoke('ai:plan', ids, opts),
   aiPreview: (ids: string[]): Promise<string> => ipcRenderer.invoke('ai:preview', ids),
   aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array> }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
   aiPickMusic: (): Promise<{ file: string; name: string; durationSeconds: number | null } | null> => ipcRenderer.invoke('ai:pickMusic'),

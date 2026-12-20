@@ -889,6 +889,25 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.35.6
+
+Podle prvního AI sestřihu, který hráč poslal (2 min, 1080p):
+
+- **Barvy titulků podle lidí přes celý sestřih.** Hlasy se rozpoznávají u každého klipu zvlášť,
+  takže "Hlas 1" byl v každém klipu někdo jiný a barvy skákaly. Před sestřihem se teď hlasy klipů
+  spárují podle otisků (`unifyVoiceColors`, shared/subtitles.ts) a stejný člověk má jednu barvu.
+  Kdo zrovna mluví, se tím nezpřesní - jen přestane barva měnit majitele mezi klipy.
+- **Zvukové efekty nejdou na smích.** `snapFxToEvents` přichytával zvuk až 2,5 s na začátek smíchu
+  nebo křiku - ten ale přichází až po události, takže zvuk hrál pozdě. Teď: na výstřel / výbuch
+  přesně, u reakce 0,4 s před ni (jen když ho AI dala až do reakce), jinak zůstane, kde ho AI dala.
+- **Popisy zvuků věcně:** "smích", "křik", "nesrozumitelné hlasy" (dřív "smích až k slzám",
+  "hádka slepic"…).
+- Web 0174: zadání pro AI - zvuk na událost, ne na reakci; aspoň jeden obrazový efekt na 20-30 s.
+- **Upravit s AI** u hotového plánu (před vytvořením videa i po něm přes "Upravit a vytvořit znovu"):
+  hráč napíše, co změnit, AI dostane současné střihy (`aiReviseBrief`, shared/aiEdit.ts) a vrátí
+  stejný plán s tou změnou. Jde to cestou přání hráče, takže bez změny serveru a i s vlastní AI.
+  Přehrání celého sestřihu před renderem tu bylo už dřív - tlačítko je teď výraznější.
+
 ## Novinky 0.35.5
 
 **Kolik nahrávání bere hře - změřeno s hráčem** (grafika AMD, monitor 1440p, kóduje grafika):

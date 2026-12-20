@@ -516,3 +516,45 @@ export function matchVoices(centroids: readonly (readonly number[])[], profiles:
   }
   return out;
 }
+
+/**
+ * Stejný člověk = stejná barva přes víc klipů (AI sestřih). Hlasy se rozpoznávají u každého klipu
+ * zvlášť, takže "Hlas 1" v jednom klipu bývá někdo jiný než "Hlas 1" v dalším a barvy titulků pak
+ * v sestřihu skáčou. Tady se hlasy klipů spárují podle otisků (kosinová podobnost aspoň `threshold`)
+ * a každý dostane jednu barvu na celý sestřih. Mluvčí s uloženým profilem (pojmenovaný hlas) si
+ * barvu nechává, "já" a hlášky taky; hlas bez otisku zůstane, jak byl. Dokumenty se nemění - vrací kopie.
+ */
+export function unifyVoiceColors(entries: readonly { doc: SubtitleDoc; prints: Record<string, readonly number[]> }[], threshold = 0.42): SubtitleDoc[] {
+  const voices: { sum: number[]; color: string }[] = [];
+  // Barvy 0 (já), 8 (hlášky) a 9 (ostatní) jsou obsazené.
+  const nextColor = () => speakerColor(1 + (voices.length % 7));
+  return entries.map(({ doc, prints }) => {
+    const taken = new Set<number>();
+    const speakers = doc.speakers.map((sp) => {
+      const print = prints[sp.id];
+      if (sp.id === SUB_ME || sp.id === SUB_FX || sp.id === SUB_OTHERS || !Array.isArray(print) || print.length === 0) return sp;
+      let best = -1;
+      let bestSim = threshold;
+      voices.forEach((v, i) => {
+        if (taken.has(i) || v.sum.length !== print.length) return;
+        const sim = cosine(v.sum, print);
+        if (sim >= bestSim) {
+          best = i;
+          bestSim = sim;
+        }
+      });
+      if (best < 0) {
+        voices.push({ sum: [...print], color: sp.voice ? sp.color : nextColor() });
+        best = voices.length - 1;
+      } else {
+        const v = voices[best];
+        for (let k = 0; k < v.sum.length; k++) v.sum[k] += print[k];
+        // Pojmenovaný hlas určuje barvu i klipům, kde ho appka nepoznala.
+        if (sp.voice) v.color = sp.color;
+      }
+      taken.add(best);
+      return sp.voice ? sp : { ...sp, color: voices[best].color };
+    });
+    return { ...doc, speakers };
+  });
+}

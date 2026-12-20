@@ -1704,4 +1704,7 @@ export const cs: Record<Key, string> = {
   updateSplashText: "Instaluje se verze {version}. Appka se za chvilku sama znovu spustí.",
   aiProFallback: "Kine AI Pro nezhlédla {count} z {total} klipů (poskytovatel AI je přetížený nebo mu došel limit). Ty se střihly podle snímků a zvuku.",
   fpsCostHint: "Každý nahraný snímek hru něco stojí, i když kóduje grafika: 60 fps bere asi třikrát víc než 30. Když ti hra při nahrávání ztrácí snímky, zkus 45 nebo 30.",
+  aiRevise: "Upravit s AI",
+  aiRevisePlaceholder: "Co změnit? např. „vyhoď druhý střih a na poslední dej přiblížení“",
+  aiReviseHint: "AI nechá tenhle plán a změní jen to, co řekneš (počítá se do jejího limitu). Nejdřív si ho přehraj, pak napiš, co opravit - nic se nerenderuje, dokud neklikneš na Vytvořit video.",
 };

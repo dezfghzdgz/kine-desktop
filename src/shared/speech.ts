@@ -199,52 +199,21 @@ export function splitLongSegment(seg: { t0: number; t1: number; text: string }, 
 }
 
 /**
- * Hlášky místo titulků tam, kde je slyšet hlas, ale není mu rozumět. Podle toho, co to je:
+ * Popis místo titulků tam, kde je slyšet hlas, ale není mu rozumět - věcně, co tam je (hráč nechtěl
+ * "smích až k slzám" u lehkého zasmání ani vtipné hlášky). Podle toho, co to je:
  * `laugh` smích, `shout` křik a řev, `voices` řeč, ze které nevyšlo ani slovo (lidi přes sebe,
  * mumlání). Podle jazyka řeči; co tu není, vezme angličtinu.
  */
 export type FunnyKind = 'laugh' | 'shout' | 'voices';
 export const FUNNY_SOUNDS: Record<string, Record<FunnyKind, readonly string[]>> = {
-  cs: {
-    laugh: ['smích', 'výbuch smíchu', 'chechot', 'záchvat smíchu', 'smích až k slzám'],
-    shout: ['řev opic', 'bojový pokřik', 'nesrozumitelný řev', 'zvuky džungle', 'chaos'],
-    voices: ['všichni naráz', 'hádka slepic', 'tohle nikdo nerozluští', 'kolektivní zmatek', 'někdo něco řekl'],
-  },
-  sk: {
-    laugh: ['smiech', 'výbuch smiechu', 'rehot', 'záchvat smiechu', 'smiech až k slzám'],
-    shout: ['rev opíc', 'bojový pokrik', 'nezrozumiteľný rev', 'zvuky džungle', 'chaos'],
-    voices: ['všetci naraz', 'hádka sliepok', 'toto nikto nerozlúšti', 'kolektívny zmätok', 'niekto niečo povedal'],
-  },
-  en: {
-    laugh: ['laughter', 'burst of laughter', 'cackling', 'laughing fit', 'crying with laughter'],
-    shout: ['monkey noises', 'battle cry', 'unintelligible screaming', 'jungle sounds', 'chaos'],
-    voices: ['everyone at once', 'chicken argument', 'nobody will ever decode this', 'collective confusion', 'someone said something'],
-  },
-  de: {
-    laugh: ['Gelächter', 'Lachanfall', 'Gekicher', 'schallendes Lachen', 'Tränen vor Lachen'],
-    shout: ['Affengebrüll', 'Schlachtruf', 'unverständliches Geschrei', 'Dschungelgeräusche', 'Chaos'],
-    voices: ['alle gleichzeitig', 'Hühnerstreit', 'das entziffert niemand', 'kollektive Verwirrung', 'jemand hat etwas gesagt'],
-  },
-  pl: {
-    laugh: ['śmiech', 'wybuch śmiechu', 'rechot', 'atak śmiechu', 'śmiech do łez'],
-    shout: ['ryk małp', 'okrzyk bojowy', 'niezrozumiały wrzask', 'odgłosy dżungli', 'chaos'],
-    voices: ['wszyscy naraz', 'kłótnia kur', 'tego nikt nie rozszyfruje', 'zbiorowe zamieszanie', 'ktoś coś powiedział'],
-  },
-  es: {
-    laugh: ['risas', 'carcajadas', 'ataque de risa', 'risa floja', 'llorando de risa'],
-    shout: ['gritos de monos', 'grito de guerra', 'gritos incomprensibles', 'sonidos de la selva', 'caos'],
-    voices: ['todos a la vez', 'pelea de gallinas', 'esto no lo descifra nadie', 'confusión colectiva', 'alguien dijo algo'],
-  },
-  fr: {
-    laugh: ['rires', 'éclat de rire', 'fou rire', 'gloussements', 'mort de rire'],
-    shout: ['cris de singes', 'cri de guerre', 'hurlements incompréhensibles', 'bruits de jungle', 'chaos'],
-    voices: ['tout le monde en même temps', 'dispute de poules', 'personne ne déchiffrera ça', 'confusion collective', 'quelqu’un a dit quelque chose'],
-  },
-  uk: {
-    laugh: ['сміх', 'вибух сміху', 'регіт', 'напад сміху', 'сміх до сліз'],
-    shout: ['рев мавп', 'бойовий клич', 'нерозбірливий крик', 'звуки джунглів', 'хаос'],
-    voices: ['усі одночасно', 'сварка курей', 'цього ніхто не розшифрує', 'колективне сум’яття', 'хтось щось сказав'],
-  },
+  cs: { laugh: ['smích'], shout: ['křik'], voices: ['nesrozumitelné hlasy'] },
+  sk: { laugh: ['smiech'], shout: ['krik'], voices: ['nezrozumiteľné hlasy'] },
+  en: { laugh: ['laughter'], shout: ['shouting'], voices: ['indistinct voices'] },
+  de: { laugh: ['Lachen'], shout: ['Geschrei'], voices: ['undeutliche Stimmen'] },
+  pl: { laugh: ['śmiech'], shout: ['krzyk'], voices: ['niewyraźne głosy'] },
+  es: { laugh: ['risas'], shout: ['gritos'], voices: ['voces ininteligibles'] },
+  fr: { laugh: ['rires'], shout: ['cris'], voices: ['voix indistinctes'] },
+  uk: { laugh: ['сміх'], shout: ['крик'], voices: ['нерозбірливі голоси'] },
 };
 export function funnySound(language: string, kind: FunnyKind, n: number): string {
   const list = (FUNNY_SOUNDS[language] ?? FUNNY_SOUNDS.en)[kind];

@@ -18,7 +18,7 @@
 import type { Clip, Settings } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import type { SpeechStatus } from '../shared/speech';
-import { AI_FEEDBACK_REASONS, AI_MAX_CLIPS, AI_MAX_INSTRUCTIONS, AI_MIN_PLAN_CUT_SECONDS, AI_TARGETS, AI_TARGET_MAX, AI_TARGET_MIN, aiTargetOf, planSeconds, sanitizeAiPlan, type AiCut, type AiFeedback, type AiFeedbackReason, type AiPlan } from '../shared/aiEdit';
+import { AI_FEEDBACK_REASONS, AI_MAX_CLIPS, AI_MAX_INSTRUCTIONS, AI_REVISE_MAX_NOTE, AI_MIN_PLAN_CUT_SECONDS, AI_TARGETS, AI_TARGET_MAX, AI_TARGET_MIN, aiTargetOf, planSeconds, sanitizeAiPlan, type AiCut, type AiFeedback, type AiFeedbackReason, type AiPlan } from '../shared/aiEdit';
 import { SUB_MAX_TEXT, activeLines, displayText, type SubtitleDoc } from '../shared/subtitles';
 import { clear, errorText, fileUrl, formatDate, formatDuration, h } from './ui';
 import { icon } from './icons';
@@ -34,7 +34,7 @@ type KeyStatus = { hasKey: boolean; canStore: boolean; watermark?: boolean; keys
 type ModelList = { ok: true; models: AiModelInfo[] } | { ok: false; error: string };
 
 export type AiEditApi = {
-  plan: (ids: string[], opts: { skipSpeech?: boolean; music?: AiMusic | null }) => Promise<PlanResult>;
+  plan: (ids: string[], opts: { skipSpeech?: boolean; music?: AiMusic | null; revise?: { note: string; cuts: AiCut[] } }) => Promise<PlanResult>;
   preview: (ids: string[]) => Promise<string>;
   render: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array> }) => Promise<Clip>;
   /** Hudba do sestřihu: výběr souboru (dialog v hlavním procesu). */
@@ -353,7 +353,7 @@ export function openAiEdit(deps: {
     );
   }
 
-  async function makePlan(skipSpeech = false): Promise<void> {
+  async function makePlan(skipSpeech = false, revise?: { note: string; cuts: AiCut[] }): Promise<void> {
     stopPreview?.();
     state = 'working';
     error = '';
@@ -361,7 +361,7 @@ export function openAiEdit(deps: {
     box.classList.remove('ai-downloading');
     render();
     try {
-      result = await api.plan(ids, { skipSpeech, music });
+      result = await api.plan(ids, { skipSpeech, music, ...(revise ? { revise } : {}) });
       music = result.plan.music ?? music;
       if (closed) return;
       // Kopie návrhu, než ho hráč začne upravovat - rozdíl proti konečnému plánu je to nejcennější, co se AI může naučit.
@@ -654,6 +654,20 @@ export function openAiEdit(deps: {
   /** Zadání pro AI: styl + přání (a případně tlačítko, které podle nich navrhne znovu). */
   function askControl(action?: HTMLElement): HTMLElement {
     return h('div', { class: 'ai-ask' }, styleControl(), instructionsControl(action));
+  }
+
+  /** "Upravit s AI": co změnit na plánu, který je vidět - AI vrátí stejný plán s tou změnou. */
+  function reviseControl(r: PlanResult): HTMLElement {
+    const input = h('input', { type: 'text', class: 'ai-revise-input', maxlength: String(AI_REVISE_MAX_NOTE), placeholder: t('aiRevisePlaceholder'), 'aria-label': t('aiRevise') }) as HTMLInputElement;
+    const go = h('button', { class: 'small ai-revise-go', title: t('aiReviseHint'), disabled: true }, icon('sparkle', 12), t('aiRevise')) as HTMLButtonElement;
+    const run = () => {
+      const note = input.value.trim();
+      if (note) void makePlan(false, { note, cuts: JSON.parse(JSON.stringify(r.plan.cuts)) as AiCut[] });
+    };
+    input.addEventListener('input', () => (go.disabled = input.value.trim() === ''));
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') run(); });
+    go.addEventListener('click', run);
+    return h('div', { class: 'ai-revise' }, h('div', { class: 'row', style: 'gap:8px;align-items:center' }, input, go), h('div', { class: 'hint', style: 'margin:0' }, t('aiReviseHint')));
   }
 
   /** Řádek s minutami Kine AI Pro (nebo proč teď nejde). */
@@ -1050,7 +1064,7 @@ export function openAiEdit(deps: {
       video.style.transformOrigin = pv.origin;
       titleLayer.textContent = cut?.text ?? '';
     };
-    const playAll = h('button', { class: 'small quiet ai-play-all' }) as HTMLButtonElement;
+    const playAll = h('button', { class: 'small ai-play-all' }) as HTMLButtonElement;
     let playing: { index: number; all: boolean } | null = null;
     let frame = 0;
     const setPlayAll = () => {
@@ -1491,6 +1505,8 @@ export function openAiEdit(deps: {
       list,
       // Verze zdarma: říct předem, že ve videu bude malý vodoznak.
       // AI: styl a přání hned u plánu - změnit zadání a nechat navrhnout znovu jde bez nastavení.
+      // Úprava hotového plánu slovy: AI dostane současné střihy a jen to, co změnit (zbytek nechá).
+      ...(local ? [] : [reviseControl(r)]),
       ...(local ? [] : [askControl(replan)]),
       ...(keyStatus.watermark ? [h('div', { class: 'hint ai-watermark' }, t('aiWatermarkNote', { plan: t('planClips') }))] : []),
       ...(replaced ? [h('div', { class: 'hint ai-redo-note' }, t('aiRedoHint'))] : []),

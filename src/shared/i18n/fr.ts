@@ -1704,4 +1704,7 @@ export const fr: Record<Key, string> = {
   updateSplashText: "Installation de la version {version}. L'appli redémarre toute seule dans un instant.",
   aiProFallback: "Kine AI Pro n'a pas pu regarder {count} clips sur {total} (fournisseur d'IA surchargé ou quota épuisé). Ils ont été montés à partir d'images et du son.",
   fpsCostHint: "Chaque image enregistrée coûte un peu au jeu, même quand la carte graphique encode : 60 fps prend environ trois fois plus que 30. Si le jeu perd des images pendant l'enregistrement, essaie 45 ou 30.",
+  aiRevise: "Modifier avec l'IA",
+  aiRevisePlaceholder: "Que changer ? p. ex. « enlève la deuxième coupe et zoome sur la dernière »",
+  aiReviseHint: "L'IA garde ce plan et ne change que ce que tu demandes (compte dans sa limite). Lis-le d'abord, puis dis quoi corriger - rien n'est rendu avant de cliquer sur Créer la vidéo.",
 };

@@ -340,7 +340,10 @@ test('efekty přichycené na zvuk: zvuk, zastavení a efekt ve scéně na nejbli
   const events = [{ t0: 12.4, t1: 14 }, { t0: 30, t1: 31 }];
   const cut = { clip: 'a', start: 10, end: 18, sfx: 'boom', sfxAt: 1, freeze: { at: 4, dur: 1 }, scene: [{ kind: 'emoji', x: 0.5, y: 0.5, size: 0.2, at: 2, dur: 1 }, { kind: 'lines', x: 0.5, y: 0.5, size: 1, at: 2, dur: 1 }] };
   const out = snapFxToEvents(cut, events);
-  assert.equal(out.sfxAt, 2.4);
+  assert.equal(out.sfxAt, 1, 'zvuk před reakcí zůstává, kde ho AI dala (nepřitahuje se na smích)');
+  // Zvuk, který AI dala až do reakce, jde kousek před ni; na výstřel se přichytí přesně.
+  assert.equal(snapFxToEvents({ ...cut, sfxAt: 3 }, events).sfxAt, 2);
+  assert.equal(snapFxToEvents(cut, [{ t0: 12.4, t1: 12.6, kind: 'gunfire' }]).sfxAt, 2.4);
   assert.equal(out.freeze.at, 2.25, 'zastavení těsně před reakcí');
   assert.equal(out.scene[0].at, 2.4);
   assert.equal(out.scene[1].at, 2, 'rychlostní čáry se nepřichytávají');
@@ -358,4 +361,19 @@ test('poznaný jazyk řeči: podobný soused jazyka appky = jazyk appky, jiné j
   assert.equal(trustedLanguage('cs', 'en'), 'cs', 'anglická appka, česká řeč');
   assert.equal(trustedLanguage('de', ''), 'de');
   assert.equal(trustedLanguage('', 'cs'), 'cs');
+});
+
+test('úprava hotového plánu: AI dostane současné střihy a co změnit, vejde se do limitu', async () => {
+  const { aiReviseBrief, AI_MAX_INSTRUCTIONS } = await import('../dist/esm/aiEdit.js');
+  const cuts = [{ clip: 'b', start: 3.456, end: 9, zoom: 1.3, sfx: 'boom', sfxAt: 1.2 }, { clip: 'a', start: 0, end: 4, text: 'Nazdar' }];
+  const brief = aiReviseBrief('at je to vtipne', cuts, ['a', 'b'], 'vyhod druhy strih');
+  assert.match(brief, /^THIS IS A REVISION/);
+  assert.match(brief, /Requested change: vyhod druhy strih/);
+  assert.match(brief, /1\) clip 2 3\.46-9 \[zoom 1\.3, sfx boom@1\.2\]; 2\) clip 1 0-4 \[text "Nazdar"\]/);
+  assert.match(brief, /Original wishes[^:]*: at je to vtipne$/);
+  // Bez přání nebo bez střihů zůstává původní zadání.
+  assert.equal(aiReviseBrief('x', cuts, ['a', 'b'], '   '), 'x');
+  assert.equal(aiReviseBrief('x', [], ['a'], 'neco'), 'x');
+  const many = Array.from({ length: 80 }, (_, i) => ({ clip: 'a', start: i, end: i + 1, zoom: 1.2, sfx: 'hit', sfxAt: 0.5, transition: 'flash', text: 'dlouhy text '.repeat(5) }));
+  assert.ok(aiReviseBrief('y'.repeat(3000), many, ['a'], 'z'.repeat(900)).length <= AI_MAX_INSTRUCTIONS);
 });

@@ -222,9 +222,9 @@ test('vtipné hlášky: co je nesrozumitelné a co je normální řeč', () => {
     }
   }
   assert.equal(funnySound('cs', 'shout', 0), FUNNY_SOUNDS.cs.shout[0]);
-  assert.equal(funnySound('cs', 'laugh', FUNNY_SOUNDS.cs.laugh.length + 1), FUNNY_SOUNDS.cs.laugh[1]);
+  assert.equal(funnySound('cs', 'laugh', FUNNY_SOUNDS.cs.laugh.length + 1), 'smích');
   assert.equal(funnySound('cs', 'voices', -1), FUNNY_SOUNDS.cs.voices.at(-1));
-  assert.equal(funnySound('xx', 'laugh', 2), FUNNY_SOUNDS.en.laugh[2], 'neznámý jazyk -> anglicky');
+  assert.equal(funnySound('xx', 'laugh', 2), 'laughter', 'neznámý jazyk -> anglicky');
   // Smích není řev: hlášky se mezi druhy nepletou.
   assert.ok(!FUNNY_SOUNDS.cs.laugh.some((s) => FUNNY_SOUNDS.cs.shout.includes(s) || FUNNY_SOUNDS.cs.voices.includes(s)));
 });
@@ -602,4 +602,26 @@ test('smích vs. křik: nejistý smích není "řev", jasný křik ano', () => {
   assert.equal(classifyVoiceRange(s({ laugh: 0.15, shout: 0.2 })), 'speech', 'slabé = radši přepsat');
   const windows = [{ t0: 0, t1: 1.5, scores: s({ laugh: 0.3, shout: 0.38 }) }];
   assert.deepEqual(soundEventsFrom(windows, ['laugh', 'shout']).map((e) => e.kind), ['laugh']);
+});
+
+test('stejný hlas má v sestřihu z více klipů stejnou barvu', async () => {
+  const { unifyVoiceColors, speakerColor } = await import('../dist/esm/subtitles.js');
+  const sp = (id, color, voice = null) => ({ id, name: id, color, voice });
+  const doc = (speakers) => ({ version: 1, language: 'cs', lines: [], speakers, style: {}, burn: true });
+  const A = [1, 0, 0], B = [0, 1, 0], C = [0, 0, 1];
+  const out = unifyVoiceColors([
+    { doc: doc([sp('me', '#ffffff'), sp('s1', '#ffd84a'), sp('s2', '#5ad1ff')]), prints: { s1: A, s2: B } },
+    // V druhém klipu jsou hlasy v opačném pořadí a přibyl třetí.
+    { doc: doc([sp('s1', '#ffd84a'), sp('s2', '#5ad1ff'), sp('s3', '#7dff8a')]), prints: { s1: [0.1, 0.9, 0], s2: [0.95, 0.05, 0], s3: C } },
+    // Hlas bez otisku zůstává, jak byl.
+    { doc: doc([sp('s1', '#123456')]), prints: {} },
+  ]);
+  const color = (d, id) => out[d].speakers.find((s) => s.id === id).color;
+  assert.equal(color(0, 'me'), '#ffffff');
+  assert.equal(color(1, 's2'), color(0, 's1'), 'hlas A');
+  assert.equal(color(1, 's1'), color(0, 's2'), 'hlas B');
+  assert.notEqual(color(0, 's1'), color(0, 's2'));
+  assert.ok(![color(0, 's1'), color(0, 's2')].includes(color(1, 's3')), 'třetí hlas má vlastní barvu');
+  assert.notEqual(color(1, 's3'), speakerColor(0));
+  assert.equal(color(2, 's1'), '#123456');
 });

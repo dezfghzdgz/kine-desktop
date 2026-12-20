@@ -1719,6 +1719,9 @@ export const en = {
   updateSplashText: "Installing version {version}. The app restarts by itself in a moment.",
   aiProFallback: "Kine AI Pro could not watch {count} of {total} clips (the AI provider is overloaded or out of quota). Those were edited from still frames and sound instead.",
   fpsCostHint: "Every recorded frame costs the game a little, even when the graphics card encodes: 60 fps takes about three times as much as 30. If the game loses frames while recording, try 45 or 30.",
+  aiRevise: "Change with AI",
+  aiRevisePlaceholder: "What should change? e.g. \"remove the second cut and add a zoom on the last one\"",
+  aiReviseHint: "The AI keeps this plan and changes only what you ask (counts towards its limit). Play it first, then say what to fix - nothing is rendered until you click Make the video.",
 } as const;
 
 export type Key = keyof typeof en;

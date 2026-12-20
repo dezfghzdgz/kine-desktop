@@ -420,7 +420,7 @@ export const en = {
   performanceTitle: 'App performance',
   performanceHint: 'How much of the PC the app may use: how often it looks for games, reads the controller and game events, and whether cards play on hover. Clip quality is set separately in Quality below.',
   performanceLow: 'Power saver',
-  performanceLowHint: 'For weaker PCs or when every frame counts. Game detected within ~10 s, no hover previews, updates checked once a day.',
+  performanceLowHint: "For weaker PCs or when every frame counts. Records at most 30 fps even in games - the one thing that measurably gives frames back to the game. Game detected within ~10 s, no hover previews, updates checked once a day.",
   performanceBalanced: 'Balanced (recommended)',
   performanceBalancedHint: 'Game detected within ~5 s, controller read every 30 ms, hover previews on.',
   performanceHigh: 'Performance',
@@ -1722,6 +1722,8 @@ export const en = {
   aiRevise: "Change with AI",
   aiRevisePlaceholder: "What should change? e.g. \"remove the second cut and add a zoom on the last one\"",
   aiReviseHint: "The AI keeps this plan and changes only what you ask (counts towards its limit). Play it first, then say what to fix - nothing is rendered until you click Make the video.",
+  idleSaver: "Record lighter outside games",
+  idleSaverHint: "When no game is running, the buffer records at most 30 fps and switches to your full frame rate the moment a game starts. The desktop does not need 60 fps and every recorded frame costs the graphics card some work. Turn it off if you clip programs Kine does not recognise as games.",
 } as const;
 
 export type Key = keyof typeof en;

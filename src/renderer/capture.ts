@@ -93,6 +93,8 @@ let systemAudioNative = false;
 let nativeWorkedBefore = false;
 /** Zkouška bez Windows (KINE_TEST_FAKE_LOOPBACK): zvuk hry rovnou přes pomocníka. */
 let testNativeLoopback = false;
+/** Zvuk z Chromia při hře mlčel (zařízení se otevřelo, ale nic nedává) - brát zvuk hry rovnou pomocníkem. */
+let preferNativeLoopback = false;
 /** Zpoždění mikrofonu podle Chromia (ms) - o tolik se při stavbě klipu mikrofon posune dopředu. */
 let micLatencyMs = 0;
 /** Je v počítači hardwarový kodér H.264? Zjišťuje se jednou (WebCodecs). */
@@ -683,6 +685,17 @@ async function getStreams(settings: Settings): Promise<void> {
   } else if (wantAudio) {
     // Výchozí výstup se hlídá i když zvuk nejde - přepnutí zařízení ve Windows snímání rozjede znovu.
     defaultOutputAtStart = await defaultOutputLabel();
+    if (systemTrack && preferNativeLoopback) {
+      // Chromium stopu dalo, ale při hře z ní šlo jen ticho (ovladače headsetů s virtuálním zařízením):
+      // zkusit zvuk přímo z Windows. Když pomocník nejde, zůstane stopa z Chromia.
+      const native = await startNativeLoopback();
+      if (native) {
+        systemTrack.stop();
+        systemTrack = native;
+        nativeWorkedBefore = true;
+        report({ type: 'warning', generation, kind: 'systemAudioNative', message: `silent | ${defaultOutputAtStart}` });
+      }
+    }
     if (!systemTrack) systemTrack = await recoverSystemAudio(lastError ?? legacyAudioError);
     if (systemTrack && !systemAudioFallback) systemDeviceLabel = defaultOutputAtStart;
   } else if (settings.systemAudio && bridge.platform !== 'win32') {
@@ -1581,6 +1594,29 @@ async function switchSource(sourceId: string, kind: 'screen' | 'window', gen: nu
 
 // ---- náhled pro okno appky ---------------------------------------------------------------------
 
+/**
+ * Strop snímků za běhu: mimo hru stačí 30 fps (každý nahraný snímek stojí grafiku práci - změřeno:
+ * 60 fps bere hře asi třikrát víc než 30), ve hře zpátky naplno. Zásobník běží dál, nic se nerestartuje.
+ * Když to snímání neumí (starší cesta), zůstane, jak bylo.
+ */
+async function setCaptureFps(fps: number): Promise<void> {
+  if (!screenTrack || !currentSettings) return;
+  const wanted = Math.max(5, Math.min(currentSettings.fps, Math.round(fps)));
+  const target = hwEncoder === false && wanted > 30 ? 30 : wanted;
+  if (target === effectiveFps) return;
+  const video: MediaTrackConstraints = { frameRate: { ideal: target, max: target } };
+  if (currentSettings.maxHeight > 0) {
+    video.height = { max: currentSettings.maxHeight };
+    video.width = { max: Math.round((currentSettings.maxHeight * 16) / 9) };
+  }
+  try {
+    await screenTrack.applyConstraints(video);
+    effectiveFps = target;
+  } catch {
+    // Zůstává původní rychlost.
+  }
+}
+
 /** Šířka náhledu (px) - malý JPEG dvakrát za sekundu nic nestojí. */
 const PREVIEW_WIDTH = 640;
 let previewWant: PreviewKind | null = null;
@@ -1787,6 +1823,7 @@ bridge.onCommand(async (command: CaptureCommand) => {
       testNativeLoopback = !!command.testNativeLoopback;
       chatWanted = !!command.chatAudio;
       if (command.nativeLoopbackKnown) nativeWorkedBefore = true;
+      preferNativeLoopback = !!command.preferNativeLoopback;
       sourceKind = command.sourceKind ?? 'screen';
       await getStreams(command.settings);
       const first = screenTrack ?? stream!.getVideoTracks()[0];
@@ -1803,6 +1840,8 @@ bridge.onCommand(async (command: CaptureCommand) => {
       void syncVoiceTap();
     } else if (command.type === 'meters') {
       metersFast = command.fast;
+    } else if (command.type === 'fps') {
+      await setCaptureFps(command.fps);
     } else if (command.type === 'clip-camera') {
       // Jiná kamera / poloha / velikost za běhu - bez restartu zásobníku (zapnutí a vypnutí restartuje hlavní proces).
       if (clipCompositor) clipCompositor.setScene(clipScene(command.camera));

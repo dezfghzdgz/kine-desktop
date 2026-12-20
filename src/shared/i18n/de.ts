@@ -405,7 +405,7 @@ export const de: Record<Key, string> = {
   performanceTitle: 'Leistung der App',
   performanceHint: 'Wie viel vom PC die App nutzen darf: wie oft sie nach Spielen sucht, Controller und Spielereignisse liest und ob Karten beim Überfahren abspielen. Die Clip-Qualität wird unten unter Qualität getrennt eingestellt.',
   performanceLow: 'Energiesparen',
-  performanceLowHint: 'Für schwächere PCs oder wenn jedes Frame zählt. Spiel in ~10 s erkannt, keine Vorschau beim Überfahren, Update-Prüfung einmal täglich.',
+  performanceLowHint: "Für schwächere PCs oder wenn jedes Bild zählt. Nimmt auch im Spiel höchstens 30 fps auf - das Einzige, was dem Spiel messbar Bilder zurückgibt. Spiel wird in ~10 s erkannt, keine Hover-Vorschau, Updates einmal täglich.",
   performanceBalanced: 'Ausgewogen (empfohlen)',
   performanceBalancedHint: 'Spiel in ~5 s erkannt, Controller alle 30 ms gelesen, Vorschau beim Überfahren an.',
   performanceHigh: 'Leistung',
@@ -1707,4 +1707,6 @@ export const de: Record<Key, string> = {
   aiRevise: "Mit KI ändern",
   aiRevisePlaceholder: "Was soll sich ändern? z. B. „zweiten Schnitt entfernen, beim letzten heranzoomen“",
   aiReviseHint: "Die KI behält diesen Plan und ändert nur, was du sagst (zählt zu ihrem Limit). Spiel ihn zuerst ab, dann sag, was zu ändern ist - gerendert wird erst mit „Video erstellen“.",
+  idleSaver: "Außerhalb von Spielen sparsam aufnehmen",
+  idleSaverHint: "Läuft kein Spiel, nimmt der Puffer höchstens 30 fps auf und schaltet beim Spielstart auf deine volle Bildrate. Der Desktop braucht keine 60 fps und jedes aufgenommene Bild kostet die Grafikkarte Arbeit. Schalte es aus, wenn du Programme clippst, die Kine nicht als Spiel erkennt.",
 };

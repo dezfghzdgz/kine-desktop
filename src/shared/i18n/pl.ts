@@ -405,7 +405,7 @@ export const pl: Record<Key, string> = {
   performanceTitle: 'Wydajność aplikacji',
   performanceHint: 'Ile komputera aplikacja może zużywać: jak często szuka gier, czyta kontroler i zdarzenia z gry oraz czy karty odtwarzają po najechaniu. Jakość klipów ustawia się osobno w sekcji Jakość niżej.',
   performanceLow: 'Oszczędny',
-  performanceLowHint: 'Na słabsze komputery lub gdy liczy się każda klatka. Gra wykryta w ~10 s, bez podglądu po najechaniu, aktualizacje raz dziennie.',
+  performanceLowHint: "Dla słabszych PC lub gdy liczy się każda klatka. Nagrywa najwyżej 30 fps także w grze - jedyna rzecz, która mierzalnie oddaje grze klatki. Gra wykrywana w ~10 s, bez podglądu po najechaniu, aktualizacje raz dziennie.",
   performanceBalanced: 'Zrównoważony (zalecany)',
   performanceBalancedHint: 'Gra wykryta w ~5 s, kontroler czytany co 30 ms, podgląd po najechaniu włączony.',
   performanceHigh: 'Wydajność',
@@ -1707,4 +1707,6 @@ export const pl: Record<Key, string> = {
   aiRevise: "Zmień z AI",
   aiRevisePlaceholder: "Co zmienić? np. „usuń drugie cięcie i dodaj zbliżenie na ostatnim”",
   aiReviseHint: "AI zostawia ten plan i zmienia tylko to, o co poprosisz (liczy się do limitu). Najpierw go odtwórz, potem napisz, co poprawić - nic się nie renderuje, dopóki nie klikniesz Utwórz film.",
+  idleSaver: "Poza grą nagrywaj oszczędnie",
+  idleSaverHint: "Gdy nie działa gra, bufor nagrywa najwyżej 30 fps i przełącza się na pełną liczbę klatek w chwili startu gry. Pulpit nie potrzebuje 60 fps, a każda nagrana klatka kosztuje kartę graficzną pracę. Wyłącz, jeśli klipujesz programy, których Kine nie rozpoznaje jako gry.",
 };

@@ -194,6 +194,8 @@ export type Settings = {
   storageLimitGb: number;
   /** Na notebooku na baterii nahrávat úsporně (720p, 30 fps) - šetří baterii i výkon pro hru. */
   batterySaver: boolean;
+  /** Mimo hru nahrávat nejvýš 30 fps (každý nahraný snímek něco stojí; naplno až ve hře). */
+  idleSaver: boolean;
   /** Kolik sekund zpět klip sahá. */
   clipSeconds: number;
   /**
@@ -735,7 +737,7 @@ export type CaptureCommand =
    * nativeLoopbackKnown: pomocník (zvuk hry přímo z Windows) už v tomhle běhu appky pomohl - druhý
    * pokus přes Chromium se přeskočí (snímací stránka je při každém startu nová, sama si to nepamatuje).
    */
-  | { type: 'start'; settings: Settings; generation: number; testNativeLoopback?: boolean; nativeLoopbackKnown?: boolean; sourceKind?: 'screen' | 'window'; chatAudio?: boolean }
+  | { type: 'start'; settings: Settings; generation: number; testNativeLoopback?: boolean; nativeLoopbackKnown?: boolean; preferNativeLoopback?: boolean; sourceKind?: 'screen' | 'window'; chatAudio?: boolean }
   | { type: 'restart'; generation: number }
   | { type: 'stop' }
   /** Živé vysílání: druhý recorder (nižší datový tok, hra + mikrofon smíchané) na stejném snímání. */
@@ -745,6 +747,8 @@ export type CaptureCommand =
   | { type: 'live-scene'; scene: LiveScene }
   /** Měřáky zvuku rychle (někdo se dívá do nastavení), nebo jednou za sekundu. */
   | { type: 'meters'; fast: boolean }
+  /** Nejvýš tolik snímků za sekundu od teď (mimo hru úsporně, ve hře naplno) - bez restartu zásobníku. */
+  | { type: 'fps'; fps: number }
   /** Kamera v klipech za běhu: jiná kamera, poloha, velikost, tvar, zrcadlo (null = bez kamery) - bez restartu zásobníku. */
   | { type: 'clip-camera'; camera: SceneCamera | null }
   /**

@@ -405,7 +405,7 @@ export const es: Record<Key, string> = {
   performanceTitle: 'Rendimiento de la app',
   performanceHint: 'Cuánto del PC puede usar la app: con qué frecuencia busca juegos, lee el mando y los eventos del juego, y si las tarjetas se reproducen al pasar el ratón. La calidad de los clips se ajusta aparte, en Calidad más abajo.',
   performanceLow: 'Ahorro',
-  performanceLowHint: 'Para PCs más flojos o cuando cada fotograma cuenta. Juego detectado en ~10 s, sin vista previa al pasar el ratón, actualizaciones una vez al día.',
+  performanceLowHint: "Para PC más modestos o cuando cada fotograma cuenta. Graba como máximo a 30 fps también en el juego: lo único que le devuelve fotogramas al juego de forma medible. Juego detectado en ~10 s, sin vista previa al pasar el ratón, actualizaciones una vez al día.",
   performanceBalanced: 'Equilibrado (recomendado)',
   performanceBalancedHint: 'Juego detectado en ~5 s, mando leído cada 30 ms, vista previa al pasar el ratón activada.',
   performanceHigh: 'Rendimiento',
@@ -1707,4 +1707,6 @@ export const es: Record<Key, string> = {
   aiRevise: "Cambiar con IA",
   aiRevisePlaceholder: "¿Qué cambiar? p. ej. «quita el segundo corte y añade zoom en el último»",
   aiReviseHint: "La IA mantiene este plan y cambia solo lo que pidas (cuenta para su límite). Reprodúcelo primero y di qué arreglar: nada se renderiza hasta que pulses Crear el vídeo.",
+  idleSaver: "Grabar más ligero fuera de los juegos",
+  idleSaverHint: "Cuando no hay ningún juego en marcha, el búfer graba como máximo a 30 fps y pasa a tu tasa completa en cuanto empieza un juego. El escritorio no necesita 60 fps y cada fotograma grabado le cuesta trabajo a la gráfica. Desactívalo si haces clips de programas que Kine no reconoce como juegos.",
 };

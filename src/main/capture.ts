@@ -197,6 +197,8 @@ export class CaptureManager {
       onSavingProgress?: () => void;
       /** Zvuk hry už v tomhle běhu appky šel přes pomocníka (audioLoopback.ts) - snímací stránka nemusí zkoušet Chromium znovu. */
       nativeLoopbackKnown?: () => boolean;
+      /** Zvuk hry z Chromia při hře mlčel - vzít ho rovnou přímo z Windows (pomocník), i když Chromium stopu dalo. */
+      preferNativeLoopback?: () => boolean;
       /** Nahrává se monitor, nebo okno aplikace (vysílání z okna má plátno 16:9). */
       sourceKind?: () => 'screen' | 'window';
       /** Snímek náhledu pro okno appky (JPEG). */
@@ -347,6 +349,7 @@ export class CaptureManager {
         generation: gen.id,
         ...(process.env.KINE_TEST_FAKE_LOOPBACK ? { testNativeLoopback: true } : {}),
         ...(this.deps.nativeLoopbackKnown?.() ? { nativeLoopbackKnown: true } : {}),
+        ...(this.deps.preferNativeLoopback?.() ? { preferNativeLoopback: true } : {}),
         sourceKind: this.deps.sourceKind?.() ?? 'screen',
         ...(this.deps.chatAudio?.() ? { chatAudio: true } : {}),
       });
@@ -550,6 +553,14 @@ export class CaptureManager {
   }
 
   /** Plynulé měřáky zvuku (10x za sekundu) jen když se na ně někdo dívá - jinak jednou za sekundu. */
+  /** Strop snímků za sekundu za běhu (mimo hru úsporně). Pamatuje se a po novém startu snímání se pošle znovu. */
+  setFps(fps: number | null): void {
+    if (this.fpsCap === fps) return;
+    this.fpsCap = fps;
+    if (fps !== null) this.sendSafe({ type: 'fps', fps });
+  }
+  private fpsCap: number | null = null;
+
   setMetersFast(fast: boolean): void {
     if (this.metersFast === fast) return;
     this.metersFast = fast;
@@ -812,6 +823,7 @@ export class CaptureManager {
       if (typeof event.fps === 'number') this.effectiveFps = event.fps;
       // Nová snímací stránka / generace neví, jestli se někdo dívá na měřáky.
       if (this.metersFast) this.sendSafe({ type: 'meters', fast: true });
+      if (this.fpsCap !== null) this.sendSafe({ type: 'fps', fps: this.fpsCap });
       this.lastStarted = { mimeType: event.mimeType, audio: !!event.audio, mic: !!event.mic, micLatencyMs: gen.micLatencyMs, systemLatencyMs: gen.systemLatencyMs };
       log(`snímání gen ${gen.id}: ${event.mimeType}, zvuk hry ${event.audio ? (gen.systemLatencyMs ? `ano (přímo z Windows, zpoždění ${gen.systemLatencyMs} ms)` : 'ano') : 'ne'}, mikrofon ${event.mic ? `ano (zpoždění ${gen.micLatencyMs} ms)` : 'ne'}${gen.hasChat ? ', hlasový chat zvlášť' : ''}, HW kodér ${event.hwEncoder === null || event.hwEncoder === undefined ? '?' : event.hwEncoder ? 'ano' : 'ne'}`);
       // Bez hardwarového kodéru kóduje procesor (víc zátěže): do protokolu, co o kódování videa

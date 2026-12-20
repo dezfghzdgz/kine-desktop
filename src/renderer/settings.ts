@@ -3558,6 +3558,7 @@ function qualityPanel() {
     ),
     // Kolik bere hře: měřeno - každý nahraný snímek něco stojí, i když kóduje grafika.
     h('p', { class: 'hint fps-cost', style: 'margin:0' }, icon('info', 14), ' ', t('fpsCostHint')),
+    checkbox('idleSaver', t('idleSaver'), { help: t('idleSaverHint'), icon: 'leaf' }),
     checkbox('batterySaver', t('batterySaver'), { help: t('batterySaverHint'), icon: 'battery' }),
     h(
       'div',

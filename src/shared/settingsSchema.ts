@@ -62,6 +62,7 @@ export const DEFAULT_SETTINGS: Settings = {
   clipSound: true,
   storageLimitGb: 0,
   batterySaver: true,
+  idleSaver: true,
   clipSeconds: 30,
   clipCooldownSeconds: 3,
   maxHeight: 1080,
@@ -311,6 +312,7 @@ export function sanitizeSettings(input: unknown): Settings {
     clipSound: bool(raw.clipSound, d.clipSound),
     storageLimitGb: oneOf(Number(raw.storageLimitGb), STORAGE_LIMITS_GB, 0),
     batterySaver: bool(raw.batterySaver, d.batterySaver),
+    idleSaver: bool(raw.idleSaver, d.idleSaver),
     clipCooldownSeconds: CLIP_COOLDOWNS.includes(Number(raw.clipCooldownSeconds) as (typeof CLIP_COOLDOWNS)[number]) ? Number(raw.clipCooldownSeconds) : d.clipCooldownSeconds,
     clipSeconds: Number.isFinite(clipSeconds)
       ? Math.min(CLIP_SECONDS_MAX, Math.max(CLIP_SECONDS_MIN, Math.round(clipSeconds)))

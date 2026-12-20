@@ -889,6 +889,35 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.35.7
+
+**Jiný způsob nahrávání se nedělá - změřeno šesti testy s hráčem** (Radeon RX 7900, 1440p, hra ~125 FPS):
+samotné snímání obrazovky 60x za vteřinu (ffmpeg `ddagrab` bez kódování) hru nestojí nic; Kine při
+60 fps bere ~10 FPS, při 30 fps nic; ffmpeg 9.1 `ddagrab` -> `vpp_amf` -> `h264_amf` (obraz celou dobu
+v grafice) shodil hru na ~63 FPS, oklika přes paměť (`hwdownload`) na ~41; snímání přes ovladač AMD
+(`vsrc_amf`) při puštěné hře nevytvořilo kodér a spadlo. Přibalený ffmpeg 6.1 navíc `h264_amf`
+z `ddagrab` vůbec nepustí ("bgra is not supported by AMF"). Závěr: současná cesta přes Chromium je
+z vyzkoušených zdaleka nejšetrnější; cena je za každý ZAKÓDOVANÝ snímek. (Dřívější poznámka u 0.35.5,
+že zkouška mimo Chromium dala 114-116, neplatí - kodér v ní vůbec neběžel.)
+
+- **Mimo hru úsporně** (nové nastavení, zapnuté): když neběží hra, zásobník nahrává nejvýš 30 fps
+  a naplno přepne, jakmile hra začne (i při vysílání a nahrávání celého zápasu). Bez restartu
+  zásobníku - snímací stránka jen změní strop snímků (`applyConstraints`). main `syncCaptureFps`,
+  povel `fps`. **Na Windows neověřeno**, jestli Chromium strop za běhu opravdu sníží práci kodéru.
+
+- **Zvuk hry mlčí -> sám se vezme přímo z Windows.** Hlášení od hráče (Windows 10, headset s vlastním
+  ovladačem a virtuálním zařízením): mikrofon v klipu je, hra ne. Pomocník (WASAPI loopback) se dřív
+  pouštěl jen při chybě; tady Chromium zařízení otevře bez chyby a dává ticho. Teď: 20 s ticha při
+  hře -> snímání se jednou rozjede znovu se zvukem přes pomocníka (`preferNativeLoopback`), a teprve
+  když mlčí i ten, přijde upozornění. Ruční cesta stejného účinku: Zvuk -> "Odkud brát zvuk hry" ->
+  vybrat sluchátka ve skupině Výstupy. **Na jeho počítači neověřeno** (bez diagnostiky).
+
+- **Režimy výkonu něco dělají:** hráč správně namítl, že přepínání nic nemění (měnily jen, jak často
+  se appka na co ptá). Úsporný režim teď nahrává nejvýš 30 fps i ve hře (kromě vysílání).
+- **Paměť:** web Kine v okně (stovky MB) se zahodí minutu po startu hry nebo po pěti minutách na
+  jiné záložce a vznikne znovu, až se na záložku Kine hráč vrátí (`planKineViewDrop`).
+  Hráč hlásil 1372 MB; kolik to ubere, není změřeno.
+
 ## Novinky 0.35.6
 
 Podle prvního AI sestřihu, který hráč poslal (2 min, 1080p):

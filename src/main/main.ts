@@ -747,6 +747,7 @@ class KineApp {
       // Každá appka svou složku zásobníku - Kine a Kine Clipper si nesmí mazat kousky.
       bufferName: VARIANT === 'clipper' ? 'kine-clipper-buffer' : 'kine-buffer',
       nativeLoopbackKnown: () => !!this.loopback?.workedBefore(),
+      preferNativeLoopback: () => this.silentTryNative,
     });
 
     if (WinHelper.supported() && !process.env.KINE_NO_HELPER) {
@@ -981,6 +982,8 @@ class KineApp {
     setTimeout(() => {
       const note = takeSplashLog(app.getPath('userData'));
       if (note) log(`okénko aktualizace (minule): ${note}`);
+      // Od teď hlídat, jestli se má snímat úsporně (mimo hru) nebo naplno.
+      this.syncCaptureFps();
     }, 4000);
     this.registerIpc();
     // Nejdřív zkratky (pomocník si je vezme při startu), pak pomocník - ať se nespouští dvakrát.
@@ -1322,6 +1325,7 @@ class KineApp {
     this.pushStatus();
     this.uploader.kick();
     this.gameEvents.onGame(game?.exe ?? null, game?.name ?? null);
+    this.syncCaptureFps();
     const announce = (g: DetectedGame) => void this.toast.show(this.t('toastGameDetected', { game: g.name, hotkey: hotkeyLabel(s.clipHotkey) }), 'ok');
 
     if (game && !prev) {
@@ -3014,6 +3018,27 @@ class KineApp {
     }, 250);
   }
 
+  // ---- úsporné snímání mimo hru ------------------------------------------------------------
+
+  private idleFpsTimer: ReturnType<typeof setInterval> | null = null;
+  private idleFpsNow: number | null = null;
+  /**
+   * Mimo hru nahrávat nejvýš 30 fps, ve hře naplno (nastavení "Mimo hru úsporně"). Měření s hráčem:
+   * každý nahraný snímek stojí grafiku práci, 60 fps bere asi třikrát víc než 30 - na ploše to nemá
+   * smysl platit. Naplno i při vysílání a při nahrávání celého zápasu. Volá se po změně hry a
+   * každé 3 s (vysílání, nahrávání a nastavení se tak projeví bez dalších háčků).
+   */
+  private syncCaptureFps(): void {
+    const s = this.captureSettings();
+    const full = !s.idleSaver || !!this.games.current() || this.live.active() || !!this.capture.recordingInfo();
+    // Úsporný režim (Výkon): nejvýš 30 fps i ve hře - jediná páka, která hře prokazatelně vrací snímky.
+    const fps = s.performance === 'low' && !this.live.active() ? Math.min(s.fps, 30) : full ? s.fps : Math.min(s.fps, 30);
+    if (fps !== this.idleFpsNow && this.capture.state === 'on') log(fps < s.fps ? `mimo hru - snímá se úsporně (${fps} fps)` : `hra / vysílání - snímá se naplno (${fps} fps)`);
+    this.idleFpsNow = fps;
+    this.capture.setFps(fps);
+    if (!this.idleFpsTimer) this.idleFpsTimer = setInterval(() => this.syncCaptureFps(), 3000);
+  }
+
   // ---- úsporné snímání na baterii ---------------------------------------------------------
 
   /**
@@ -3215,11 +3240,23 @@ class KineApp {
    * upozornění, odkud appka zvuk bere (výchozí výstup Windows) - typicky
    * hra hraje do jiného zařízení, než je ve Windows výchozí.
    */
+  /** Zvuk z Chromia při hře mlčel - od teď (do konce běhu appky) se bere přímo z Windows. */
+  private silentTryNative = false;
   private onAudioLevels(levels: AudioLevels): void {
     // Měřáky jen do okna nastavení (jinam nepatří a 10x za sekundu je zbytečné všem).
     const win = this.settingsWindow;
     if (win && !win.isDestroyed()) win.webContents.send('audio:levels', levels);
     const game = this.games.current();
+    // Zvuk hry z Chromia při hře 20 s mlčí: než se hráči cokoli píše, zkusit ho jednou vzít přímo
+    // z Windows (jako OBS). U headsetů s vlastním ovladačem (Logitech G HUB, Razer…) se zařízení
+    // přes Chromium otevře bez chyby, ale nedává nic - a pomocník se sám nespustil, protože chyba nepřišla.
+    const sa = this.settings.get();
+    if (process.platform === 'win32' && levels.system !== null && game && levels.systemSilentSeconds >= 20 && !levels.systemNative && !this.silentTryNative && !sa.systemAudioDevice && !sa.systemAudioOutput && !this.live.active()) {
+      this.silentTryNative = true;
+      log('zvuk hry mlčí 20 s - zkouší se přímo z Windows (pomocník)');
+      this.restartForAudio('zvuk hry mlčí', true);
+      return;
+    }
     if (levels.system !== null && game && levels.systemSilentSeconds >= 20 && this.silenceWarnedFor !== this.capture.captureSession()) {
       this.silenceWarnedFor = this.capture.captureSession();
       const device = levels.systemDevice || this.t('audioDefaultDevice');
@@ -3700,7 +3737,39 @@ class KineApp {
    * síť, které patří hře. Při návratu na záložku (a bez hry) se zas
    * probere - video si hráč pustí sám.
    */
+  private kineViewDropTimer: ReturnType<typeof setTimeout> | null = null;
+  private kineViewDropped = false;
+  /**
+   * Paměť: web Kine v okně (celá stránka s videi, stovky MB) se zahodí, když ho nikdo nevidí -
+   * minutu po startu hry, nebo po pěti minutách na jiné záložce. Vznikne znovu sám, až se na
+   * záložku Kine hráč vrátí (showKineView -> ensureKineView); přihlášení drží cookies. Když hra
+   * skončí a záložka Kine je zrovna otevřená, stránka si o web řekne znovu (kineView:retry).
+   */
+  private planKineViewDrop(): void {
+    if (this.kineViewDropTimer) clearTimeout(this.kineViewDropTimer);
+    this.kineViewDropTimer = null;
+    const view = this.kineView;
+    if (!view || view.webContents.isDestroyed()) return;
+    const unseen = () => !!this.games.current() || !this.kineViewShown;
+    if (!unseen()) return;
+    this.kineViewDropTimer = setTimeout(() => {
+      this.kineViewDropTimer = null;
+      if (!this.kineView || !unseen()) return;
+      log(`web Kine v okně se uvolnil z paměti (${this.games.current() ? 'běží hra' : 'jiná záložka'})`);
+      this.destroyKineView();
+      this.kineViewDropped = true;
+    }, this.games.current() ? 60_000 : 300_000);
+    this.kineViewDropTimer.unref?.();
+  }
+
   private sleepKineView(sleep: boolean): void {
+    this.planKineViewDrop();
+    // Uvolněný web: po hře / po návratu do okna si o něj stránka řekne znovu (je-li záložka Kine otevřená).
+    if (!sleep && this.kineViewDropped && !this.kineView && !this.games.current()) {
+      this.kineViewDropped = false;
+      const win = this.settingsWindow;
+      if (win && !win.isDestroyed()) win.webContents.send('kineView:retry', null);
+    }
     const view = this.kineView;
     if (!view || view.webContents.isDestroyed()) return;
     const wc = view.webContents;

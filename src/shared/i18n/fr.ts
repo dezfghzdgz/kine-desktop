@@ -405,7 +405,7 @@ export const fr: Record<Key, string> = {
   performanceTitle: "Performances de l'appli",
   performanceHint: "Quelle part du PC l'appli peut utiliser : à quelle fréquence elle cherche les jeux, lit la manette et les événements du jeu, et si les cartes se lisent au survol. La qualité des clips se règle à part, dans Qualité plus bas.",
   performanceLow: 'Économie',
-  performanceLowHint: 'Pour les PC modestes ou quand chaque image compte. Jeu détecté en ~10 s, pas d’aperçu au survol, mises à jour vérifiées une fois par jour.',
+  performanceLowHint: "Pour les PC modestes ou quand chaque image compte. Enregistre à 30 fps au plus même en jeu - la seule chose qui rend des images au jeu de façon mesurable. Jeu détecté en ~10 s, pas d'aperçu au survol, mises à jour une fois par jour.",
   performanceBalanced: 'Équilibré (recommandé)',
   performanceBalancedHint: 'Jeu détecté en ~5 s, manette lue toutes les 30 ms, aperçu au survol activé.',
   performanceHigh: 'Performances',
@@ -1707,4 +1707,6 @@ export const fr: Record<Key, string> = {
   aiRevise: "Modifier avec l'IA",
   aiRevisePlaceholder: "Que changer ? p. ex. « enlève la deuxième coupe et zoome sur la dernière »",
   aiReviseHint: "L'IA garde ce plan et ne change que ce que tu demandes (compte dans sa limite). Lis-le d'abord, puis dis quoi corriger - rien n'est rendu avant de cliquer sur Créer la vidéo.",
+  idleSaver: "Enregistrer plus léger hors des jeux",
+  idleSaverHint: "Quand aucun jeu ne tourne, le tampon enregistre à 30 fps au plus et passe à ta cadence complète dès qu'un jeu démarre. Le bureau n'a pas besoin de 60 fps et chaque image enregistrée coûte du travail à la carte graphique. Désactive-le si tu clippes des programmes que Kine ne reconnaît pas comme des jeux.",
 };

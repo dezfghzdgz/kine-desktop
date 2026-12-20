@@ -405,7 +405,7 @@ export const cs: Record<Key, string> = {
   performanceTitle: 'Výkon appky',
   performanceHint: 'Kolik z počítače si appka smí vzít: jak často hledá hry, čte ovladač a herní události a jestli karty při najetí přehrávají. Kvalita klipů se nastavuje zvlášť v Kvalitě níž.',
   performanceLow: 'Úsporný',
-  performanceLowHint: 'Pro slabší PC nebo když se počítá každý snímek. Hra se pozná do ~10 s, bez náhledů při najetí, aktualizace jednou denně.',
+  performanceLowHint: "Pro slabší PC, nebo když jde o každý snímek. Nahrává nejvýš 30 fps i ve hře - jediná věc, která hře změřitelně vrací snímky. Hra se pozná do ~10 s, bez náhledů při najetí, aktualizace jednou denně.",
   performanceBalanced: 'Vyvážený (doporučeno)',
   performanceBalancedHint: 'Hra se pozná do ~5 s, ovladač se čte každých 30 ms, náhledy při najetí zapnuté.',
   performanceHigh: 'Výkon',
@@ -1707,4 +1707,6 @@ export const cs: Record<Key, string> = {
   aiRevise: "Upravit s AI",
   aiRevisePlaceholder: "Co změnit? např. „vyhoď druhý střih a na poslední dej přiblížení“",
   aiReviseHint: "AI nechá tenhle plán a změní jen to, co řekneš (počítá se do jejího limitu). Nejdřív si ho přehraj, pak napiš, co opravit - nic se nerenderuje, dokud neklikneš na Vytvořit video.",
+  idleSaver: "Mimo hru nahrávat úsporně",
+  idleSaverHint: "Když neběží hra, zásobník nahrává nejvýš 30 fps a na plný počet snímků přepne ve chvíli, kdy hra začne. Plocha 60 fps nepotřebuje a každý nahraný snímek stojí grafiku práci. Vypni, když klipuješ programy, které Kine jako hru nepozná.",
 };

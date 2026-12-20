@@ -1703,4 +1703,5 @@ export const pl: Record<Key, string> = {
   updateSplashTitle: "Aktualizacja {app}",
   updateSplashText: "Instalowanie wersji {version}. Aplikacja zaraz uruchomi się sama.",
   aiProFallback: "Kine AI Pro nie obejrzała {count} z {total} klipów (dostawca AI jest przeciążony lub skończył mu się limit). Te zmontowano na podstawie klatek i dźwięku.",
+  fpsCostHint: "Każda nagrana klatka trochę kosztuje grę, nawet gdy koduje karta graficzna: 60 fps zabiera około trzy razy więcej niż 30. Jeśli gra traci klatki podczas nagrywania, spróbuj 45 lub 30.",
 };

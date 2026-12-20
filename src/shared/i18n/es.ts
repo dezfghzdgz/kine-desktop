@@ -1703,4 +1703,5 @@ export const es: Record<Key, string> = {
   updateSplashTitle: "Actualizando {app}",
   updateSplashText: "Instalando la versión {version}. La app se reinicia sola en un momento.",
   aiProFallback: "Kine AI Pro no pudo ver {count} de {total} clips (el proveedor de IA está saturado o sin cuota). Esos se editaron a partir de fotogramas y sonido.",
+  fpsCostHint: "Cada fotograma grabado le cuesta algo al juego, aunque codifique la tarjeta gráfica: 60 fps consume unas tres veces más que 30. Si el juego pierde fotogramas al grabar, prueba 45 o 30.",
 };

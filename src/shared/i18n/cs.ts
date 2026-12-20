@@ -1703,4 +1703,5 @@ export const cs: Record<Key, string> = {
   updateSplashTitle: "{app} se aktualizuje",
   updateSplashText: "Instaluje se verze {version}. Appka se za chvilku sama znovu spustí.",
   aiProFallback: "Kine AI Pro nezhlédla {count} z {total} klipů (poskytovatel AI je přetížený nebo mu došel limit). Ty se střihly podle snímků a zvuku.",
+  fpsCostHint: "Každý nahraný snímek hru něco stojí, i když kóduje grafika: 60 fps bere asi třikrát víc než 30. Když ti hra při nahrávání ztrácí snímky, zkus 45 nebo 30.",
 };

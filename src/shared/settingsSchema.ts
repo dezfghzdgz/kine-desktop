@@ -316,7 +316,7 @@ export function sanitizeSettings(input: unknown): Settings {
       ? Math.min(CLIP_SECONDS_MAX, Math.max(CLIP_SECONDS_MIN, Math.round(clipSeconds)))
       : d.clipSeconds,
     maxHeight: oneOf(raw.maxHeight, [0, 720, 1080, 1440] as const, d.maxHeight),
-    fps: oldDefaults ? d.fps : oneOf(raw.fps, [30, 60] as const, d.fps),
+    fps: oldDefaults ? d.fps : oneOf(raw.fps, [30, 45, 60] as const, d.fps),
     codec: oneOf(raw.codec, ['auto', 'h264', 'vp9', 'vp8'] as const, d.codec),
     videoMbps: oldDefaults ? d.videoMbps : Number.isFinite(videoMbps) ? Math.min(50, Math.max(1, videoMbps)) : d.videoMbps,
     systemAudio: bool(raw.systemAudio, d.systemAudio),
@@ -446,7 +446,7 @@ export function suggestedMbps(maxHeight: Settings['maxHeight'], fps: Settings['f
   // Hry mají rychlý pohyb - na kostičky je potřeba víc než u filmu: 1080p60 ~20 Mb/s (ShadowPlay dává 50).
   const h = maxHeight === 0 ? 1080 : maxHeight;
   const base = h >= 1440 ? 20 : h >= 1080 ? 12 : 6;
-  return fps === 60 ? Math.round(base * 1.65) : base;
+  return fps === 60 ? Math.round(base * 1.65) : fps === 45 ? Math.round(base * 1.3) : base;
 }
 
 /** Kvalita zvuku (hudba v klipech): datový tok nahrávání (Opus) a ukládání / střihu (AAC), kb/s. */

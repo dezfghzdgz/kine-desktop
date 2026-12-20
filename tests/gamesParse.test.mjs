@@ -128,3 +128,16 @@ test('Linux: názvy programů - krátké z comm, dlouhé (15 znaků, zkrácené)
   assert.ok(names.has('systemd') && names.has('kine-desktop') && names.has('web content'));
   assert.ok(![...names].some((n) => n.startsWith('[') || n.startsWith('kworker')), 'vlákna jádra pryč');
 });
+
+test('výběr hry: hra ze Steamu se po přepnutí do jiného okna nepřipíše cizímu programu', () => {
+  const base = { custom: {}, windowed: new Set(), fullscreenDetection: true, minecraft: null };
+  const steam = { name: 'Pokusná hra', exe: 'steam:123', source: 'steam' };
+  const processes = new Set(['pokus.exe', 'poznamky.exe', 'jina.exe']);
+  // První přiřazení: neznámý program v popředí + Steam hlásí hru.
+  const first = chooseGame({ ...base, processes, steam, current: null, foreground: { exe: 'pokus.exe', title: 'Pokus', fullscreen: true } });
+  assert.deepEqual(first, { name: 'Pokusná hra', exe: 'pokus.exe', source: 'steam' });
+  // Alt-tab do poznámek: hra zůstává u svého programu.
+  assert.equal(chooseGame({ ...base, processes, steam, current: first, foreground: { exe: 'poznamky.exe', title: 'Poznámky', fullscreen: false } }).exe, 'pokus.exe');
+  // Program hry skončil a Steam hlásí hru dál -> přiřadí se znovu podle popředí.
+  assert.equal(chooseGame({ ...base, processes: new Set(['jina.exe']), steam, current: first, foreground: { exe: 'jina.exe', title: 'Jiná', fullscreen: true } }).exe, 'jina.exe');
+});

@@ -1703,4 +1703,5 @@ export const fr: Record<Key, string> = {
   updateSplashTitle: "Mise à jour de {app}",
   updateSplashText: "Installation de la version {version}. L'appli redémarre toute seule dans un instant.",
   aiProFallback: "Kine AI Pro n'a pas pu regarder {count} clips sur {total} (fournisseur d'IA surchargé ou quota épuisé). Ils ont été montés à partir d'images et du son.",
+  fpsCostHint: "Chaque image enregistrée coûte un peu au jeu, même quand la carte graphique encode : 60 fps prend environ trois fois plus que 30. Si le jeu perd des images pendant l'enregistrement, essaie 45 ou 30.",
 };

@@ -80,6 +80,12 @@ export function chooseGame(input: ChooseInput): DetectedGame | null {
     if (inFront) return inFront;
     if (!IGNORED_FOREGROUND.has(fg.exe) && !fg.exe.startsWith('kine')) {
       if (input.steam) {
+        // Hra už je přiřazená k programu, který pořád běží: přepnutí do jiného okna (Discord, správce
+        // úloh, prohlížeč) z něj hru nedělá - dřív se k ní připsal cizí program a hlásila se znovu.
+        const cur = input.current;
+        if (cur && cur.name === input.steam.name && cur.exe !== fg.exe && input.processes.has(cur.exe)) {
+          return candidates.find((c) => c.exe === cur.exe) ?? cur;
+        }
         // Steam ví, co běží, ale ne pod jakým programem - když je v popředí
         // neznámý program a Steam hlásí hru, je to ona (okno i celá obrazovka).
         return { name: input.steam.name, exe: fg.exe, source: 'steam' };

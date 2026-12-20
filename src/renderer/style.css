@@ -258,8 +258,9 @@ kbd {
 .side-state b { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-sub { font-size: var(--fs-xs); }
 .side-sub.warn, .hint.warn { color: var(--warn); }
-.side-actions { display: flex; gap: 6px; margin-top: 4px; }
-.side-actions button.small { flex: 1; min-height: 30px; padding: 4px 6px; font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Tlačítka se zalomí pod sebe, když se text vedle sebe nevejde ("Turn buffer off" se dřív uřízl). */
+.side-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.side-actions button.small { flex: 1 1 auto; min-width: max-content; max-width: 100%; min-height: 30px; padding: 4px 6px; font-size: var(--fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .side-actions .side-clip:not(:disabled) { color: var(--brand); }
 /* Nahrávání zápasu: tlačítko se za běhu zbarví a tiká v něm čas. */
 .side-record.recording { color: var(--danger); box-shadow: inset 0 0 0 1px rgba(255, 107, 107, 0.55); background-color: rgba(255, 107, 107, 0.12); background-image: none; font-weight: 600; font-variant-numeric: tabular-nums; }

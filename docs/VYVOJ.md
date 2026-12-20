@@ -889,6 +889,35 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.35.5
+
+**Kolik nahrávání bere hře - změřeno s hráčem** (grafika AMD, monitor 1440p, kóduje grafika):
+bez appky ~122 FPS, s nahráváním 60 fps ~112 (stejně při 1080p i 1440p - zmenšování obrazu to
+není), při 30 fps ~119. Zkouška mimo Chromium (ffmpeg `ddagrab` + `h264_amf`, obraz celou dobu
+v grafice) dala 114-116, tedy skoro totéž. Závěr: cena je za každý nasnímaný snímek a jiný způsob
+snímání by ji nezměnil - přestavba jádra nahrávání se nedělá. Chromium navíc způsob snímání
+přepnout nedovolí (přepínače zmizely).
+
+- Nová volba **45 fps** (mezi 30 a 60) a u kvality věta, že 60 fps bere asi třikrát víc než 30.
+- Kráječ hlasového chatu se pouští až s prvními daty. Když chat hraje do výchozího výstupu, nic
+  nepřijde a ffmpeg s prázdným vstupem končil chybou při každém klipu.
+- Hra ze Steamu se po přepnutí do jiného okna nepřipíše cizímu programu (v deníku pak byla
+  "hra (cizí program)" a oznámení o hře chodilo znovu).
+- Tlačítka pod stavem v levém panelu se zalomí pod sebe, když se vedle sebe nevejdou.
+
+## Novinky 0.35.4
+
+**Okénko aktualizace - třetí pokus, tentokrát s nalezeným rozdílem.** V 0.34.1 i 0.35.2 se neukázalo.
+Okénko se spouštělo jako `detached` proces; na Windows to znamená proces úplně bez konzole a
+PowerShell se v něm zřejmě vůbec nerozjede. Pomocník na klávesy, který `detached` nemá, běží - proto
+se teď okénko spouští stejně jako on. Navíc si skript píše vlastní deník (`update-splash/splash.log`:
+start / shown / error) a appka ho po startu přepíše do svého deníku ("okénko aktualizace (minule)"),
+takže příště bude vidět, co se stalo. Instalátor dál běží se svým oknem - neúspěch nic nerozbije.
+**Na Windows neověřeno.**
+
+Z deníku hráče: na notebooku na baterii video pokaždé kódoval procesor ("hardwarový kodér není"),
+ze sítě grafika. Příčina zatím neznámá - neměněno.
+
 ## Novinky 0.35.3
 
 **AI sestřih podle prvního skutečného klipu** (30 s herního klipu: 5 s tabulka, 14 s hra,

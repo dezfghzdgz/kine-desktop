@@ -66,6 +66,8 @@ type Generation = {
   chatFfmpeg: ChildProcessWithoutNullStreams | null;
   chatFfmpegClosed: Promise<void> | null;
   chatPending: Buffer[];
+  /** Snímání hlásilo start (kráječe běží) - kráječ chatu se pak pouští až s prvními daty. */
+  started?: boolean;
   chatSegments: Segment[];
   chatSeen: Set<string>;
   hasChat: boolean;
@@ -715,7 +717,12 @@ export class CaptureManager {
     }
     if (kind === 'chat') {
       if (gen.chatFfmpeg && !gen.chatFfmpeg.stdin.destroyed) gen.chatFfmpeg.stdin.write(buffer);
-      else gen.chatPending.push(buffer);
+      else {
+        gen.chatPending.push(buffer);
+        // Kráječ chatu se pouští až s prvními daty: když chat hraje do výchozího výstupu, nic nepřijde
+        // a ffmpeg s prázdným vstupem končil chybou "Invalid data" při každém klipu (zbytečný proces).
+        if (!gen.chatFfmpeg && gen.hasChat && gen.started) this.spawnSegmenter(gen, 'chat');
+      }
       return;
     }
     if (kind === 'pip') {
@@ -821,7 +828,8 @@ export class CaptureManager {
       this.writeGenerationInfo(gen);
       this.spawnSegmenter(gen);
       if (gen.hasMic) this.spawnSegmenter(gen, 'mic');
-      if (gen.hasChat) this.spawnSegmenter(gen, 'chat');
+      gen.started = true;
+      if (gen.hasChat && gen.chatPending.length > 0) this.spawnSegmenter(gen, 'chat');
       if (event.camera && !gen.hasCam) {
         gen.hasCam = true;
         this.spawnSegmenter(gen, 'cam');

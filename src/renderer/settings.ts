@@ -3520,6 +3520,7 @@ function qualityPanel() {
           'select',
           { onchange: (e: Event) => update({ fps: Number((e.target as HTMLSelectElement).value) as Settings['fps'] }) },
           h('option', { value: '30', selected: settings.fps === 30 }, '30'),
+          h('option', { value: '45', selected: settings.fps === 45 }, '45'),
           h('option', { value: '60', selected: settings.fps === 60 }, '60')
         ),
         { cls: 'grow' }
@@ -3555,6 +3556,8 @@ function qualityPanel() {
       ' ',
       status.hwEncoder === true ? t('encoderHardware') : status.hwEncoder === false ? t('encoderSoftware') : t('encoderUnknown')
     ),
+    // Kolik bere hře: měřeno - každý nahraný snímek něco stojí, i když kóduje grafika.
+    h('p', { class: 'hint fps-cost', style: 'margin:0' }, icon('info', 14), ' ', t('fpsCostHint')),
     checkbox('batterySaver', t('batterySaver'), { help: t('batterySaverHint'), icon: 'battery' }),
     h(
       'div',

@@ -109,7 +109,7 @@ import {
 import { runTestDriver } from './testDriver';
 import { WinHelper } from './winHelper';
 import { ElevatedHotkeys } from './elevatedHotkeys';
-import { closeUpdateSplash, showUpdateSplash } from './updateSplash';
+import { closeUpdateSplash, showUpdateSplash, takeSplashLog } from './updateSplash';
 import { MOMENTS_SAMPLE_RATE, MOTION_FPS, MOTION_H, MOTION_W, audioMoments, momentsLine, snapFxToMoments, stillRanges, type AudioMoments } from '../shared/aiMoments';
 import { NativeLoopback, type AudioOutputDevice } from './audioLoopback';
 import { chatAppRunning, wantChatAudio } from '../shared/chatApps';
@@ -977,6 +977,11 @@ class KineApp {
     // Pravidla pro web Kine v appce dřív, než ho otevře jakékoli okno (záložka Kine, chat vysílání).
     this.installKineWebSession();
     closeUpdateSplash(app.getPath('userData'));
+    // Jak dopadlo okénko při poslední aktualizaci (do deníku - jinak to nejde zpětně zjistit).
+    setTimeout(() => {
+      const note = takeSplashLog(app.getPath('userData'));
+      if (note) log(`okénko aktualizace (minule): ${note}`);
+    }, 4000);
     this.registerIpc();
     // Nejdřív zkratky (pomocník si je vezme při startu), pak pomocník - ať se nespouští dvakrát.
     this.registerHotkeys();

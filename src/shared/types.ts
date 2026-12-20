@@ -203,7 +203,7 @@ export type Settings = {
   clipCooldownSeconds: number;
   /** Výška obrazu: 0 = jako obrazovka. */
   maxHeight: 0 | 720 | 1080 | 1440;
-  fps: 30 | 60;
+  fps: 30 | 45 | 60;
   codec: Codec;
   /** Datový tok obrazu v Mb/s. */
   videoMbps: number;

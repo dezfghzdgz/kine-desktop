@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { log } from './log';
 
@@ -19,7 +19,11 @@ import { log } from './log';
 /** Skript okénka: jen ASCII, texty a barvu dostane v proměnných prostředí (jména s diakritikou projdou). */
 export const SPLASH_SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
+# Denik vedle skriptu: kdyz se okenko neukaze, je z nej videt, kam az skript dosel a proc skoncil.
+$logFile = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'splash.log'
+function Note([string]$text) { try { Add-Content -LiteralPath $logFile -Value ((Get-Date).ToString('s') + ' ' + $text) } catch {} }
 try {
+  Note 'start'
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -AssemblyName System.Drawing
   [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -99,16 +103,31 @@ try {
   $form.Show()
   $form.Hide()
   $form.Show()
+  Note ('shown visible=' + $form.Visible + ' at ' + $form.Left + ',' + $form.Top)
   [System.Windows.Forms.Application]::Run($form)
+  Note 'closed'
 } catch {
+  Note ('error ' + $_.Exception.Message)
   exit 1
 }
 `;
 
 const files = (userDataDir: string) => {
   const dir = join(userDataDir, 'update-splash');
-  return { dir, script: join(dir, 'splash.ps1'), flag: join(dir, 'done.flag') };
+  return { dir, script: join(dir, 'splash.ps1'), flag: join(dir, 'done.flag'), log: join(dir, 'splash.log') };
 };
+
+/** Co si okénko zapsalo při poslední aktualizaci (do deníku appky po startu); bez souboru null. */
+export function takeSplashLog(userDataDir: string): string | null {
+  try {
+    const f = files(userDataDir);
+    const text = readFileSync(f.log, 'utf8').trim().split(/\r?\n/).slice(-8).join(' | ').slice(0, 600);
+    rmSync(f.log, { force: true });
+    return text || null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Ukáže okénko (samostatný proces, appku přežije). True = spuštěno; false = nešlo spustit.
@@ -120,9 +139,12 @@ export function showUpdateSplash(userDataDir: string, o: { title: string; text: 
     const f = files(userDataDir);
     mkdirSync(f.dir, { recursive: true });
     rmSync(f.flag, { force: true });
+    rmSync(f.log, { force: true });
     writeFileSync(f.script, SPLASH_SCRIPT.replace(/\r?\n/g, '\r\n'), 'utf8');
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', f.script], {
-      detached: true,
+      // BEZ detached: na Windows to znamená proces úplně bez konzole a PowerShell se v něm nerozjede
+      // (0.34.1 a 0.35.2 se okénko neukázalo; pomocník, který detached nemá, běží). Potomek na
+      // Windows přežije konec appky i tak - nikdo ho neukončuje.
       windowsHide: true,
       stdio: 'ignore',
       env: { ...process.env, KINE_SPLASH_TITLE: o.title.slice(0, 80), KINE_SPLASH_TEXT: o.text.slice(0, 200), KINE_SPLASH_COLOR: o.color, KINE_SPLASH_EXE: o.exe, KINE_SPLASH_FLAG: f.flag, KINE_SPLASH_RESULT: o.resultFile ?? '' },

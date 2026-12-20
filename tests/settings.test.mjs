@@ -7,7 +7,7 @@ import { translate, langFromLocale, DICTS, LANG_NAMES } from '../dist/esm/i18n.j
 import { PERFORMANCE, performanceProfile } from '../dist/esm/performance.js';
 
 test('rozbité nastavení se srovná na výchozí', () => {
-  const s = sanitizeSettings({ clipSeconds: 'abc', fps: 45, codec: 'av1', clipHotkey: 'Ctrl+', detection: 'x', customGames: { ' CS2.EXE ': 'CS' }, siteUrl: 'ftp://x' });
+  const s = sanitizeSettings({ clipSeconds: 'abc', fps: 50, codec: 'av1', clipHotkey: 'Ctrl+', detection: 'x', customGames: { ' CS2.EXE ': 'CS' }, siteUrl: 'ftp://x' });
   assert.equal(s.clipSeconds, DEFAULT_SETTINGS.clipSeconds);
   assert.equal(s.fps, DEFAULT_SETTINGS.fps);
   assert.equal(DEFAULT_SETTINGS.fps, 60);

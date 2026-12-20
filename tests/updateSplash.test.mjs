@@ -18,6 +18,9 @@ test('skript okénka: ASCII, zavře se značkou i časem, nic nespouští', () =
   assert.match(SPLASH_SCRIPT, /Size\(560, 230\)/);
   assert.match(SPLASH_SCRIPT, /\$form\.Show\(\)\s+\$form\.Hide\(\)\s+\$form\.Show\(\)/);
   assert.doesNotMatch(SPLASH_SCRIPT, /Start-Process|Invoke-Expression|Remove-Item|Set-Content|DownloadString|-Verb/i);
+  // Zapisuje si jen vlastní deník vedle sebe (start / shown / error), ať jde zjistit, proč se neukázalo.
+  assert.match(SPLASH_SCRIPT, /Note 'start'/);
+  assert.match(SPLASH_SCRIPT, /Note \('error ' \+ \$_\.Exception\.Message\)/);
   const WIN = process.platform === 'win32';
   const ps = spawnSync(WIN ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', '1'], { encoding: 'utf8' });
   if (ps.status !== 0) return;

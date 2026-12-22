@@ -392,7 +392,6 @@ export const sk: Record<Key, string> = {
   generalTitle: 'Všeobecné',
   aboutUpdateErrorReason: 'Aktualizácie sa nepodarilo skontrolovať: {message}',
   aboutUpdateManual: 'Vonku je verzia {version}. Automatické stiahnutie teraz nejde - stiahni ju z Kine.',
-  aboutUpdateStore: 'Aktualizácie prichádzajú z Microsoft Store.',
   aboutDownloadUpdate: 'Stiahnuť verziu {version}',
   aboutUpdateSource: 'Aktualizácie z: {source}',
   aboutUpdateWaitsGame: 'Je k dispozícii verzia {version} - stiahne sa, keď dohráš, potom stačí kliknúť na Aktualizovať teraz.',
@@ -1711,4 +1710,8 @@ export const sk: Record<Key, string> = {
   idleSaver: "Mimo hry nahrávať úsporne",
   idleSaverHint: "Keď nebeží hra, zásobník nahráva najviac 30 fps a na plný počet snímok prepne vo chvíli, keď hra začne. Plocha 60 fps nepotrebuje a každá nahraná snímka stojí grafiku prácu. Vypni, keď klipuješ programy, ktoré Kine ako hru nespozná.",
   audioLinuxNote: "Zvuk hry sa nahráva z predvoleného výstupu (monitor PulseAudio / PipeWire).",
+  editLaneVideo: "Video",
+  editLaneGame: "Hra",
+  editLaneMic: "Mikrofón",
+  editLaneChat: "Discord / chat",
 };

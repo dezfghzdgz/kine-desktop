@@ -470,14 +470,37 @@ export function choiceFrom(on: AudioSource[], available: AudioSource[]): AudioCh
  * dva zdroje se smíchají do jedné stopy (`mix` = filtr pro -filter_complex,
  * výstup [amix]). Když zdroj ve zdroji není, použije se první stopa.
  */
-export function trimAudioPlan(layout: AudioTrackKind[] | undefined, choice: AudioChoice | undefined): { maps: string[]; tracks: AudioTrackKind[] | null; mix?: string } {
+/** Hlasitosti jednotlivých stop z editoru: jen známé zdroje, 0-2; samé 100 % = null (nic neměnit). */
+export function sanitizeTrackGains(value: unknown): Partial<Record<AudioSource, number>> | null {
+  if (!value || typeof value !== 'object') return null;
+  const out: Partial<Record<AudioSource, number>> = {};
+  for (const src of AUDIO_SOURCES) {
+    const raw = (value as Record<string, unknown>)[src];
+    if (raw === undefined || raw === null) continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && Math.abs(n - 1) > 0.005) out[src] = Math.round(Math.max(0, Math.min(2, n)) * 100) / 100;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function trimAudioPlan(layout: AudioTrackKind[] | undefined, choice: AudioChoice | undefined, gains: Partial<Record<AudioSource, number>> | null = null): { maps: string[]; tracks: AudioTrackKind[] | null; mix?: string } {
   if (choice === 'none') return { maps: [], tracks: [] };
   const known = layout && layout.length > 0 ? layout : null;
-  const wanted = choiceSources(choice);
-  if (!wanted || !known) return { maps: ['-map', '0:a?'], tracks: known };
+  // S vlastními hlasitostmi se i "všechno" míchá znovu ze samostatných stop (hotový mix už rozdělit nejde).
+  const wanted = choiceSources(choice) ?? (gains && known ? AUDIO_SOURCES.filter((src) => known.includes(src)) : null);
+  if (!wanted || !known || wanted.length === 0) return { maps: ['-map', '0:a?'], tracks: known };
   const idx = wanted.map((src) => known.indexOf(src)).filter((i) => i >= 0);
   if (idx.length === 0) return { maps: ['-map', '0:a:0?'], tracks: known.slice(0, 1) };
-  if (idx.length === 1) return { maps: ['-map', `0:a:${idx[0]}`], tracks: [known[idx[0]]] };
+  const gainOf = (i: number) => gains?.[known[i] as AudioSource] ?? 1;
+  if (idx.length === 1) {
+    const g = gainOf(idx[0]);
+    if (Math.abs(g - 1) <= 0.005) return { maps: ['-map', `0:a:${idx[0]}`], tracks: [known[idx[0]]] };
+    return { maps: ['-map', '[amix]'], tracks: [known[idx[0]]], mix: `[0:a:${idx[0]}]volume=${g},alimiter=limit=0.97:attack=5:release=50:level=false:latency=1[amix]` };
+  }
+  if (idx.some((i) => Math.abs(gainOf(i) - 1) > 0.005)) {
+    const pre = idx.map((i, k) => `[0:a:${i}]volume=${gainOf(i)}[g${k}]`).join(';');
+    return { maps: ['-map', '[amix]'], tracks: ['mix'], mix: `${pre};${idx.map((_, k) => `[g${k}]`).join('')}amix=inputs=${idx.length}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.97:attack=5:release=50:level=false:latency=1[amix]` };
+  }
   const mix = `${idx.map((i) => `[0:a:${i}]`).join('')}amix=inputs=${idx.length}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.97:attack=5:release=50:level=false:latency=1[amix]`;
   return { maps: ['-map', '[amix]'], tracks: ['mix'], mix };
 }
@@ -604,6 +627,8 @@ export type TrimPlanOptions = {
   cropPos?: number | null;
   audio?: AudioChoice;
   audioTracks?: AudioTrackKind[];
+  /** Hlasitost jednotlivých stop (editor); null = beze změny. */
+  trackGains?: Partial<Record<AudioSource, number>> | null;
   /** Rychlost (0,5 = zpomalení na polovinu, 2 = dvakrát rychleji). */
   speed?: number;
   /** Snímková frekvence zdroje - po změně rychlosti se na ni výsledek srovná (neznámá = 60). */
@@ -875,7 +900,7 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
     speedFilters.push(`setpts=(PTS-STARTPTS)/${speed}`, `fps=${Math.min(120, Math.max(1, Math.round(o.sourceFps ?? 60)))}`);
   }
   // Zvuk podle volby (všechny stopy / jeden zdroj / dvojice smíchaná / nic); rychlost přes atempo (výška hlasu zůstane).
-  const audio: { maps: string[]; tracks: AudioTrackKind[] | null; mix?: string } = o.firstAudioOnly && !o.mute ? { maps: ['-map', '0:a:0?'], tracks: (o.audioTracks ?? []).slice(0, 1) } : trimAudioPlan(o.audioTracks, o.mute ? 'none' : o.audio);
+  const audio: { maps: string[]; tracks: AudioTrackKind[] | null; mix?: string } = o.firstAudioOnly && !o.mute ? { maps: ['-map', '0:a:0?'], tracks: (o.audioTracks ?? []).slice(0, 1) } : trimAudioPlan(o.audioTracks, o.mute ? 'none' : o.audio, o.trackGains ?? null);
   const tempo = atempoChain(speed);
   const fades = fadeFilters(outputSeconds, o.fadeIn, o.fadeOut);
   // Efekty AI sestřihu: na obraz hry (rozměr po výřezu na výšku), přechod až na hotový obraz.

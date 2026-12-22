@@ -37,6 +37,8 @@ export type TrimRequest = {
   /** Vlastní poloha výřezu na výšku (0 = vlevo, 1 = vpravo); null = podle `vertical`. */
   cropPos?: number | null;
   audio?: AudioChoice;
+  /** Hlasitost jednotlivých stop (jen ty změněné); null = beze změny. */
+  trackGains?: Partial<Record<AudioSource, number>> | null;
   /** Rychlost (0,5 = zpomalení, 2 = dvakrát rychleji). */
   speed?: number;
   /** Hlasitost výsledku (1 = beze změny, 0-2) a roztmívačka / zatmívačka (půl vteřiny, obraz i zvuk). */
@@ -170,6 +172,8 @@ export type PlayerOptions = {
   /** Bez tohohle se klip jen přehrává (žádné tlačítko Upravit). */
   edit?: {
     run: (clip: Clip, request: TrimRequest) => Promise<Clip>;
+    /** Průběh hlasitosti stop pro časovou osu; bez tohohle jsou řádky stop bez křivky. */
+    peaks?: (clip: Clip) => Promise<{ kind: string; peaks: number[] }[]>;
     onProgress: (cb: (p: { id: string; percent: number }) => void) => () => void;
     /** GIF z úseku; bez tohohle formát GIF v nabídce není. */
     gif?: (clip: Clip, range: { start: number; end: number }) => Promise<{ file: string; sizeBytes: number; lengthSeconds: number }>;
@@ -1025,11 +1029,20 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   const playhead = h('div', { class: 'tl-playhead' });
   /** Značky momentů nahrávky na časové ose (kde hráč zmáčkl klip). */
   const ticks = h('div', { class: 'tl-ticks' });
-  const timeline = h('div', { class: 'tl' }, track, ticks, range, handleStart, handleEnd, playhead);
+  // Editor (0.36.0): osa přes celou šířku okna - nahoře políčka videa, pod nimi řádek pro každou stopu
+  // zvuku (hra / mikrofon / Discord) s křivkou hlasitosti. Co je mimo výběr, je ztmavené.
+  const film = h('div', { class: 'tl-film' });
+  const lanesEl = h('div', { class: 'tl-lanes' });
+  const shadeBefore = h('div', { class: 'tl-shade' });
+  const shadeAfter = h('div', { class: 'tl-shade' });
+  const timeline = h('div', { class: 'tl' }, film, lanesEl, track, ticks, shadeBefore, shadeAfter, range, handleStart, handleEnd, playhead);
+  /** Popisky řádků vlevo od osy: vypnout stopu, nastavit její hlasitost. */
+  const laneHeads = h('div', { class: 'tl-heads' });
+  let trackGains: Partial<Record<AudioSource, number>> = {};
   const startVal = h('b', {});
   const endVal = h('b', {});
   const lenVal = h('b', {});
-  const muteBox = h('input', { type: 'checkbox', onchange: (e: Event) => { mute = (e.target as HTMLInputElement).checked; refreshButtons(); applyPreviewAudio(); } }) as HTMLInputElement;
+  const muteBox = h('input', { type: 'checkbox', onchange: (e: Event) => { mute = (e.target as HTMLInputElement).checked; refreshLanes(); refreshButtons(); applyPreviewAudio(); } }) as HTMLInputElement;
   const muteLabel = h('label', { class: 'check trim-mute', style: 'align-items:center' }, muteBox, t('trimMute'));
   // Klip se samostatnými stopami: místo "bez zvuku" výběr, co v uloženém klipu bude (třeba bez vlastního hlasu).
   const audioSelect = h('select', {
@@ -1133,6 +1146,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     fillAudioSelect();
     audioSelect.value = audioChoice;
     muteBox.checked = mute;
+    if (reset) trackGains = {};
     const available = availableSources();
     for (const src of AUDIO_SOURCES) sourceChips[src].classList.toggle('hidden', !separate || !available.includes(src));
     refreshTrackChips();
@@ -1146,6 +1160,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       sourceChips[src].classList.toggle('off', !active);
       sourceChips[src].setAttribute('aria-pressed', active ? 'true' : 'false');
     }
+    refreshLanes();
   }
   /** Vypne / zapne zvuk hry, mikrofon nebo chat - v náhledu hned a stejně se pak uloží v úpravách. */
   function toggleTrack(kind: AudioSource) {
@@ -1441,31 +1456,168 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       },
       dir < 0 ? '−0,1 s' : '+0,1 s'
     );
-  // Úpravy ve třech krocích pod sebou (0.31.0): 1 vyber úsek, 2 uprav, 3 ulož - ať je hned vidět, co kde je.
-  const stepTitle = (n: number, text: string, extra?: Node | null) => h('div', { class: 'trim-step-title' }, h('span', { class: 'trim-step-n' }, String(n)), h('b', {}, text), h('span', { class: 'grow' }), extra ?? null);
-  trim.append(
-    stepTitle(1, t('trimStepPick'), h('span', { class: 'trim-times faint' }, startVal, ' – ', endVal, ' · ', lenVal)),
-    timeline,
+  // Editor (0.36.0): vpravo nástroje (karty) a uložení, dole přes celou šířku časová osa. Na úzkém okně
+  // se obojí skládá pod video jako dřív (style.css .player-box.editing).
+  const tools2 = h(
+    'div',
+    { class: 'trim-side' },
+    h('div', { class: 'trim-tabs', role: 'tablist' }, tabBtns.format, tabBtns.sound, tabBtns.overlays, tabBtns.subs),
+    h('div', { class: 'trim-side-body' }, outputPane, soundPane, overlaysRow, panes.subs),
+    h('div', { class: 'trim-actions' }, uploadedNote, h('div', { class: 'row trim-progress-row' }, progress, progressText), saveNewBtn, replaceBtn)
+  );
+  const bottom = h(
+    'div',
+    { class: 'trim-bottom' },
     h(
       'div',
       { class: 'trim-vals' },
-      h('button', { class: 'small trim-set-start', title: t('trimHint'), onclick: () => setStart(video.currentTime) }, t('trimSetStart')),
-      h('button', { class: 'small trim-set-end', title: t('trimHint'), onclick: () => setEnd(video.currentTime) }, t('trimSetEnd')),
-      h('button', { class: 'small quiet', onclick: () => playSelection() }, icon('play', 13), t('trimPlaySelection')),
-      h('span', { class: 'grow' }),
+      h('button', { class: 'small trim-play', title: t('trimPlaySelection'), onclick: () => playSelection() }, icon('play', 13), t('trimPlaySelection')),
+      h('button', { class: 'small quiet trim-set-start', title: t('trimHint'), onclick: () => setStart(video.currentTime) }, t('trimSetStart')),
+      h('button', { class: 'small quiet trim-set-end', title: t('trimHint'), onclick: () => setEnd(video.currentTime) }, t('trimSetEnd')),
       h('span', { class: 'trim-steps' }, stepBtn(-1), stepBtn(1)),
-      edit?.thumbnail ? h('button', { class: 'small quiet thumb-frame', title: t('thumbFrameHint'), onclick: () => void useFrameAsThumb() }, icon('image', 14), t('thumbFrame')) : null
+      edit?.thumbnail ? h('button', { class: 'small quiet thumb-frame', title: t('thumbFrameHint'), onclick: () => void useFrameAsThumb() }, icon('image', 14), t('thumbFrame')) : null,
+      h('span', { class: 'grow' }),
+      h('span', { class: 'faint trim-keys' }, t('trimKeysHint')),
+      h('span', { class: 'trim-times faint' }, startVal, ' – ', endVal, ' · ', lenVal)
     ),
-    stepTitle(2, t('trimStepAdjust'), h('span', { class: 'faint trim-keys' }, t('trimKeysHint'))),
-    h('div', { class: 'trim-tabs', role: 'tablist' }, tabBtns.format, tabBtns.sound, tabBtns.overlays, tabBtns.subs),
-    outputPane,
-    soundPane,
-    overlaysRow,
-    panes.subs,
-    uploadedNote,
-    stepTitle(3, t('trimStepSave')),
-    h('div', { class: 'row trim-actions' }, saveNewBtn, replaceBtn, progress, progressText)
+    h('div', { class: 'tl-wrap' }, laneHeads, timeline)
   );
+  trim.append(tools2, bottom);
+
+  // ---- řádky stop a políčka videa ------------------------------------------------------------
+  type Lane = { kind: AudioSource | 'mix'; head: HTMLElement; row: HTMLElement; canvas: HTMLCanvasElement; button: HTMLButtonElement; gain: HTMLInputElement | null; peaks: number[] | null };
+  let lanes: Lane[] = [];
+  let laneRun = 0;
+  const laneIcon = { game: 'volume', mic: 'mic', chat: 'chat', mix: 'volume' } as const;
+  /** Řádky podle stop klipu; křivky a políčka se dopočítají na pozadí. */
+  function buildLanes() {
+    const run = ++laneRun;
+    clear(laneHeads);
+    clear(lanesEl);
+    clear(film);
+    laneHeads.append(h('div', { class: 'tl-head film' }, icon('film', 14), h('span', {}, t('editLaneVideo'))));
+    const kinds: (AudioSource | 'mix')[] = separateTracks() ? availableSources() : ['mix'];
+    const names = { game: t('editLaneGame'), mic: t('editLaneMic'), chat: t('editLaneChat'), mix: t('trimAudio') };
+    lanes = kinds.map((kind) => {
+      const button = h('button', { class: 'tl-mute', title: names[kind], onclick: () => {
+        if (kind === 'mix') { mute = !mute; muteBox.checked = mute; refreshLanes(); refreshButtons(); applyPreviewAudio(); } else toggleTrack(kind);
+      } }, icon(laneIcon[kind], 14), h('span', {}, names[kind])) as HTMLButtonElement;
+      const gain = kind === 'mix' ? null : (h('input', {
+        type: 'range', class: 'tl-gain', min: '0', max: '200', step: '5', value: '100', 'aria-label': `${t('trimVolume')}: ${names[kind]}`, title: '100 %',
+        oninput: (e: Event) => {
+          const v = Number((e.target as HTMLInputElement).value) / 100;
+          if (Math.abs(v - 1) < 0.005) delete trackGains[kind];
+          else trackGains[kind] = v;
+          refreshLanes();
+          refreshButtons();
+        },
+        ondblclick: () => { delete trackGains[kind]; refreshLanes(); refreshButtons(); },
+      }) as HTMLInputElement);
+      const canvas = h('canvas', { class: 'tl-wave' }) as HTMLCanvasElement;
+      const row = h('div', { class: `tl-lane ${kind}` }, canvas);
+      const head = h('div', { class: `tl-head ${kind}` }, button, gain);
+      laneHeads.append(head);
+      lanesEl.append(row);
+      return { kind, head, row, canvas, button, gain, peaks: null };
+    });
+    timeline.style.setProperty('--lanes', String(lanes.length));
+    refreshLanes();
+    const forClip = clip;
+    void edit?.peaks?.(forClip).then((list) => {
+      if (closed || run !== laneRun) return;
+      for (const lane of lanes) lane.peaks = list.find((x) => x.kind === lane.kind)?.peaks ?? null;
+      drawWaves();
+    }, () => undefined);
+    void buildFilm(run, forClip);
+  }
+  /** Zapnuté / vypnuté stopy a jejich hlasitost na řádcích. */
+  function refreshLanes() {
+    if (!lanes?.length) return;
+    const on = sourcesOn();
+    for (const lane of lanes) {
+      const active = lane.kind === 'mix' ? !mute : on.includes(lane.kind);
+      lane.head.classList.toggle('off', !active);
+      lane.row.classList.toggle('off', !active);
+      lane.button.setAttribute('aria-pressed', active ? 'true' : 'false');
+      if (lane.gain && lane.kind !== 'mix') {
+        const v = Math.round((trackGains[lane.kind] ?? 1) * 100);
+        lane.gain.value = String(v);
+        lane.gain.title = `${v} %`;
+        lane.gain.disabled = !active;
+      }
+    }
+    drawWaves();
+  }
+  function drawWaves() {
+    for (const lane of lanes) {
+      const w = Math.round(lane.row.clientWidth);
+      const hgt = Math.round(lane.row.clientHeight);
+      if (w < 10 || hgt < 6) continue;
+      const k = Math.min(2, window.devicePixelRatio || 1);
+      lane.canvas.width = Math.round(w * k);
+      lane.canvas.height = Math.round(hgt * k);
+      const ctx = lane.canvas.getContext('2d');
+      if (!ctx || !lane.peaks) continue;
+      ctx.fillStyle = getComputedStyle(lane.row).color;
+      const gain = lane.kind === 'mix' ? 1 : trackGains[lane.kind] ?? 1;
+      const bar = 3 * k;
+      const count = Math.floor(lane.canvas.width / bar);
+      const mid = lane.canvas.height / 2;
+      for (let i = 0; i < count; i++) {
+        const from = Math.floor((i * lane.peaks.length) / count);
+        const to = Math.max(from + 1, Math.floor(((i + 1) * lane.peaks.length) / count));
+        let peak = 0;
+        for (let j = from; j < to && j < lane.peaks.length; j++) peak = Math.max(peak, lane.peaks[j]);
+        // Odmocnina: tichá řeč je na ose vidět, i když hra křičí.
+        const half = Math.max(k * 0.75, Math.sqrt(Math.min(1, peak * gain)) * (mid - k));
+        ctx.fillRect(i * bar, mid - half, 2 * k, half * 2);
+      }
+    }
+  }
+  /** Políčka videa: vlastní skryté video přeskáče klip a každý snímek nakreslí do plátna. */
+  let filmVideo: HTMLVideoElement | null = null;
+  function stopFilm() {
+    const v = filmVideo;
+    filmVideo = null;
+    if (!v) return;
+    v.removeAttribute('src');
+    v.load();
+  }
+  async function buildFilm(run: number, forClip: Clip) {
+    stopFilm();
+    const total = forClip.durationSeconds;
+    if (!(total > 0)) return;
+    const count = 14;
+    const cells = Array.from({ length: count }, () => h('canvas', { class: 'tl-cell', width: '160', height: '90' }) as HTMLCanvasElement);
+    film.append(...cells);
+    const v = h('video', { muted: true, preload: 'auto', playsinline: true }) as HTMLVideoElement;
+    v.muted = true;
+    filmVideo = v;
+    const wait = (event: string) => new Promise<boolean>((resolve) => {
+      const done = (ok: boolean) => { window.clearTimeout(timer); v.removeEventListener(event, good); v.removeEventListener('error', bad); resolve(ok); };
+      const good = () => done(true);
+      const bad = () => done(false);
+      const timer = window.setTimeout(() => done(false), 4000);
+      v.addEventListener(event, good);
+      v.addEventListener('error', bad);
+    });
+    v.src = fileUrl(forClip.file);
+    if (!(await wait('loadeddata'))) return stopFilm();
+    for (let i = 0; i < count; i++) {
+      if (closed || !editing || run !== laneRun || filmVideo !== v) return;
+      const seeked = wait('seeked');
+      v.currentTime = Math.min(total - 0.05, ((i + 0.5) * total) / count);
+      if (!(await seeked)) break;
+      const ctx = cells[i].getContext('2d');
+      if (!ctx || !v.videoWidth) continue;
+      const k = Math.max(160 / v.videoWidth, 90 / v.videoHeight);
+      ctx.drawImage(v, (160 - v.videoWidth * k) / 2, (90 - v.videoHeight * k) / 2, v.videoWidth * k, v.videoHeight * k);
+    }
+    if (filmVideo === v) stopFilm();
+  }
+  const laneWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => drawWaves()) : null;
+  laneWatch?.observe(lanesEl);
+
   syncAudioChoice();
 
   // ---- video ----------------------------------------------------------------------
@@ -2410,6 +2562,10 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   function layout() {
     range.style.left = pct(start);
     range.style.width = duration > 0 ? `${((end - start) / duration) * 100}%` : '0%';
+    shadeBefore.style.left = '0';
+    shadeBefore.style.width = pct(start);
+    shadeAfter.style.left = pct(end);
+    shadeAfter.style.right = '0';
     handleStart.style.left = pct(start);
     handleEnd.style.left = pct(end);
     startVal.textContent = formatTime(start);
@@ -2522,7 +2678,11 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       fadeOutBox.checked = false;
       setEditTab('format');
       subsPane?.setClip(clip);
+      buildLanes();
     } else {
+      laneRun++;
+      stopFilm();
+      trackGains = {};
       subsPane?.setClip(null);
       speed = 1;
       applyRate();
@@ -2541,7 +2701,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     // S kamerou zvlášť je i "nic nezměněno" práce: uložení ji zapeče do obrazu.
     const soundSame = mute || (Math.abs(editVolume - 1) < 0.005);
     if (subsPane?.burnDoc()) return false;
-    return start <= 0.05 && end >= duration - 0.05 && !mute && audioChoice === 'mix' && soundSame && !fadeIn && !fadeOut && !vertical && !gif && speed === 1 && !hasOverlays() && !clip.camera && !clip.pip;
+    return start <= 0.05 && end >= duration - 0.05 && !mute && audioChoice === 'mix' && soundSame && !fadeIn && !fadeOut && Object.keys(trackGains).length === 0 && !vertical && !gif && speed === 1 && !hasOverlays() && !clip.camera && !clip.pip;
   }
   /** GIF: úsek musí být nejvýš GIF_MAX_SECONDS. */
   function gifTooLong(): boolean {
@@ -2684,7 +2844,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       // Překryvy: text jako PNG (stejný obrázek jako v náhledu), obrázky a GIFy jako soubor; ffmpeg je položí na obraz.
       const overlayList = await overlayRequests();
       await subsPane?.flush();
-      const result = await edit.run(original, { subtitles: gif ? null : subsPane?.burnDoc() ?? null, start, end, mute, mode, vertical: vertical ?? undefined, cropPos: vertical && vertical !== 'blur' ? cropPos : null, audio: audioChoice, speed, volume: editVolume, fadeIn, fadeOut, overlays: overlayList });
+      const result = await edit.run(original, { subtitles: gif ? null : subsPane?.burnDoc() ?? null, start, end, mute, mode, vertical: vertical ?? undefined, cropPos: vertical && vertical !== 'blur' ? cropPos : null, audio: audioChoice, trackGains: Object.keys(trackGains).length > 0 ? { ...trackGains } : null, speed, volume: editVolume, fadeIn, fadeOut, overlays: overlayList });
       clip = result;
       renderMarkers();
       titleEl.textContent = clip.title;
@@ -2782,6 +2942,9 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     }
     window.removeEventListener('resize', onResize);
     sizeWatch?.disconnect();
+    laneWatch?.disconnect();
+    laneRun++;
+    stopFilm();
     for (const id of settleTimers) window.clearTimeout(id);
     if (raf) cancelAnimationFrame(raf);
     if (guard) clearTimeout(guard);

@@ -145,3 +145,15 @@ test('stojící obraz: úseky bez pohybu aspoň 2,5 s; krátké zastavení a poh
   assert.match(line.text, /picture still \d/);
   assert.match(MOMENTS_PROMPT, /"picture still" means nothing moves on screen/);
 });
+
+test('křivka zvuku: špičky po kouscích, 0-1, konec se neztratí', async () => {
+  const { peakBuckets } = await import('../dist/esm/aiMoments.js');
+  const s = new Float32Array(1000);
+  s[10] = -0.5; s[999] = 2;
+  const p = peakBuckets(s, 10);
+  assert.equal(p.length, 10);
+  assert.equal(p[0], 0.5);
+  assert.equal(p[9], 1);
+  assert.equal(p[5], 0);
+  assert.deepEqual(peakBuckets(new Float32Array(0), 3), [0, 0, 0]);
+});

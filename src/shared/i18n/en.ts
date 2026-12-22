@@ -407,7 +407,6 @@ export const en = {
   generalTitle: 'General',
   aboutUpdateErrorReason: 'Could not check for updates: {message}',
   aboutUpdateManual: 'Version {version} is out. Automatic download is not available right now - get it from Kine.',
-  aboutUpdateStore: 'Updates come from the Microsoft Store.',
   aboutDownloadUpdate: 'Download version {version}',
   aboutUpdateSource: 'Updates from: {source}',
   aboutUpdateWaitsGame: 'Version {version} is available - it downloads once you stop playing, then just click Update now.',
@@ -1726,6 +1725,10 @@ export const en = {
   idleSaver: "Record lighter outside games",
   idleSaverHint: "When no game is running, the buffer records at most 30 fps and switches to your full frame rate the moment a game starts. The desktop does not need 60 fps and every recorded frame costs the graphics card some work. Turn it off if you clip programs Kine does not recognise as games.",
   audioLinuxNote: "Game sound is recorded from your default output (PulseAudio / PipeWire monitor).",
+  editLaneVideo: "Video",
+  editLaneGame: "Game",
+  editLaneMic: "Microphone",
+  editLaneChat: "Discord / chat",
 } as const;
 
 export type Key = keyof typeof en;

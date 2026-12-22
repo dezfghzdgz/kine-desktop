@@ -392,7 +392,6 @@ export const es: Record<Key, string> = {
   generalTitle: 'General',
   aboutUpdateErrorReason: 'No se pudieron comprobar las actualizaciones: {message}',
   aboutUpdateManual: 'Ya está la versión {version}. La descarga automática no funciona ahora - descárgala desde Kine.',
-  aboutUpdateStore: 'Las actualizaciones llegan desde Microsoft Store.',
   aboutDownloadUpdate: 'Descargar la versión {version}',
   aboutUpdateSource: 'Actualizaciones desde: {source}',
   aboutUpdateWaitsGame: 'Hay una versión {version} disponible: se descargará cuando dejes de jugar y luego solo tienes que pulsar Actualizar ahora.',
@@ -1711,4 +1710,8 @@ export const es: Record<Key, string> = {
   idleSaver: "Grabar más ligero fuera de los juegos",
   idleSaverHint: "Cuando no hay ningún juego en marcha, el búfer graba como máximo a 30 fps y pasa a tu tasa completa en cuanto empieza un juego. El escritorio no necesita 60 fps y cada fotograma grabado le cuesta trabajo a la gráfica. Desactívalo si haces clips de programas que Kine no reconoce como juegos.",
   audioLinuxNote: "El sonido del juego se graba de la salida predeterminada (monitor de PulseAudio / PipeWire).",
+  editLaneVideo: "Vídeo",
+  editLaneGame: "Juego",
+  editLaneMic: "Micrófono",
+  editLaneChat: "Discord / chat",
 };

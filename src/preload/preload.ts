@@ -139,6 +139,8 @@ const kine = {
     ipcRenderer.invoke('gifs:search', query, offset),
   pickGif: (gif: { id: string; title: string; full: { url: string } }): Promise<{ file: string; kind: 'gif'; name: string; url: string } | null> => ipcRenderer.invoke('gifs:pick', gif),
   /** Kamera zvlášť (Clip.camera) posunutá / zvětšená v přehrávači: levý horní roh a šířka jako podíly obrazu. */
+  /** Průběh hlasitosti stop klipu (časová osa editoru). */
+  clipPeaks: (id: string): Promise<{ kind: string; peaks: number[] }[]> => ipcRenderer.invoke('clips:peaks', id),
   setClipCamera: (id: string, layout: { x: number; y: number; w: number }): Promise<Clip | null> => ipcRenderer.invoke('clips:setCamera', id, layout),
   /** Obraz v obraze / kamera v klipu: poloha, schovat, prohodit s hlavním obrazem. */
   setClipLayers: (id: string, patch: { pip?: { x?: number; y?: number; w?: number; hidden?: boolean; swapped?: boolean }; camera?: { hidden?: boolean } }): Promise<Clip | null> => ipcRenderer.invoke('clips:setLayers', id, patch),

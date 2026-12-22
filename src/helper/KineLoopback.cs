@@ -699,7 +699,13 @@ namespace KineLoopback
                         }
                     }
                     // Hlasový chat zvlášť: zvuk hry = všechno kromě procesu chatu (jen s výchozím výstupem).
-                    int chatPid = splitWanted && !splitFailed && fixedId == null ? ChatApps.RootPid() : 0;
+                    int chatPid = 0;
+                    if (splitWanted && !splitFailed && fixedId == null)
+                    {
+                        IMMDeviceEnumerator se = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
+                        try { chatPid = SplitPid(se, false); }
+                        finally { Marshal.ReleaseComObject(se); }
+                    }
                     reopenForSplit = false;
                     if (chatPid != 0)
                     {
@@ -813,6 +819,26 @@ namespace KineLoopback
             }
             first = chosen;
             second = DeviceActive(enumerator, chosen) ? null : DefaultDeviceId(enumerator);
+        }
+
+        /// <summary>
+        /// Proces chatu, který se má nahrávat zvlášť (0 = tentokrát postaru, celé zařízení). Obě strany
+        /// (hra i chat) se rozhodují podle stejného pravidla, ať chat není dvakrát ani nikde:
+        ///  - hra: chat hraje do JINÉHO výstupu než výchozí (sluchátka zvolená v Discordu, SteelSeries Sonar)
+        ///    -> ve výchozím výstupu není a vynechávat se nemusí. "Všechno kromě chatu" by navíc u virtuálních
+        ///    mixérů přidalo zvuk podruhé (mixér ho přehrává dál pod svým jménem).
+        ///  - chat: vždycky přímo z procesu; s ručně vybraným výstupem hry jen když hraje jinam než do něj
+        ///    (jinak už ve zvuku hry je).
+        /// </summary>
+        static int SplitPid(IMMDeviceEnumerator enumerator, bool forChat)
+        {
+            if (!splitWanted || splitFailed) return 0;
+            int pid = ChatApps.RootPid();
+            if (pid == 0) return 0;
+            if (forChat && EnvId("KINE_LOOPBACK_EXCLUDE") == null) return pid;
+            bool elsewhere;
+            try { elsewhere = FindChat(enumerator) != null; } catch (Exception) { elsewhere = false; }
+            return forChat == elsewhere ? pid : 0;
         }
 
         static string FindChat(IMMDeviceEnumerator enumerator)
@@ -946,12 +972,13 @@ namespace KineLoopback
                 first = null;
             }
             // Bez chatu na jiném výstupu hned "nic" - appka podle toho pozná, že nic míchat nemusí.
-            if (first == null) SendIdle();
+            // Když se chat bude brát z procesu, nehlásit nejdřív "nic" (hned by to vystřídal opak).
+            if (first == null && SplitPid(enumerator, true) == 0) SendIdle();
             int failures = 0;
             while (true)
             {
                 // Nově: zvuk přímo z procesu chatu (ať hraje do kteréhokoli výstupu, i do výchozího).
-                int chatPid = splitWanted && !splitFailed ? ChatApps.RootPid() : 0;
+                int chatPid = SplitPid(enumerator, true);
                 if (chatPid != 0)
                 {
                     try
@@ -1124,7 +1151,7 @@ namespace KineLoopback
                     if (splitWanted && !splitFailed && (procPid != 0 || (!chatMode && deviceId == null && wantedId == null)) && Environment.TickCount - lastSplitCheck >= 2000)
                     {
                         lastSplitCheck = Environment.TickCount;
-                        if (ChatApps.RootPid() != procPid)
+                        if (SplitPid(enumerator, chatMode) != procPid)
                         {
                             reopenForSplit = true;
                             return;

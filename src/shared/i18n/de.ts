@@ -392,7 +392,6 @@ export const de: Record<Key, string> = {
   generalTitle: 'Allgemein',
   aboutUpdateErrorReason: 'Updates konnten nicht geprüft werden: {message}',
   aboutUpdateManual: 'Version {version} ist da. Der automatische Download geht gerade nicht - hol sie dir von Kine.',
-  aboutUpdateStore: 'Updates kommen aus dem Microsoft Store.',
   aboutDownloadUpdate: 'Version {version} herunterladen',
   aboutUpdateSource: 'Updates von: {source}',
   aboutUpdateWaitsGame: 'Version {version} ist verfügbar - sie wird geladen, sobald du nicht mehr spielst, dann einfach auf Jetzt aktualisieren klicken.',
@@ -1711,4 +1710,8 @@ export const de: Record<Key, string> = {
   idleSaver: "Außerhalb von Spielen sparsam aufnehmen",
   idleSaverHint: "Läuft kein Spiel, nimmt der Puffer höchstens 30 fps auf und schaltet beim Spielstart auf deine volle Bildrate. Der Desktop braucht keine 60 fps und jedes aufgenommene Bild kostet die Grafikkarte Arbeit. Schalte es aus, wenn du Programme clippst, die Kine nicht als Spiel erkennt.",
   audioLinuxNote: "Der Spielton wird vom Standardausgang aufgenommen (PulseAudio-/PipeWire-Monitor).",
+  editLaneVideo: "Video",
+  editLaneGame: "Spiel",
+  editLaneMic: "Mikrofon",
+  editLaneChat: "Discord / Chat",
 };

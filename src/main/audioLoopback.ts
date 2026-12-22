@@ -145,7 +145,9 @@ out.write('KLB1');
 const rate = 48000;
 let n = 0;
 let started = 0;
-fmt(process.env.KINE_TEST_FAKE_CHAT_IDLE ? '' : 'fake-chat');
+// Jako skutečný pomocník: nejdřív "nic" a hned nato "chat jede" (hlášení nesmí zapadnout).
+fmt('');
+if (!process.env.KINE_TEST_FAKE_CHAT_IDLE) setTimeout(() => fmt('fake-chat'), 5);
 setInterval(() => {
   if (!started) started = Date.now();
   const want = Math.floor(((Date.now() - started) / 1000) * rate);
@@ -367,6 +369,8 @@ export class NativeLoopback {
    * pomocník zařízení otevře, nebo chybu (Windows nepustí, zařízení nejde
    * ani takhle, nic do 10 s). Zvuk pak chodí jako 'loopback:audio'.
    */
+  /** Pomocník pořád padá a už se nezkouší (hlasový chat pak musí zůstat ve zvuku hry). */
+  onGaveUp: ((why: string) => void) | null = null;
   /** Hlasový chat zvlášť: chat = zvuk jeho procesu, zvuk hry = všechno kromě něj (KINE_LOOPBACK_SPLIT). */
   private split = false;
   start(target: WebContents, opts: { device?: string | null; exclude?: string | null; split?: boolean } = {}): Promise<LoopbackStart> {
@@ -479,6 +483,7 @@ export class NativeLoopback {
     if (this.restarts.length >= 3 || this.blocked) {
       log(`${this.what}: pomocník pořád padá (${why}) - konec`);
       this.send(this.channel('ended'), why);
+      this.onGaveUp?.(why);
       this.wanted = false;
       return;
     }

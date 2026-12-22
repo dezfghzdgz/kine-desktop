@@ -434,13 +434,21 @@ let chatRun = 0;
 let chatWanted = false;
 
 type ChatStart = Awaited<ReturnType<KineCaptureBridge['chatLoopbackStart']>>;
-type ChatRequest = { run: number; result: Promise<ChatStart> };
+/** `latest` = poslední hlášení pomocníka (null = od startu žádné nové); `off` = přestat poslouchat. */
+type ChatRequest = { run: number; result: Promise<ChatStart>; latest: { sampleRate: number; device: string } | null; off: () => void };
 
 /** Pomocník pro chat se pouští hned na začátku startu (PowerShell + překlad C# chvíli trvá) - souběžně s obrazem. */
 function requestChatHelper(): ChatRequest {
   stopChatMix();
   const run = ++chatRun;
-  return { run, result: bridge.chatLoopbackStart().catch((e: unknown): ChatStart => ({ ok: false, error: errorText(e) })) };
+  // Poslouchat hned: pomocník může hlásit "nic" a za pár ms "chat jede" - dřív, než se rozjede obraz a
+  // vznikne mixér. To druhé hlášení se dřív ztratilo a chat se celou dobu zahazoval (Discord v klipu nebyl).
+  const request: ChatRequest = { run, latest: null, off: () => undefined, result: Promise.resolve({ ok: false, error: 'not started' }) };
+  request.off = bridge.onChatLoopbackFormat((format) => {
+    request.latest = format;
+  });
+  request.result = bridge.chatLoopbackStart().catch((e: unknown): ChatStart => ({ ok: false, error: errorText(e) }));
+  return request;
 }
 
 /**
@@ -450,6 +458,7 @@ function requestChatHelper(): ChatRequest {
 async function startChatMix(systemTrack: MediaStreamTrack, request: ChatRequest, separate: boolean): Promise<{ track: MediaStreamTrack; chat: MediaStreamTrack | null }> {
   const run = request.run;
   const result = await request.result;
+  request.off();
   const unchanged = { track: systemTrack, chat: null };
   if (run !== chatRun) {
     if (result.ok) bridge.chatLoopbackStop();
@@ -482,8 +491,9 @@ async function startChatMix(systemTrack: MediaStreamTrack, request: ChatRequest,
     } else {
       dest = native!.dest;
     }
-    const feed: NativeState = { ctx, dest, rate: result.format.sampleRate || 48000, next: 0, off: [], live: true };
-    const mix: ChatMix = { ctx, dest, feed, own: !native, ownDest: separate || !native, on: !!result.format.device, off: [] };
+    const said = request.latest ?? result.format;
+    const feed: NativeState = { ctx, dest, rate: said.sampleRate || 48000, next: 0, off: [], live: true };
+    const mix: ChatMix = { ctx, dest, feed, own: !native, ownDest: separate || !native, on: !!said.device, off: [] };
     mix.off.push(
       bridge.onChatLoopbackFormat((format) => {
         if (format.sampleRate > 0) feed.rate = format.sampleRate;

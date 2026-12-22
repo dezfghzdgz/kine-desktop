@@ -889,6 +889,22 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.36.0
+
+- **Discord zase v klipech.** Od 0.35.9 zvuk hry proces chatu vynechává a chat jde vlastní stopou. Pomocník
+  ale po startu hlásí "nic" a hned nato "chat jede"; druhé hlášení přišlo dřív, než ho okno snímání
+  poslouchalo, a zvuk chatu se celou dobu zahazoval (`capture.ts` `requestChatHelper`: poslouchá se hned).
+  Když chat zvlášť nejde vůbec, snímání se rozjede znovu a chat zůstane ve zvuku hry (`dropChatSplit`).
+  Zvuk hry vynechá proces chatu jen tehdy, když chat hraje do výchozího výstupu (`SplitPid` v
+  `KineLoopback.cs`) - s virtuálními mixéry by byl jinak dvakrát.
+  Test: falešný pomocník se na Linuxu od 0.35.9 vůbec nepouštěl (podmínka `platform !== 'linux'`), takže
+  `chatAudioClip` / `chatTrackSeparate` vycházely false a nikdo je nehlídal. Teď jsou povinné.
+- **Nový editor klipu.** Přes celé okno: vlevo velké video, vpravo nástroje a uložení, dole časová osa s
+  políčky videa a řádkem pro každou stopu zvuku (křivka, vypnutí, vlastní hlasitost 0-200 %; dvojklik na
+  posuvník = 100 %). Pod 900 px šířky se skládá pod sebe. Křivky počítá `clips:peaks` (do 15 min).
+- **Hlasitost jednotlivých stop** (`trackGains` -> `trimAudioPlan`): výsledek se míchá ze samostatných stop,
+  takže upravený klip má pak jen jednu společnou stopu. Náhled hlasitost stop nepřehrává, jen vypnutí.
+
 ## Novinky 0.35.9
 
 (Verze 0.35.8 vyšla jen s novým číslem - soubory opravy se nahrály do kořene repa místo do složek,

@@ -392,7 +392,6 @@ export const fr: Record<Key, string> = {
   generalTitle: 'Général',
   aboutUpdateErrorReason: 'Impossible de vérifier les mises à jour : {message}',
   aboutUpdateManual: "La version {version} est sortie. Le téléchargement automatique n'est pas disponible pour l'instant - récupère-la sur Kine.",
-  aboutUpdateStore: 'Les mises à jour arrivent par le Microsoft Store.',
   aboutDownloadUpdate: 'Télécharger la version {version}',
   aboutUpdateSource: 'Mises à jour depuis : {source}',
   aboutUpdateWaitsGame: 'La version {version} est disponible - elle se télécharge dès que tu arrêtes de jouer, puis il suffit de cliquer sur Mettre à jour.',
@@ -1711,4 +1710,8 @@ export const fr: Record<Key, string> = {
   idleSaver: "Enregistrer plus léger hors des jeux",
   idleSaverHint: "Quand aucun jeu ne tourne, le tampon enregistre à 30 fps au plus et passe à ta cadence complète dès qu'un jeu démarre. Le bureau n'a pas besoin de 60 fps et chaque image enregistrée coûte du travail à la carte graphique. Désactive-le si tu clippes des programmes que Kine ne reconnaît pas comme des jeux.",
   audioLinuxNote: "Le son du jeu est enregistré depuis la sortie par défaut (moniteur PulseAudio / PipeWire).",
+  editLaneVideo: "Vidéo",
+  editLaneGame: "Jeu",
+  editLaneMic: "Micro",
+  editLaneChat: "Discord / chat",
 };

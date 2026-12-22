@@ -392,7 +392,6 @@ export const uk: Record<Key, string> = {
   generalTitle: 'Загальне',
   aboutUpdateErrorReason: 'Не вдалося перевірити оновлення: {message}',
   aboutUpdateManual: 'Вийшла версія {version}. Автоматичне завантаження зараз недоступне - завантаж її з Kine.',
-  aboutUpdateStore: 'Оновлення надходять із Microsoft Store.',
   aboutDownloadUpdate: 'Завантажити версію {version}',
   aboutUpdateSource: 'Оновлення з: {source}',
   aboutUpdateWaitsGame: 'Доступна версія {version} - завантажиться, коли перестанеш грати, потім просто натисни Оновити зараз.',
@@ -1711,4 +1710,8 @@ export const uk: Record<Key, string> = {
   idleSaver: "Поза грою записувати ощадно",
   idleSaverHint: "Коли гра не запущена, буфер записує щонайбільше 30 fps і перемикається на повну частоту кадрів, щойно гра стартує. Робочому столу не потрібні 60 fps, а кожен записаний кадр коштує відеокарті роботи. Вимкни, якщо кліпуєш програми, які Kine не розпізнає як ігри.",
   audioLinuxNote: "Звук гри записується зі стандартного виходу (монітор PulseAudio / PipeWire).",
+  editLaneVideo: "Відео",
+  editLaneGame: "Гра",
+  editLaneMic: "Мікрофон",
+  editLaneChat: "Discord / чат",
 };

@@ -392,7 +392,6 @@ export const pl: Record<Key, string> = {
   generalTitle: 'Ogólne',
   aboutUpdateErrorReason: 'Nie udało się sprawdzić aktualizacji: {message}',
   aboutUpdateManual: 'Jest wersja {version}. Automatyczne pobranie teraz nie działa - pobierz ją z Kine.',
-  aboutUpdateStore: 'Aktualizacje przychodzą ze sklepu Microsoft Store.',
   aboutDownloadUpdate: 'Pobierz wersję {version}',
   aboutUpdateSource: 'Aktualizacje z: {source}',
   aboutUpdateWaitsGame: 'Dostępna jest wersja {version} - pobierze się, gdy skończysz grać, potem wystarczy kliknąć Zaktualizuj teraz.',
@@ -1711,4 +1710,8 @@ export const pl: Record<Key, string> = {
   idleSaver: "Poza grą nagrywaj oszczędnie",
   idleSaverHint: "Gdy nie działa gra, bufor nagrywa najwyżej 30 fps i przełącza się na pełną liczbę klatek w chwili startu gry. Pulpit nie potrzebuje 60 fps, a każda nagrana klatka kosztuje kartę graficzną pracę. Wyłącz, jeśli klipujesz programy, których Kine nie rozpoznaje jako gry.",
   audioLinuxNote: "Dźwięk gry jest nagrywany z domyślnego wyjścia (monitor PulseAudio / PipeWire).",
+  editLaneVideo: "Wideo",
+  editLaneGame: "Gra",
+  editLaneMic: "Mikrofon",
+  editLaneChat: "Discord / czat",
 };

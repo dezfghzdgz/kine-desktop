@@ -1769,3 +1769,69 @@ button.icon-btn.danger:hover:not(:disabled) { background-color: rgba(255, 107, 1
 /* AI sestřih: úprava hotového plánu slovy. */
 .ai-revise { display: flex; flex-direction: column; gap: 4px; }
 .ai-revise-input { flex: 1; min-width: 0; }
+
+/* ---------- Editor klipu (0.36.0): velké video vlevo, nástroje vpravo, časová osa dole ---------- */
+.trim-side, .trim-bottom { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.trim-side { order: 2; }
+.trim-side-body { display: flex; flex-direction: column; gap: 10px; }
+.trim-side .trim-actions { display: flex; flex-direction: column; gap: 8px; justify-content: stretch; }
+.trim-side .trim-actions .primary { order: 0; width: 100%; min-height: 40px; }
+.trim-side .trim-actions .trim-replace { width: 100%; }
+.trim-progress-row { gap: 10px; align-items: center; }
+.trim-progress-row:not(:has(> :not(.hidden))) { display: none; }
+.tl-wrap { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 12px; }
+.tl-heads { display: flex; flex-direction: column; gap: 4px; }
+.tl-head { display: flex; flex-direction: column; justify-content: center; gap: 3px; height: 38px; min-width: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--text-dim); }
+.tl-head.film { height: 52px; flex-direction: row; align-items: center; justify-content: flex-start; gap: 7px; padding-left: 8px; }
+.tl-mute { display: flex; align-items: center; justify-content: flex-start; gap: 7px; min-height: 0; height: 20px; padding: 0 8px; border: 0; background: none; box-shadow: none; color: var(--lane, var(--text)); font-size: var(--fs-xs); font-weight: 600; }
+.tl-mute:hover:not(:disabled) { background: rgba(255, 255, 255, 0.07); box-shadow: none; }
+.tl-mute span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-head.off .tl-mute { color: var(--text-faint); text-decoration: line-through; }
+.tl-gain { width: calc(100% - 16px); height: 3px; margin: 0 8px; }
+.tl-gain:disabled { opacity: 0.35; }
+.tl-head.game, .tl-lane.game, .tl-head.mix, .tl-lane.mix { --lane: rgb(var(--brand-rgb)); }
+.tl-head.mic, .tl-lane.mic { --lane: #ffb454; }
+.tl-head.chat, .tl-lane.chat { --lane: #8c9eff; }
+.trim .tl { height: auto; min-height: 52px; border-radius: 10px; overflow: visible; }
+.tl-film { display: flex; height: 52px; border-radius: 8px; overflow: hidden; background: #000; }
+.tl-cell { flex: 1 1 0; min-width: 0; width: 0; height: 100%; object-fit: cover; }
+.tl-lanes { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.tl-lane { height: 38px; border-radius: 6px; background: var(--panel-raised); color: var(--lane); overflow: hidden; }
+.tl-lane.off { opacity: 0.25; }
+.tl-wave { display: block; width: 100%; height: 100%; }
+/* Úchyty a výběr jdou přes celou výšku osy; čára původní osy je jen měřítko. */
+.trim .tl-track { inset: 0; height: auto; background: none; box-shadow: none; pointer-events: none; }
+.trim .tl-shade { position: absolute; top: 0; bottom: 0; background: rgba(5, 5, 8, 0.68); pointer-events: none; }
+.trim .tl-range { top: 0; bottom: 0; height: auto; background: none; border-radius: 8px; box-shadow: inset 0 0 0 2px var(--brand); }
+.trim .tl-handle { top: 0; bottom: 0; height: auto; width: 12px; margin-left: -6px; border-radius: 6px; }
+.trim .tl-handle::after { top: 50%; bottom: auto; height: 18px; margin-top: -9px; left: 4px; right: 4px; }
+.trim .tl-playhead { top: -5px; bottom: -5px; height: auto; }
+.trim .tl-playhead::before { content: ''; position: absolute; left: -5px; top: -3px; width: 12px; height: 9px; border-radius: 3px 3px 6px 6px; background: var(--text); }
+
+@media (min-width: 900px) {
+  .overlay:has(> .player-box.editing) { padding: 0; }
+  .overlay:has(> .player-box.editing) > .player-nav { display: none; }
+  .player-box.editing {
+    width: 100%; height: 100%; max-height: none; border: 0; border-radius: 0;
+    display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 27vw, 380px); grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+    grid-template-areas: 'head head' 'stage side' 'markers side' 'layers side' 'bottom bottom';
+  }
+  .player-box.editing > .player-head { grid-area: head; }
+  .player-box.editing > .player-stage:not(.fullscreen):not(.pseudo-full) { grid-area: stage; min-height: 0; }
+  .player-box.editing > .player-markers { grid-area: markers; }
+  .player-box.editing > .player-layers { grid-area: layers; }
+  .player-box.editing > .player-stage:not(.fullscreen):not(.pseudo-full) .player-video { flex: 1 1 0; min-height: 0; max-height: none; height: 100%; object-fit: contain; }
+  /* .trim je jen obal: jeho dvě části leží přímo v mřížce okna. */
+  .player-box.editing > .trim { display: contents; }
+  .player-box.editing .trim-side { grid-area: side; min-height: 0; gap: 0; background: var(--panel); border-left: 1px solid var(--border); }
+  .player-box.editing .trim-side .trim-tabs { flex: none; margin: 0; padding: 8px 8px 0; gap: 0; }
+  .player-box.editing .trim-side .trim-tab { flex: 1 1 0; min-width: 0; flex-direction: column; gap: 4px; padding: 8px 4px; font-size: var(--fs-2xs); position: relative; text-align: center; }
+  .player-box.editing .trim-side .trim-tab-dot { position: absolute; top: 6px; right: 10px; }
+  .player-box.editing .trim-side-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px; }
+  .player-box.editing .trim-side-body > * { flex: none; }
+  .player-box.editing .trim-side .row { flex-wrap: wrap; }
+  .player-box.editing .trim-side .trim-label, .player-box.editing .trim-side .trim-speed > .faint:first-child { flex-basis: 100%; }
+  .player-box.editing .trim-side .trim-actions { flex: none; padding: 12px 14px 14px; margin: 0; }
+  .player-box.editing .trim-bottom { grid-area: bottom; padding: 12px 16px 16px; background: var(--panel); border-top: 1px solid var(--border); }
+}
+@media (max-width: 1100px) { .trim-bottom .trim-keys { display: none; } }

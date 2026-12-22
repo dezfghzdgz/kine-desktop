@@ -220,3 +220,16 @@ export function snapFxToMoments<C extends { start: number; end: number } & AiCut
   if (out.scene) out.scene = out.scene.map((sc) => (sc.kind === 'lines' ? sc : { ...sc, at: snap(sc.at) }));
   return out;
 }
+
+/** Špičky pro křivku zvuku na časové ose: `buckets` hodnot 0-1 (poslední kousek se nezahodí). Čisté - má test. */
+export function peakBuckets(samples: Float32Array, buckets: number): number[] {
+  const n = Math.max(1, Math.floor(buckets));
+  const out = new Array<number>(n).fill(0);
+  if (samples.length === 0) return out;
+  for (let i = 0; i < samples.length; i++) {
+    const v = Math.abs(samples[i]);
+    const b = Math.min(n - 1, Math.floor((i * n) / samples.length));
+    if (v > out[b]) out[b] = v;
+  }
+  return out.map((v) => Math.round(Math.min(1, v) * 1000) / 1000);
+}

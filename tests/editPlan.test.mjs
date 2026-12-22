@@ -919,3 +919,19 @@ test('kvalita zvuku: základ jako dřív, vyšší nastavení zvedne datový tok
   }
   if (typeof sanitizeSettings === 'function') assert.equal(sanitizeSettings({ audioQuality: 'ultra' }).audioQuality, 'high');
 });
+
+test('hlasitost jednotlivých stop z editoru: míchá se znovu ze stop, beze změny zůstává vše jako dřív', async () => {
+  const { sanitizeTrackGains } = await import('../dist/esm/editPlan.js');
+  const layout = ['mix', 'game', 'mic', 'chat'];
+  assert.equal(sanitizeTrackGains({ game: 1, mic: 1 }), null);
+  assert.deepEqual(sanitizeTrackGains({ game: 0.5, mic: 9, chat: 'x', jine: 2 }), { game: 0.5, mic: 2 });
+  assert.deepEqual(trimAudioPlan(layout, 'mix', null), { maps: ['-map', '0:a?'], tracks: layout });
+  const all = trimAudioPlan(layout, 'mix', { game: 0.5 });
+  assert.deepEqual(all.tracks, ['mix']);
+  assert.match(all.mix, /^\[0:a:1\]volume=0\.5\[g0\];\[0:a:2\]volume=1\[g1\];\[0:a:3\]volume=1\[g2\];\[g0\]\[g1\]\[g2\]amix=inputs=3/);
+  // Vypnutá stopa se nepřidá, i když má nastavenou hlasitost.
+  assert.doesNotMatch(trimAudioPlan(layout, 'game+mic', { chat: 2, mic: 1.5 }).mix, /0:a:3/);
+  assert.match(trimAudioPlan(layout, 'mic', { mic: 1.5 }).mix, /^\[0:a:2\]volume=1\.5,.*\[amix\]$/);
+  // Klip bez samostatných stop: hlasitosti stop nemají co měnit.
+  assert.deepEqual(trimAudioPlan(['mix'], 'mix', { game: 0.5 }), { maps: ['-map', '0:a?'], tracks: ['mix'] });
+});

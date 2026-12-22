@@ -997,14 +997,14 @@ export async function runTestDriver(kine: {
           (kine.library as any).setUpload(headId, uploadBefore);
           await sleep(600);
           // Rychlé akce na videu (0.31.0): výběr do AI sestřihu z přehrávače (lišta výběru se objeví a zase zmizí), koš je po ruce.
-          const quickHas = await win.webContents.executeJavaScript(`({ select: !!document.querySelector('.player-quick .quick-select'), trash: !!document.querySelector('.player-quick .quick-trash'), steps: document.querySelectorAll('.trim .trim-step-title').length })`);
+          const quickHas = await win.webContents.executeJavaScript(`({ select: !!document.querySelector('.player-quick .quick-select'), trash: !!document.querySelector('.player-quick .quick-trash'), layout: !!document.querySelector('.trim-side .trim-actions .primary') && !!document.querySelector('.trim-bottom .tl') })`);
           await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.player-quick .quick-select'); if (b) b.click(); return !!b; })()`);
           await sleep(350);
           const quickOn = await win.webContents.executeJavaScript(`({ on: !!document.querySelector('.player-quick .quick-select.on'), bar: !!document.querySelector('.selection-bar'), picked: !!document.querySelector('.clips .clip[data-id="${headId}"] .pick:checked') })`);
           await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.player-quick .quick-select'); if (b) b.click(); return !!b; })()`);
           await sleep(350);
           const quickOff = await win.webContents.executeJavaScript(`({ on: !!document.querySelector('.player-quick .quick-select.on'), bar: !!document.querySelector('.selection-bar') })`);
-          result.playerQuickOk = quickHas.select && quickHas.trash && quickHas.steps === 3 && quickOn.on && quickOn.bar && quickOn.picked && !quickOff.on && !quickOff.bar;
+          result.playerQuickOk = quickHas.select && quickHas.trash && quickHas.layout && quickOn.on && quickOn.bar && quickOn.picked && !quickOff.on && !quickOff.bar;
           if (!result.playerQuickOk) log(`rychlé akce: ${JSON.stringify({ quickHas, quickOn, quickOff })}`);
           await shot(win, 'settings-clips-player-head');
           result.playerHead = { head1, favBefore, favAfter, pressedAfter, favBack, pausedBtn };
@@ -1130,6 +1130,38 @@ export async function runTestDriver(kine: {
           await click('.player-head .player-edit');
           await sleep(400);
           const editChoice = await win.webContents.executeJavaScript(`(() => { const s = document.querySelector('.player-box.editing select.trim-audio'); return s ? s.value : null; })()`);
+          // Editor (0.36.0): řádek pro každou stopu, křivky, políčka videa, vlastní hlasitost stopy.
+          await click('.tl-head.mic .tl-mute');
+          await win.webContents.executeJavaScript(`(() => { const g = document.querySelector('.tl-head.game .tl-gain'); if (g) { g.value = '25'; g.dispatchEvent(new Event('input', { bubbles: true })); } return !!g; })()`);
+          await sleep(3500);
+          const lanes = await win.webContents.executeJavaScript(`(() => {
+            const drawn = (c) => { const x = c.getContext('2d'); if (!c.width || !c.height) return false; const d = x.getImageData(0, 0, c.width, c.height).data; for (let i = 3; i < d.length; i += 4) if (d[i] > 0) return true; return false; };
+            const box = document.querySelector('.player-box.editing');
+            const rows = [...box.querySelectorAll('.tl-lane')];
+            const heads = [...box.querySelectorAll('.tl-head')].slice(1);
+            const save = box.querySelector('.trim-side .trim-actions .primary').getBoundingClientRect();
+            return {
+              kinds: rows.map((r) => r.className), waves: rows.map((r) => drawn(r.querySelector('canvas'))), film: [...box.querySelectorAll('.tl-cell')].filter(drawn).length,
+              aligned: rows.every((r, i) => Math.abs(r.getBoundingClientRect().top - heads[i].getBoundingClientRect().top) < 2),
+              saveVisible: save.height > 0 && save.bottom <= innerHeight, saveOn: !box.querySelector('.trim-side .trim-actions .primary').disabled,
+              fits: document.documentElement.scrollWidth <= innerWidth,
+            };
+          })()`);
+          await shot(win, 'settings-clips-lanes');
+          const laneClip = kine.library.list().find((c) => (c.audioTracks ?? []).includes('game') && (c.audioTracks ?? []).includes('mic'));
+          let laneDb: { before: number; after: number; mic: number } | null = null;
+          if (laneClip) {
+            const level = async (file: string, hz: number) => {
+              const out = await runFfmpeg(['-t', '2', '-i', file, '-map', '0:a:0', '-af', `bandpass=f=${hz}:width_type=h:w=40,volumedetect`, '-vn', '-f', 'null', '-'], 30000);
+              return Number(/mean_volume:\s*(-?\d+(?:\.\d+)?) dB/.exec(out)?.[1] ?? -200);
+            };
+            const quieter = await (kine as any).trimClip(laneClip.id, { start: 0, end: 2, mute: false, mode: 'new', audio: 'mix', trackGains: { game: 0.25 } });
+            laneDb = { before: await level(laneClip.file, 440), after: await level(quieter.file, 440), mic: (await level(quieter.file, 1000)) - (await level(laneClip.file, 1000)) };
+            (kine as any).library.purge(quieter.id);
+          }
+          result.editLanes = { lanes, laneDb };
+          result.editLanesOk = lanes.kinds.length === 2 && lanes.waves.every(Boolean) && lanes.film === 14 && lanes.aligned && lanes.saveVisible && lanes.saveOn && lanes.fits &&
+            !!laneDb && Math.abs(laneDb.before - laneDb.after - 12) < 2 && Math.abs(laneDb.mic) < 2;
           await click('.player-head .player-edit');
           await sleep(300);
           result.playerTracks = { s0, s1, s2, s3, editChoice };
@@ -3891,7 +3923,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',
@@ -3904,7 +3936,7 @@ export async function runTestDriver(kine: {
     if (process.env.KINE_TEST_WM && process.env.KINE_TEST_LIVE_URL) common.push('liveScenesOk');
     const checks = clipperApp ? [...common, 'clipperSide', 'clipperPanel', 'kineViewNever'] : [...common, 'kineViewShown', 'kineViewAwake', 'kineBar', 'kineBarBack', 'kineViewHidden', 'kineViewAsleep'];
     if (process.env.KINE_TEST_FAKE_AUDIO) checks.push('fakeAudioMeter', 'fakeAudioClip', 'clipCameraOk', 'clipCameraSeparateOk');
-    if (process.env.KINE_TEST_FAKE_LOOPBACK) checks.push('nativeLoopbackMeter', 'nativeLoopbackClip');
+    if (process.env.KINE_TEST_FAKE_LOOPBACK) checks.push('nativeLoopbackMeter', 'nativeLoopbackClip', 'chatAudioClip', 'chatTrackSeparate');
     if (process.env.KINE_TEST_FAKE_AUDIO === 'full') checks.push('multiTrackOk', 'trimAudioSelect');
     // Cizí okno pro zkoušku nahrávání aplikace (KINE_TEST_WM) už netřeba.
     e2eWin?.kill();

@@ -35,6 +35,8 @@ export type TrimOptions = {
   audio?: AudioChoice;
   /** Stopy zdroje (Clip.audioTracks) - podle nich se pozná, kde je hra a kde mikrofon. */
   audioTracks?: AudioTrackKind[];
+  /** Hlasitost jednotlivých stop (editor klipu). */
+  trackGains?: Partial<Record<'game' | 'mic' | 'chat', number>> | null;
   /** Rychlost: 0,5 zpomalí na polovinu, 2 zrychlí dvakrát (zvuk se přizpůsobí, výška hlasu zůstane). */
   speed?: number;
   /** Text přes video (PNG s průhledností, nakreslený oknem) a kde leží. */
@@ -133,6 +135,7 @@ export async function trimClip(input: string, output: string, options: TrimOptio
     cropPos: options.cropPos ?? null,
     audio: options.audio,
     audioTracks: options.audioTracks,
+    trackGains: options.trackGains ?? null,
     speed,
     sourceFps,
     overlay: options.overlay ?? null,

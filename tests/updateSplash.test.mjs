@@ -20,6 +20,8 @@ test('skript okénka: ASCII, zavře se značkou i časem, nic nespouští', () =
   assert.doesNotMatch(SPLASH_SCRIPT, /Start-Process|Invoke-Expression|Remove-Item|Set-Content|DownloadString|-Verb/i);
   // Zapisuje si jen vlastní deník vedle sebe (start / shown / error), ať jde zjistit, proč se neukázalo.
   assert.match(SPLASH_SCRIPT, /Note 'start'/);
+  // Starý výsledek instalátoru (z minulé aktualizace) okénko nezavře - jen novější než jeho start.
+  assert.match(SPLASH_SCRIPT, /LastWriteTime -gt \$started/);
   assert.match(SPLASH_SCRIPT, /Note \('error ' \+ \$_\.Exception\.Message\)/);
   const WIN = process.platform === 'win32';
   const ps = spawnSync(WIN ? 'powershell.exe' : 'pwsh', ['-NoProfile', '-Command', '1'], { encoding: 'utf8' });

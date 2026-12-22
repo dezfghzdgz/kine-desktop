@@ -4337,7 +4337,7 @@ function audioLiveNote(): string {
   // Vybraný výstup jde přes pomocníka schválně - není to "Chromium nešel".
   if (l.systemNative && settings.systemAudioOutput && !settings.systemAudioDevice) return l.systemSilentSeconds >= 10 ? t('audioSilentNote', { device, seconds: l.systemSilentSeconds }) : t('audioSourceNote', { device });
   // Chromium zařízení otevřít nešel (G HUB, Razer, Oculus...) - zvuk jde přímo z Windows, jako v OBS.
-  if (l.systemNative) return l.systemSilentSeconds >= 10 ? t('audioSilentNote', { device, seconds: l.systemSilentSeconds }) : t('audioNativeNote', { device });
+  if (l.systemNative) return l.systemSilentSeconds >= 10 ? t('audioSilentNote', { device, seconds: l.systemSilentSeconds }) : kine.platform === 'linux' && /^monitor/.test(l.systemDevice || '') ? t('audioLinuxNote') : t('audioNativeNote', { device });
   if (l.systemSilentSeconds >= 10) return t('audioSilentNote', { device, seconds: l.systemSilentSeconds });
   return t('audioSourceNote', { device });
 }
@@ -4490,7 +4490,7 @@ function audioPanel(win: boolean) {
     status.capture === 'on' && audioLevels?.bluetoothMicAvoided
       ? h('p', { class: 'hint audio-bt-note', style: 'margin:0' }, icon('headphones', 14), ' ', audioLevels.micDevice ? t('audioBluetoothMicSwitched', { mic: audioLevels.micDevice }) : t('audioBluetoothMicOff'))
       : null,
-    checkbox('systemAudio', t('systemAudio'), { note: win ? undefined : t('windowsOnly'), disabled: !win, icon: 'volume' }),
+    checkbox('systemAudio', t('systemAudio'), { note: win || kine.platform === 'linux' ? undefined : t('windowsOnly'), disabled: !win && kine.platform !== 'linux', icon: 'volume' }),
     // Výstupy dává pomocník jen na Windows (a ve zkoušce s falešným pomocníkem).
     settings.systemAudio && (win || audioOutputs.list.length > 0) ? systemAudioSourceField(inputs, loopbackInputs, micInputs) : null,
     // Hlasový chat z jiného výstupu (Discord na sluchátkách) - jen s loopbackem výchozího výstupu.
@@ -6757,7 +6757,7 @@ function renderWizard() {
         'div',
         { class: 'panel stack wizard-hear' },
         ...panelTitle('volume', t('wizardHearTitle'), { id: 'wizardHear' }),
-        checkbox('systemAudio', t('systemAudio'), { note: win ? undefined : t('windowsOnly'), disabled: !win, icon: 'volume' }),
+        checkbox('systemAudio', t('systemAudio'), { note: win || kine.platform === 'linux' ? undefined : t('windowsOnly'), disabled: !win && kine.platform !== 'linux', icon: 'volume' }),
         checkbox('microphone', t('microphone'), { help: t('microphoneHint'), icon: 'mic' })
       ),
       h(

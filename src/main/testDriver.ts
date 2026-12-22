@@ -2747,7 +2747,8 @@ export async function runTestDriver(kine: {
         await sleep(200);
         await shot(audioWin, 'settings-audio');
         result.audioDebug = { panel, real };
-        result.audioPanel = panel && real.mic > 5 && real.systemOff;
+        // Linux (0.35.9): zvuk počítače jde z monitoru výstupu přes pomocníka - už nemusí být vypnutý.
+        result.audioPanel = panel && real.mic > 5 && (real.systemOff || process.platform === 'linux');
       } else if (process.env.KINE_TEST_FAKE_LOOPBACK) {
         // Zvuk hry přes pomocníka: skutečné hladiny tónu a věta, že jde přímo z Windows.
         await sleep(1500);
@@ -2811,7 +2812,9 @@ export async function runTestDriver(kine: {
       await audioWin.webContents.executeJavaScript(`(() => { const p = document.querySelector('.audio-panel'); if (p) p.scrollIntoView({ block: 'start' }); return true; })()`);
       await shot(audioWin, 'settings-audio');
       result.audioDebug = { panel, live, silent };
-      result.audioPanel = panel && !!live.width && parseFloat(live.width) > 50 && /Test Speakers/.test(live.note ?? '') && /Test Speakers/.test(silent.note ?? '') && /25/.test(silent.note ?? '') && silent.error && silent.help;
+      // Linux se skutečným zvukem počítače (pomocník, 0.35.9): hladiny i věta jsou opravdové, ne nasimulované.
+      const linuxReal = process.platform === 'linux' && /PulseAudio/.test(live.note ?? '') && parseFloat(live.width) > 5;
+      result.audioPanel = linuxReal ? panel : panel && !!live.width && parseFloat(live.width) > 50 && /Test Speakers/.test(live.note ?? '') && /Test Speakers/.test(silent.note ?? '') && /25/.test(silent.note ?? '') && silent.error && silent.help;
       }
     }
 

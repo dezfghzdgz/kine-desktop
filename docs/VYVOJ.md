@@ -889,6 +889,29 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.35.9
+
+(Verze 0.35.8 vyšla jen s novým číslem - soubory opravy se nahrály do kořene repa místo do složek,
+takže v ní oprava okénka nebyla. Je až tady.)
+
+- **Okénko aktualizace nezmizí hned.** Hráč: vlastní okénko se ukáže "na půl chvilky" a pak je vidět
+  okno instalátoru. Okénko se zavíralo, jakmile našlo soubor s výsledkem instalátoru - ten ale zůstává
+  z minulé aktualizace, takže ho našlo okamžitě. Teď se počítá jen výsledek novější než start okénka.
+  Projeví se až při aktualizaci Z téhle verze na další.
+- **Hlasový chat zvlášť, ať hraje kamkoli** (dřív jen když Discord hrál do jiného výstupu než hra).
+  Pomocník (KineLoopback.cs) bere zvuk přímo z procesu chatu ("process loopback", Windows 10 2004+)
+  a zvuk hry jako "všechno kromě procesu chatu" (`KINE_LOOPBACK_SPLIT`). Zkušební skript u hráče
+  (Windows 11): obojí se otevřelo a nahrálo 12 s. Když to Windows neumí, zůstává starý způsob.
+  Zvuk hry jde při zapnutém chatu vždy přes pomocníka (stopa z Chromia je celý výstup i s chatem).
+  **V appce na Windows neověřeno** - jen zkušebním skriptem a překladem.
+- **Linux: zvuk hry / plochy se nahrává.** Hlášení (CachyOS / Arch, KDE, AppImage): "Record game sound"
+  bylo šedé s nápisem "Windows only" a zvuk plochy v klipu nebyl. Chromium na Linuxu zvuk počítače
+  nedá; teď ho bere pomocník v Node appky (`LINUX_HELPER`, audioLoopback.ts): `parec` z monitoru
+  výchozího výstupu (PulseAudio i pipewire-pulse), jinak `pw-record`, a posílá ho stejným protokolem
+  jako pomocník pro Windows. Ověřeno tady se skutečným PulseAudiem (tón z prázdného výstupu došel až
+  do záznamu, celý průchod appkou prošel); na CachyOS / PipeWire neověřeno. Hlasový chat zvlášť je
+  dál jen na Windows.
+
 ## Novinky 0.35.7
 
 **Jiný způsob nahrávání se nedělá - změřeno šesti testy s hráčem** (Radeon RX 7900, 1440p, hra ~125 FPS):

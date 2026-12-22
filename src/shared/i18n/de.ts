@@ -1709,4 +1709,5 @@ export const de: Record<Key, string> = {
   aiReviseHint: "Die KI behält diesen Plan und ändert nur, was du sagst (zählt zu ihrem Limit). Spiel ihn zuerst ab, dann sag, was zu ändern ist - gerendert wird erst mit „Video erstellen“.",
   idleSaver: "Außerhalb von Spielen sparsam aufnehmen",
   idleSaverHint: "Läuft kein Spiel, nimmt der Puffer höchstens 30 fps auf und schaltet beim Spielstart auf deine volle Bildrate. Der Desktop braucht keine 60 fps und jedes aufgenommene Bild kostet die Grafikkarte Arbeit. Schalte es aus, wenn du Programme clippst, die Kine nicht als Spiel erkennt.",
+  audioLinuxNote: "Der Spielton wird vom Standardausgang aufgenommen (PulseAudio-/PipeWire-Monitor).",
 };

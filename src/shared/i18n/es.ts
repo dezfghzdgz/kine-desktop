@@ -1709,4 +1709,5 @@ export const es: Record<Key, string> = {
   aiReviseHint: "La IA mantiene este plan y cambia solo lo que pidas (cuenta para su límite). Reprodúcelo primero y di qué arreglar: nada se renderiza hasta que pulses Crear el vídeo.",
   idleSaver: "Grabar más ligero fuera de los juegos",
   idleSaverHint: "Cuando no hay ningún juego en marcha, el búfer graba como máximo a 30 fps y pasa a tu tasa completa en cuanto empieza un juego. El escritorio no necesita 60 fps y cada fotograma grabado le cuesta trabajo a la gráfica. Desactívalo si haces clips de programas que Kine no reconoce como juegos.",
+  audioLinuxNote: "El sonido del juego se graba de la salida predeterminada (monitor de PulseAudio / PipeWire).",
 };

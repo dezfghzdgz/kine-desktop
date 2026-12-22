@@ -171,6 +171,102 @@ namespace KineLoopback
         [PreserveSig] int GetNextPacketSize(out uint numFramesInNextPacket);
     }
 
+    // ---- zvuk jednoho programu (Windows 10 2004+): hlasový chat zvlášť, hra bez něj ----
+    [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IActivateAudioInterfaceAsyncOperation
+    {
+        [PreserveSig] int GetActivateResult(out int activateResult, [MarshalAs(UnmanagedType.IUnknown)] out object activatedInterface);
+    }
+
+    [ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IActivateAudioInterfaceCompletionHandler
+    {
+        [PreserveSig] int ActivateCompleted(IActivateAudioInterfaceAsyncOperation activateOperation);
+    }
+
+    [ComImport, Guid("94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IAgileObject { }
+
+    internal class ActivateHandler : IActivateAudioInterfaceCompletionHandler, IAgileObject
+    {
+        public readonly ManualResetEvent Done = new ManualResetEvent(false);
+        public int Result = -1;
+        public object Client;
+        public int ActivateCompleted(IActivateAudioInterfaceAsyncOperation op)
+        {
+            try
+            {
+                int hr;
+                object o;
+                int call = op.GetActivateResult(out hr, out o);
+                Result = call != 0 ? call : hr;
+                Client = o;
+            }
+            catch (Exception e)
+            {
+                Result = Marshal.GetHRForException(e);
+            }
+            Done.Set();
+            return 0;
+        }
+    }
+
+    /// <summary>
+    /// Zvuk jednoho programu a jeho potomků (include), nebo všeho kromě něj - "process loopback".
+    /// Ověřeno zkušebním skriptem na Windows 11: Discord zvlášť a zbytek bez něj.
+    /// </summary>
+    internal static class ProcessAudio
+    {
+        [DllImport("Mmdevapi.dll", ExactSpelling = true)]
+        static extern int ActivateAudioInterfaceAsync([MarshalAs(UnmanagedType.LPWStr)] string deviceInterfacePath, ref Guid riid, IntPtr activationParams, IActivateAudioInterfaceCompletionHandler completionHandler, out IActivateAudioInterfaceAsyncOperation activationOperation);
+
+        internal static IAudioClient Activate(int pid, bool include)
+        {
+            IntPtr pParams = IntPtr.Zero, pVariant = IntPtr.Zero;
+            try
+            {
+                // AUDIOCLIENT_ACTIVATION_PARAMS: typ 1 = zvuk procesu, pid, režim 0 = jen strom procesu / 1 = všechno kromě něj.
+                pParams = Marshal.AllocHGlobal(12);
+                Marshal.WriteInt32(pParams, 0, 1);
+                Marshal.WriteInt32(pParams, 4, pid);
+                Marshal.WriteInt32(pParams, 8, include ? 0 : 1);
+                // PROPVARIANT typu VT_BLOB (65): velikost a ukazatel na parametry.
+                pVariant = Marshal.AllocHGlobal(24);
+                for (int i = 0; i < 24; i++) Marshal.WriteByte(pVariant, i, 0);
+                Marshal.WriteInt16(pVariant, 0, 65);
+                Marshal.WriteInt32(pVariant, 8, 12);
+                Marshal.WriteIntPtr(pVariant, 8 + IntPtr.Size, pParams);
+                Guid iid = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+                ActivateHandler handler = new ActivateHandler();
+                IActivateAudioInterfaceAsyncOperation op;
+                int hr = ActivateAudioInterfaceAsync("VAD\\Process_Loopback", ref iid, pVariant, handler, out op);
+                if (hr != 0) throw new COMException("ActivateAudioInterfaceAsync", hr);
+                if (!handler.Done.WaitOne(8000)) throw new TimeoutException("process loopback activation");
+                if (handler.Result != 0 || handler.Client == null) throw new COMException("process loopback activation", handler.Result);
+                return (IAudioClient)handler.Client;
+            }
+            finally
+            {
+                if (pVariant != IntPtr.Zero) Marshal.FreeHGlobal(pVariant);
+                if (pParams != IntPtr.Zero) Marshal.FreeHGlobal(pParams);
+            }
+        }
+
+        /// <summary>WAVEFORMATEX: PCM 16 bitů, stereo, 48 kHz (zvuk procesu se bere ve formátu, který si řekneme). Uvolnit FreeCoTaskMem.</summary>
+        internal static IntPtr Format()
+        {
+            IntPtr p = Marshal.AllocCoTaskMem(18);
+            Marshal.WriteInt16(p, 0, 1);
+            Marshal.WriteInt16(p, 2, 2);
+            Marshal.WriteInt32(p, 4, 48000);
+            Marshal.WriteInt32(p, 8, 192000);
+            Marshal.WriteInt16(p, 12, 4);
+            Marshal.WriteInt16(p, 14, 16);
+            Marshal.WriteInt16(p, 16, 0);
+            return p;
+        }
+    }
+
     /// <summary>Formát zvuku zařízení (WAVEFORMATEX / WAVEFORMATEXTENSIBLE).</summary>
     public class WaveFormat
     {
@@ -354,6 +450,40 @@ namespace KineLoopback
         }
 
         /// <summary>
+        /// Hlavní proces běžícího hlasového chatu (0 = žádný): z procesů se jménem chatu ten, který
+        /// startoval první (ostatní jsou jeho potomci - Discord jich má několik). Přednost má Discord.
+        /// </summary>
+        public static int RootPid()
+        {
+            int best = 0;
+            DateTime bestStart = DateTime.MaxValue;
+            bool bestDiscord = false;
+            Process[] all;
+            try { all = Process.GetProcesses(); } catch (Exception) { return 0; }
+            for (int i = 0; i < all.Length; i++)
+            {
+                Process p = all[i];
+                try
+                {
+                    string name = p.ProcessName;
+                    if (!IsChat(name)) continue;
+                    bool discord = name.ToLowerInvariant().StartsWith("discord");
+                    DateTime start;
+                    try { start = p.StartTime; } catch (Exception) { start = DateTime.MaxValue.AddSeconds(-1); }
+                    if (best == 0 || (discord && !bestDiscord) || (discord == bestDiscord && start < bestStart))
+                    {
+                        best = p.Id;
+                        bestStart = start;
+                        bestDiscord = discord;
+                    }
+                }
+                catch (Exception) { }
+                finally { p.Dispose(); }
+            }
+            return best;
+        }
+
+        /// <summary>
         /// Výstup, do kterého hraje hlasový chat, když to NENÍ výchozí výstup (`defaultId`);
         /// jinak null (chat neběží, nebo hraje do výchozího - ten už se nahrává).
         /// Přednost má výstup s běžící relací (Active - hovor); relace bez běžícího
@@ -453,6 +583,14 @@ namespace KineLoopback
         const int EConsole = 0;
 
         static Stream output;
+        /// <summary>Appka chce hlasový chat zvlášť (KINE_LOOPBACK_SPLIT=1): chat = zvuk jeho procesu, hra = všechno kromě něj.</summary>
+        static bool splitWanted = Environment.GetEnvironmentVariable("KINE_LOOPBACK_SPLIT") == "1";
+        /// <summary>Zvuk procesu tady nejde (starší Windows, chyba) - do konce běhu postaru přes zařízení.</summary>
+        static bool splitFailed;
+        /// <summary>CaptureDevice skončilo jen proto, že se má otevřít jinak (chat začal / skončil / má jiný proces).</summary>
+        static bool reopenForSplit;
+        /// <summary>Zvuk procesu se tentokrát povedlo otevřít (chyba až potom = zkusit znovu, ne vzdát).</summary>
+        static bool procOpened;
         static readonly object writeLock = new object();
         /// <summary>Zařízení už jednou šlo otevřít (poslal se formát) - když pak zmizí, čeká se, až zase bude.</summary>
         static bool opened;
@@ -560,7 +698,30 @@ namespace KineLoopback
                             Marshal.ReleaseComObject(en);
                         }
                     }
+                    // Hlasový chat zvlášť: zvuk hry = všechno kromě procesu chatu (jen s výchozím výstupem).
+                    int chatPid = splitWanted && !splitFailed && fixedId == null ? ChatApps.RootPid() : 0;
+                    reopenForSplit = false;
+                    if (chatPid != 0)
+                    {
+                        try
+                        {
+                            CaptureDevice(null, null, false, chatPid, false);
+                        }
+                        catch (IOException)
+                        {
+                            throw;
+                        }
+                        catch (Exception)
+                        {
+                            // Nešlo to ani otevřít (starší Windows…): postaru celý výstup. Chyba až za běhu
+                            // (přepnutý výstup, restart zvuku): za chvilku znovu.
+                            if (!procOpened) splitFailed = true;
+                            else Thread.Sleep(300);
+                        }
+                        continue;
+                    }
                     CaptureDevice(target, fixedId, false);
+                    if (reopenForSplit) continue;
                     // Normální návrat jen když se vybraný výstup vrátil - otevřít ho.
                     if (fixedId == null) return 0;
                     continue;
@@ -789,6 +950,35 @@ namespace KineLoopback
             int failures = 0;
             while (true)
             {
+                // Nově: zvuk přímo z procesu chatu (ať hraje do kteréhokoli výstupu, i do výchozího).
+                int chatPid = splitWanted && !splitFailed ? ChatApps.RootPid() : 0;
+                if (chatPid != 0)
+                {
+                    try
+                    {
+                        CaptureDevice(null, null, true, chatPid, true);
+                        failures = 0;
+                    }
+                    catch (IOException)
+                    {
+                        return 0;
+                    }
+                    catch (Exception)
+                    {
+                        if (!procOpened) splitFailed = true;
+                        else Thread.Sleep(500);
+                    }
+                    try
+                    {
+                        SendIdle();
+                    }
+                    catch (IOException)
+                    {
+                        return 0;
+                    }
+                    first = null;
+                    continue;
+                }
                 string target = first;
                 first = null;
                 if (target == null)
@@ -858,7 +1048,7 @@ namespace KineLoopback
         /// když chat hraje jinam (nebo skončí), vrátí se. `wantedId`: vybraný výstup pro zvuk
         /// hry - nahrává-li se náhradou výchozí, vrátí se, jakmile je vybraný zase připojený.
         /// </summary>
-        static void CaptureDevice(string deviceId, string wantedId, bool chatMode)
+        static void CaptureDevice(string deviceId, string wantedId, bool chatMode, int procPid = 0, bool procInclude = false)
         {
             string chatDevice = chatMode ? deviceId : null;
             IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom());
@@ -868,18 +1058,36 @@ namespace KineLoopback
             IntPtr mixFormat = IntPtr.Zero;
             try
             {
-                if (deviceId == null) Check(enumerator.GetDefaultAudioEndpoint(ERender, EConsole, out device), "GetDefaultAudioEndpoint");
-                else Check(enumerator.GetDevice(deviceId, out device), "GetDevice");
                 string id;
-                if (device.GetId(out id) != 0) id = deviceId ?? "";
-                Guid iidClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
-                object o;
-                Check(device.Activate(ref iidClient, ClsctxAll, IntPtr.Zero, out o), "Activate");
-                client = (IAudioClient)o;
-                Check(client.GetMixFormat(out mixFormat), "GetMixFormat");
-                WaveFormat format = WaveFormat.FromPointer(mixFormat);
-                // Sdílený režim, formát zařízení (ten Windows u loopbacku vždycky vezme), zásobník 200 ms.
-                Check(client.Initialize(ShareModeShared, StreamFlagsLoopback, 2000000, 0, mixFormat, IntPtr.Zero), "Initialize");
+                WaveFormat format;
+                AutoResetEvent procEvent = null;
+                procOpened = false;
+                if (procPid != 0)
+                {
+                    // Zvuk procesu: formát si určíme sami, Windows chce i událost (jako v ukázce od Microsoftu).
+                    client = ProcessAudio.Activate(procPid, procInclude);
+                    mixFormat = ProcessAudio.Format();
+                    format = WaveFormat.FromPointer(mixFormat);
+                    id = procInclude ? "process:" + procPid : (DefaultDeviceId(enumerator) ?? "default");
+                    Check(client.Initialize(ShareModeShared, StreamFlagsLoopback | 0x00040000, 2000000, 0, mixFormat, IntPtr.Zero), "Initialize");
+                    procEvent = new AutoResetEvent(false);
+                    Check(client.SetEventHandle(procEvent.SafeWaitHandle.DangerousGetHandle()), "SetEventHandle");
+                    procOpened = true;
+                }
+                else
+                {
+                    if (deviceId == null) Check(enumerator.GetDefaultAudioEndpoint(ERender, EConsole, out device), "GetDefaultAudioEndpoint");
+                    else Check(enumerator.GetDevice(deviceId, out device), "GetDevice");
+                    if (device.GetId(out id) != 0) id = deviceId ?? "";
+                    Guid iidClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+                    object o;
+                    Check(device.Activate(ref iidClient, ClsctxAll, IntPtr.Zero, out o), "Activate");
+                    client = (IAudioClient)o;
+                    Check(client.GetMixFormat(out mixFormat), "GetMixFormat");
+                    format = WaveFormat.FromPointer(mixFormat);
+                    // Sdílený režim, formát zařízení (ten Windows u loopbacku vždycky vezme), zásobník 200 ms.
+                    Check(client.Initialize(ShareModeShared, StreamFlagsLoopback, 2000000, 0, mixFormat, IntPtr.Zero), "Initialize");
+                }
                 Guid iidCapture = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
                 object c;
                 Check(client.GetService(ref iidCapture, out c), "GetService");
@@ -897,6 +1105,7 @@ namespace KineLoopback
 
                 Check(client.Start(), "Start");
                 int lastDefaultCheck = Environment.TickCount;
+                int lastSplitCheck = Environment.TickCount;
                 // Posílá se po ~20 ms (méně zpráv, pořád malé zpoždění).
                 int chunkFrames = Math.Max(64, format.SampleRate / 50);
                 float[] pending = new float[chunkFrames * 2 * 4];
@@ -911,6 +1120,16 @@ namespace KineLoopback
                     // ale zůstalo - zachytávání by běželo dál z něj a mlčelo. Jednou za vteřinu se
                     // zeptat a jít za ním (jako "Zvuk plochy" v OBS); znovu se otevře stejnou cestou
                     // jako po odpojení.
+                    // Hlasový chat zvlášť: proces chatu skončil / je jiný / právě začal -> otevřít znovu správně.
+                    if (splitWanted && !splitFailed && (procPid != 0 || (!chatMode && deviceId == null && wantedId == null)) && Environment.TickCount - lastSplitCheck >= 2000)
+                    {
+                        lastSplitCheck = Environment.TickCount;
+                        if (ChatApps.RootPid() != procPid)
+                        {
+                            reopenForSplit = true;
+                            return;
+                        }
+                    }
                     if (chatDevice != null && Environment.TickCount - lastDefaultCheck >= 2000)
                     {
                         // Hlasový chat se přesunul (nebo skončil, nebo jde do výchozího výstupu): zpátky k hledání.
@@ -918,7 +1137,7 @@ namespace KineLoopback
                         string now = FindChat(enumerator);
                         if (now != chatDevice) return;
                     }
-                    if (!chatMode && deviceId == null && !string.IsNullOrEmpty(id) && Environment.TickCount - lastDefaultCheck >= 1000)
+                    if (procPid == 0 && !chatMode && deviceId == null && !string.IsNullOrEmpty(id) && Environment.TickCount - lastDefaultCheck >= 1000)
                     {
                         lastDefaultCheck = Environment.TickCount;
                         // Náhradou za vybraný výstup se nahrává výchozí - vybraný je zpátky: otevřít ho.

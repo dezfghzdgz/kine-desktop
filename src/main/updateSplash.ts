@@ -92,7 +92,9 @@ try {
     if ($script:ticks % 15 -eq 0) {
       $done = $false
       try { if ($flag -and (Test-Path -LiteralPath $flag)) { $done = $true } } catch {}
-      try { if ($result -and (Test-Path -LiteralPath $result)) { $done = $true } } catch {}
+      # Jen NOVY vysledek instalatoru: soubor z minule aktualizace tam zustava a okenko kvuli nemu
+      # driv zmizelo hned (hrac pak videl sede okno instalatoru).
+      try { if ($result -and (Test-Path -LiteralPath $result) -and ((Get-Item -LiteralPath $result).LastWriteTime -gt $started)) { $done = $true } } catch {}
       if ($done -or ((Get-Date) - $started).TotalSeconds -gt 150) { $timer.Stop(); $form.Close() }
     }
   })

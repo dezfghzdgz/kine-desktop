@@ -685,7 +685,9 @@ async function getStreams(settings: Settings): Promise<void> {
   } else if (wantAudio) {
     // Výchozí výstup se hlídá i když zvuk nejde - přepnutí zařízení ve Windows snímání rozjede znovu.
     defaultOutputAtStart = await defaultOutputLabel();
-    if (systemTrack && preferNativeLoopback) {
+    // Hlasový chat zvlášť (chatWanted): zvuk hry musí jít přes pomocníka, který proces chatu vynechá -
+    // stopa z Chromia je celý výstup i s chatem (chat by byl v klipu dvakrát a ve stopě hry navíc).
+    if (systemTrack && (preferNativeLoopback || (chatWanted && bridge.platform === 'win32'))) {
       // Chromium stopu dalo, ale při hře z ní šlo jen ticho (ovladače headsetů s virtuálním zařízením):
       // zkusit zvuk přímo z Windows. Když pomocník nejde, zůstane stopa z Chromia.
       const native = await startNativeLoopback();
@@ -693,14 +695,22 @@ async function getStreams(settings: Settings): Promise<void> {
         systemTrack.stop();
         systemTrack = native;
         nativeWorkedBefore = true;
-        report({ type: 'warning', generation, kind: 'systemAudioNative', message: `silent | ${defaultOutputAtStart}` });
+        report({ type: 'warning', generation, kind: 'systemAudioNative', message: `${preferNativeLoopback ? 'silent' : 'chat split'} | ${defaultOutputAtStart}` });
       }
     }
     if (!systemTrack) systemTrack = await recoverSystemAudio(lastError ?? legacyAudioError);
     if (systemTrack && !systemAudioFallback) systemDeviceLabel = defaultOutputAtStart;
   } else if (settings.systemAudio && bridge.platform !== 'win32') {
-    // Linux / macOS: zvuk hry jen ze vstupu, který ho nahrává (monitor výstupu / virtuální zařízení).
-    systemTrack = await loopbackInputTrack();
+    // Linux: zvuk počítače z monitoru výchozího výstupu přes pomocníka (parec / pw-record) - Chromium ho
+    // nedá. Když pomocník nejde (nebo macOS): ze vstupu, který zvuk počítače nahrává (virtuální zařízení).
+    if (bridge.platform === 'linux') {
+      systemTrack = await startNativeLoopback();
+      if (systemTrack) {
+        systemAudioNative = true;
+        systemDeviceLabel = 'monitor';
+      }
+    }
+    if (!systemTrack) systemTrack = await loopbackInputTrack();
     if (!systemTrack) {
       systemAudioError = 'no-loopback-input';
       report({ type: 'warning', generation, kind: 'systemLoopback', message: 'no-loopback-input' });

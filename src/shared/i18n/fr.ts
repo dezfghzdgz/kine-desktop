@@ -1709,4 +1709,5 @@ export const fr: Record<Key, string> = {
   aiReviseHint: "L'IA garde ce plan et ne change que ce que tu demandes (compte dans sa limite). Lis-le d'abord, puis dis quoi corriger - rien n'est rendu avant de cliquer sur Créer la vidéo.",
   idleSaver: "Enregistrer plus léger hors des jeux",
   idleSaverHint: "Quand aucun jeu ne tourne, le tampon enregistre à 30 fps au plus et passe à ta cadence complète dès qu'un jeu démarre. Le bureau n'a pas besoin de 60 fps et chaque image enregistrée coûte du travail à la carte graphique. Désactive-le si tu clippes des programmes que Kine ne reconnaît pas comme des jeux.",
+  audioLinuxNote: "Le son du jeu est enregistré depuis la sortie par défaut (moniteur PulseAudio / PipeWire).",
 };

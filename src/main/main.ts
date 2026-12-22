@@ -738,7 +738,7 @@ class KineApp {
       onClipCamera: (camera) => this.onClipCamera(camera),
       // Loopback zůstal na starém zařízení - rozjet znovu (ne pod nahrávkou zápasu, viz restartForAudio).
       onDefaultOutputChanged: (device) => this.restartForAudio(`výchozí výstup zvuku se změnil na "${device}"`),
-      chatAudio: () => NativeLoopback.supported() && wantChatAudio(this.settings.get(), this.chatRunning),
+      chatAudio: () => NativeLoopback.supported() && process.platform !== 'linux' && wantChatAudio(this.settings.get(), this.chatRunning),
       onChatState: (state) => {
         if (state !== this.chatAudioState && state) log(state === 'on' ? 'hlasový chat z jiného výstupu se nahrává' : 'hlasový chat: nic navíc (hraje do výchozího výstupu nebo neběží)');
         this.chatAudioState = state;
@@ -1129,7 +1129,7 @@ class KineApp {
     log(running ? 'běží hlasový chat (Discord…)' : 'hlasový chat skončil');
     // První pohled (null): snímání se pustilo s "neví se" = pomocník už běží.
     if (prev !== false || !running) return;
-    if (!wantChatAudio(this.settings.get(), true) || !NativeLoopback.supported()) return;
+    if (!wantChatAudio(this.settings.get(), true) || !NativeLoopback.supported() || process.platform === 'linux') return;
     if (this.live.active()) {
       log('hlasový chat se přidá k záznamu až po vysílání (snímání se teď nerozjíždí znovu)');
       return;
@@ -6176,7 +6176,8 @@ class KineApp {
       if (!fromCapture(e.sender)) return { ok: false, error: 'sender' };
       this.loopback ??= new NativeLoopback(app.getPath('userData'));
       // Vybraný výstup (Nastavení -> Zvuk); bez něj výchozí výstup.
-      return this.loopback.start(e.sender, { device: this.chosenOutput() });
+      // S hlasovým chatem zvlášť se zvuk hry bere bez procesu chatu (pomocník ho vynechá).
+      return this.loopback.start(e.sender, { device: this.chosenOutput(), split: wantChatAudio(this.settings.get(), this.chatRunning) });
     });
     // Výstupy Windows pro výběr "odkud brát zvuk hry" (okno Nastavení).
     ipc.handle('audio:outputs', (_e, force: unknown) => this.listAudioOutputs(force === true));
@@ -6184,7 +6185,7 @@ class KineApp {
       if (!fromCapture(e.sender)) return { ok: false, error: 'sender' };
       this.chatLoopback ??= new NativeLoopback(app.getPath('userData'), 'chat');
       // Výstup, který nahrává zvuk hry, chat přeskočí (jinak by tam byl dvakrát).
-      return this.chatLoopback.start(e.sender, { exclude: this.chosenOutput() });
+      return this.chatLoopback.start(e.sender, { exclude: this.chosenOutput(), split: true });
     });
     ipc.on('loopback-chat:stop', (e) => {
       if (fromCapture(e.sender)) this.chatLoopback?.stop();

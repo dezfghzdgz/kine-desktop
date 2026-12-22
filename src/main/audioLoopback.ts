@@ -195,6 +195,59 @@ process.stdin.resume();
 `;
 
 /**
+ * Linux: zvuk počítače z monitoru výchozího výstupu (PulseAudio i PipeWire). Chromium ho na Linuxu
+ * nedá a monitor mezi mikrofony neukazuje, takže dřív šel zvuk hry jen přes ručně vyrobené virtuální
+ * zařízení. Tenhle pomocník (běží v Node appky) pustí `parec` (PulseAudio / pipewire-pulse) a když
+ * není, `pw-record` (PipeWire), a jejich syrový zvuk (float32 stereo 48 kHz) zabalí do stejného
+ * protokolu, jakým mluví pomocník pro Windows - zbytek appky je stejný.
+ */
+export const LINUX_HELPER = String.raw`
+const { spawn } = require('child_process');
+const out = process.stdout;
+const frame = (type, payload) => { const head = Buffer.alloc(5); head[0] = type.charCodeAt(0); head.writeUInt32LE(payload.length, 1); out.write(Buffer.concat([head, payload])); };
+out.write('KLB1');
+const tries = [
+  ['parec', ['--device=@DEFAULT_MONITOR@', '--format=float32le', '--rate=48000', '--channels=2', '--latency-msec=30', '--client-name=Kine']],
+  ['pw-record', ['-P', '{ stream.capture.sink = true }', '--format', 'f32', '--rate', '48000', '--channels', '2', '-']],
+];
+let child = null;
+let index = 0;
+let started = false;
+const fail = (text) => { frame('E', Buffer.from(text, 'utf8')); setTimeout(() => process.exit(2), 50); };
+const next = (why) => {
+  if (started) return fail(why);
+  if (index >= tries.length) return fail('no parec or pw-record (' + why + ')');
+  const [cmd, args] = tries[index++];
+  let rest = Buffer.alloc(0);
+  let mine;
+  try { mine = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return next(cmd + ': ' + e.message); }
+  child = mine;
+  let err = '';
+  mine.stderr.on('data', (d) => { if (err.length < 400) err += d.toString(); });
+  mine.on('error', (e) => { if (child === mine) { child = null; next(cmd + ': ' + e.message); } });
+  mine.on('exit', (code) => { if (child === mine) { child = null; next(cmd + ' exit ' + code + ' ' + err.trim().split(String.fromCharCode(10))[0]); } });
+  mine.stdout.on('data', (chunk) => {
+    if (child !== mine) return;
+    if (!started) {
+      started = true;
+      const dev = Buffer.from('monitor (' + cmd + ')', 'utf8');
+      const f = Buffer.alloc(12 + dev.length); f.writeUInt32LE(48000, 0); f.writeUInt16LE(2, 4); f.writeUInt32LE(3, 8); dev.copy(f, 12);
+      frame('F', f);
+    }
+    const all = rest.length ? Buffer.concat([rest, chunk]) : chunk;
+    const whole = all.length - (all.length % 8);
+    if (whole > 0) frame('A', all.subarray(0, whole));
+    rest = all.subarray(whole);
+  });
+};
+next('start');
+const stop = () => { try { if (child) child.kill(); } catch (e) {} process.exit(0); };
+process.stdin.on('end', stop);
+process.stdin.on('error', stop);
+process.stdin.resume();
+`;
+
+/**
  * 'game' = loopback výchozího výstupu (náhrada za Chromium), 'chat' = hlasový chat
  * (Discord, TeamSpeak...) hrající do jiného výstupu - KineLoopback.cs v režimu "chat".
  * Každý druh má vlastní kanály IPC ('loopback:*' / 'loopback-chat:*') a vlastní soubory.
@@ -294,11 +347,11 @@ export class NativeLoopback {
 
   /** Do logu: o co jde. */
   private get what(): string {
-    return this.kind === 'chat' ? 'hlasový chat z jiného výstupu' : 'zvuk hry přímo z Windows';
+    return this.kind === 'chat' ? 'hlasový chat z jiného výstupu' : process.platform === 'linux' ? 'zvuk hry z monitoru výstupu (Linux)' : 'zvuk hry přímo z Windows';
   }
 
   static supported(): boolean {
-    return process.platform === 'win32' || !!process.env.KINE_TEST_FAKE_LOOPBACK;
+    return process.platform === 'win32' || process.platform === 'linux' || !!process.env.KINE_TEST_FAKE_LOOPBACK;
   }
 
   running(): boolean {
@@ -314,8 +367,11 @@ export class NativeLoopback {
    * pomocník zařízení otevře, nebo chybu (Windows nepustí, zařízení nejde
    * ani takhle, nic do 10 s). Zvuk pak chodí jako 'loopback:audio'.
    */
-  start(target: WebContents, opts: { device?: string | null; exclude?: string | null } = {}): Promise<LoopbackStart> {
+  /** Hlasový chat zvlášť: chat = zvuk jeho procesu, zvuk hry = všechno kromě něj (KINE_LOOPBACK_SPLIT). */
+  private split = false;
+  start(target: WebContents, opts: { device?: string | null; exclude?: string | null; split?: boolean } = {}): Promise<LoopbackStart> {
     this.stop();
+    this.split = opts.split === true;
     this.device = opts.device || null;
     this.exclude = opts.exclude || null;
     if (!NativeLoopback.supported()) return Promise.resolve({ ok: false, error: 'not windows' });
@@ -397,7 +453,7 @@ export class NativeLoopback {
 
   /** Vybraný výstup (zvuk hry) / přeskočený výstup (chat) pro pomocníka. */
   private deviceEnv(): Record<string, string> {
-    const env: Record<string, string> = { KINE_LOOPBACK_DEVICE: '', KINE_LOOPBACK_EXCLUDE: '' };
+    const env: Record<string, string> = { KINE_LOOPBACK_DEVICE: '', KINE_LOOPBACK_EXCLUDE: '', KINE_LOOPBACK_SPLIT: this.split ? '1' : '' };
     if (this.kind === 'game' && this.device) env.KINE_LOOPBACK_DEVICE = this.device;
     if (this.kind === 'chat' && this.exclude) env.KINE_LOOPBACK_EXCLUDE = this.exclude;
     return env;
@@ -440,6 +496,10 @@ export class NativeLoopback {
     try {
       if (process.env.KINE_TEST_FAKE_LOOPBACK) {
         proc = spawn(process.execPath, ['-e', this.kind === 'chat' ? FAKE_CHAT_HELPER : FAKE_HELPER], { env: { ...process.env, ...this.deviceEnv(), ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      } else if (process.platform === 'linux') {
+        // Linux: jen zvuk hry (monitor výchozího výstupu); hlasový chat zvlášť tu není.
+        if (this.kind === 'chat') throw new Error('chat loopback is Windows only');
+        proc = spawn(process.execPath, ['-e', LINUX_HELPER], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'pipe'] });
       } else {
         const { script, source } = this.files();
         // Stdin zůstane otevřený: když appka skončí (i pádem), zavře se a pomocník skončí sám.

@@ -1709,4 +1709,5 @@ export const sk: Record<Key, string> = {
   aiReviseHint: "AI nechá tento plán a zmení len to, čo povieš (počíta sa do jej limitu). Najprv si ho prehraj, potom napíš, čo opraviť - nič sa nerenderuje, kým neklikneš na Vytvoriť video.",
   idleSaver: "Mimo hry nahrávať úsporne",
   idleSaverHint: "Keď nebeží hra, zásobník nahráva najviac 30 fps a na plný počet snímok prepne vo chvíli, keď hra začne. Plocha 60 fps nepotrebuje a každá nahraná snímka stojí grafiku prácu. Vypni, keď klipuješ programy, ktoré Kine ako hru nespozná.",
+  audioLinuxNote: "Zvuk hry sa nahráva z predvoleného výstupu (monitor PulseAudio / PipeWire).",
 };

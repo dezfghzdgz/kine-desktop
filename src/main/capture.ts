@@ -825,7 +825,7 @@ export class CaptureManager {
       if (this.metersFast) this.sendSafe({ type: 'meters', fast: true });
       if (this.fpsCap !== null) this.sendSafe({ type: 'fps', fps: this.fpsCap });
       this.lastStarted = { mimeType: event.mimeType, audio: !!event.audio, mic: !!event.mic, micLatencyMs: gen.micLatencyMs, systemLatencyMs: gen.systemLatencyMs };
-      log(`snímání gen ${gen.id}: ${event.mimeType}, zvuk hry ${event.audio ? (gen.systemLatencyMs ? `ano (přímo z Windows, zpoždění ${gen.systemLatencyMs} ms)` : 'ano') : 'ne'}, mikrofon ${event.mic ? `ano (zpoždění ${gen.micLatencyMs} ms)` : 'ne'}${gen.hasChat ? ', hlasový chat zvlášť' : ''}, HW kodér ${event.hwEncoder === null || event.hwEncoder === undefined ? '?' : event.hwEncoder ? 'ano' : 'ne'}`);
+      log(`snímání gen ${gen.id}: ${event.mimeType}, zvuk hry ${event.audio ? (gen.systemLatencyMs ? `ano (${process.platform === 'linux' ? 'z monitoru výstupu' : 'přímo z Windows'}, zpoždění ${gen.systemLatencyMs} ms)` : 'ano') : 'ne'}, mikrofon ${event.mic ? `ano (zpoždění ${gen.micLatencyMs} ms)` : 'ne'}${gen.hasChat ? ', hlasový chat zvlášť' : ''}, HW kodér ${event.hwEncoder === null || event.hwEncoder === undefined ? '?' : event.hwEncoder ? 'ano' : 'ne'}`);
       // Bez hardwarového kodéru kóduje procesor (víc zátěže): do protokolu, co o kódování videa
       // říká grafika - jednou za spuštění appky, ať je z diagnostiky vidět proč.
       if (event.hwEncoder === false && !this.softwareEncoderLogged) {

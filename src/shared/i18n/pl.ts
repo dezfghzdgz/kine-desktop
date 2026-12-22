@@ -1709,4 +1709,5 @@ export const pl: Record<Key, string> = {
   aiReviseHint: "AI zostawia ten plan i zmienia tylko to, o co poprosisz (liczy się do limitu). Najpierw go odtwórz, potem napisz, co poprawić - nic się nie renderuje, dopóki nie klikniesz Utwórz film.",
   idleSaver: "Poza grą nagrywaj oszczędnie",
   idleSaverHint: "Gdy nie działa gra, bufor nagrywa najwyżej 30 fps i przełącza się na pełną liczbę klatek w chwili startu gry. Pulpit nie potrzebuje 60 fps, a każda nagrana klatka kosztuje kartę graficzną pracę. Wyłącz, jeśli klipujesz programy, których Kine nie rozpoznaje jako gry.",
+  audioLinuxNote: "Dźwięk gry jest nagrywany z domyślnego wyjścia (monitor PulseAudio / PipeWire).",
 };

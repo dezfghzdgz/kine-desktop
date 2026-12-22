@@ -392,6 +392,7 @@ export const cs: Record<Key, string> = {
   generalTitle: 'Obecné',
   aboutUpdateErrorReason: 'Aktualizace se nepodařilo zkontrolovat: {message}',
   aboutUpdateManual: 'Je venku verze {version}. Automatické stažení teď nejde - stáhni ji z Kine.',
+  aboutUpdateStore: 'Aktualizace přicházejí z Microsoft Store.',
   aboutDownloadUpdate: 'Stáhnout verzi {version}',
   aboutUpdateSource: 'Aktualizace z: {source}',
   aboutUpdateWaitsGame: 'Je k dispozici verze {version} - stáhne se, až dohraješ, pak stačí kliknout na Aktualizovat teď.',

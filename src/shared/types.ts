@@ -628,6 +628,8 @@ export type Status = {
   version: string;
   /** Která appka to je ("Kine" nebo "Kine Clipper"). */
   variant: Variant;
+  /** Verze z Microsoft Store (aktualizuje Store, bez zástupců a startu se systémem). */
+  store?: boolean;
   /** Hra, která právě posílá události pro automatické klipy (CS2 / LoL / Dota 2 / Minecraft), nebo null. */
   autoClipsLive: 'cs2' | 'lol' | 'dota2' | 'minecraft' | 'rocketleague' | null;
   /** Běží nahrávání celého zápasu? Od kdy (ms od epochy). */

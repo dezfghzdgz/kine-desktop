@@ -392,6 +392,7 @@ export const uk: Record<Key, string> = {
   generalTitle: 'Загальне',
   aboutUpdateErrorReason: 'Не вдалося перевірити оновлення: {message}',
   aboutUpdateManual: 'Вийшла версія {version}. Автоматичне завантаження зараз недоступне - завантаж її з Kine.',
+  aboutUpdateStore: 'Оновлення надходять із Microsoft Store.',
   aboutDownloadUpdate: 'Завантажити версію {version}',
   aboutUpdateSource: 'Оновлення з: {source}',
   aboutUpdateWaitsGame: 'Доступна версія {version} - завантажиться, коли перестанеш грати, потім просто натисни Оновити зараз.',

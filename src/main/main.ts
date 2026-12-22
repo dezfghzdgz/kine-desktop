@@ -80,6 +80,7 @@ import { isKineSite, isKineUrl as kineUrlMatches, isWebFrameUrl, kineWebPermissi
 import { isPathInside } from './safePath';
 import { performanceProfile } from '../shared/performance';
 import { initLog, log, logDir, tailLog } from './log';
+import { IS_STORE } from './store';
 import { SettingsStore } from './settings';
 import { ClipLibrary } from './clips';
 import { CaptureManager } from './capture';
@@ -428,7 +429,8 @@ if (!app.isPackaged && process.env.KINE_USER_DATA) app.setPath('userData', proce
 const PRIMARY = app.requestSingleInstanceLock();
 if (!PRIMARY) app.quit();
 
-if (!app.isDefaultProtocolClient('kine')) {
+// Verze ze Store: kine:// registruje balíček (AppxManifest), zápis do registru by nefungoval.
+if (!IS_STORE && !app.isDefaultProtocolClient('kine')) {
   app.setAsDefaultProtocolClient('kine');
 }
 // Linux, AppImage: soubor AppImage se do systému neinstaluje, takže odkazy kine://… (návrat
@@ -1191,7 +1193,7 @@ class KineApp {
    * okno samo mělo ikonu v barvě hráče. Okna dostanou stejný soubor (setAppDetails).
    */
   private applyShortcutIcons(): void {
-    if (process.platform !== 'win32' || !app.isPackaged || TEST_MODE) return;
+    if (process.platform !== 'win32' || !app.isPackaged || TEST_MODE || IS_STORE) return;
     try {
       const target = process.execPath;
       const ico = this.brandIco();
@@ -3101,7 +3103,8 @@ class KineApp {
    * - jen ten, který opravdu vede na tuhle appku.
    */
   private ensureShortcuts(settingChanged = false, afterInstall = false): void {
-    if (process.platform !== 'win32' || !app.isPackaged || TEST_MODE) return;
+    // Verze ze Store: zástupce v nabídce Start dělá Windows; zástupce na .exe uvnitř balíčku nefungují.
+    if (process.platform !== 'win32' || !app.isPackaged || TEST_MODE || IS_STORE) return;
     const target = process.execPath;
     const name = `${PRODUCT}.lnk`;
     const options = { target, cwd: dirname(target), icon: this.brandIco() ?? target, iconIndex: 0, appUserModelId: APP_USER_MODEL_IDS[VARIANT], description: PRODUCT };
@@ -3131,7 +3134,7 @@ class KineApp {
   }
 
   private applyLoginItem(): void {
-    if (!app.isPackaged) return;
+    if (!app.isPackaged || IS_STORE) return;
     const on = this.settings.get().startWithSystem;
     // Linux: Electron spouštění po přihlášení neumí - soubor .desktop v ~/.config/autostart
     // (AppImage spouští sám sebe přes $APPIMAGE, deb přes nainstalovaný program).
@@ -3855,6 +3858,7 @@ class KineApp {
       chordsSupported: this.hotkeys.chordsSupported() && (this.helper?.isRunning() ?? false),
       version: app.getVersion(),
       variant: VARIANT,
+      store: IS_STORE,
       autoClipsLive: this.gameEvents.live(),
       recordingSince: this.capture.recordingInfo()?.since ?? null,
       recordingSaving: this.capture.savingInfo() ?? (this.finishingRecording ? { since: Date.now(), percent: null } : null),

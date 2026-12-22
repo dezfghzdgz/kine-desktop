@@ -21,6 +21,12 @@
 //                          bere electron-builder sám z prostředí)
 //  KINE_HELPER_EXE=1       -> přibalit podepsaného pomocníka dist/helper/kine-helper.exe
 //                          (taky z podpis.mjs; jen v podepsaném sestavení)
+//  KINE_STORE=1            -> balíček pro Microsoft Store (.appx) místo instalátoru:
+//                          electron-builder.store-<appka>.yml, výstup release/store-<appka>/.
+//                          Podepisuje ho Store (žádný vlastní certifikát), aktualizace dělá
+//                          Store (appka to pozná přes process.windowsStore - src/main/store.ts).
+//                          Identita balíčku z Partner Center (Product identity) je níž ve
+//                          STORE; Kine for PC ji může dostat i z proměnné STORE_FULL_IDENTITY_NAME.
 //
 // S podpisem se podepisují i všechny .dll a .node (ffmpeg.dll, libEGL.dll…):
 // Inteligentní řízení aplikací (Smart App Control) ve Windows pustí jen
@@ -38,6 +44,22 @@ const REPO = 'kine-desktop';
 // Azure pak chce AZURE_SIGN_PUBLISHER přesně podle jména v certifikátu (bez něj sestavení
 // skončí chybou), Certum vezme jméno z certifikátu.
 export const VERIFY_UPDATE_SIGNATURE = false;
+
+/**
+ * Microsoft Store (Partner Center -> appka -> Product management -> Product identity).
+ * Publisher je stejný pro všechny appky účtu Redworks.
+ */
+export const STORE = {
+  publisher: 'CN=13278887-C356-4860-8B3E-B3F97C660F42',
+  publisherDisplayName: 'Redworks',
+  // Název ve Store musí sedět s rezervovaným názvem v Partner Center.
+  displayName: { clipper: 'Kine Clipper', full: 'Kine for PC' },
+  identity: {
+    clipper: 'Redworks.KineClipper',
+    // Doplnit z Product identity appky "Kine for PC" (nebo proměnná STORE_FULL_IDENTITY_NAME).
+    full: '',
+  },
+};
 
 export const VARIANTS = {
   full: {
@@ -87,6 +109,7 @@ export function buildConfig(env = process.env) {
   const azure = !certum && Boolean(sign.endpoint && sign.codeSigningAccountName && sign.certificateProfileName);
   const signing = azure || certum;
   const helperExe = signing && env.KINE_HELPER_EXE === '1';
+  if (env.KINE_STORE === '1') return storeConfig(variantKey, v, env);
 
   const lines = [
     'extends: ./electron-builder.yml',
@@ -200,10 +223,52 @@ export function buildConfig(env = process.env) {
   return { file: v.file, variant: variantKey, base, signing, signer, helperExe, text: lines.join('\n') + '\n' };
 }
 
+/** Balíček pro Microsoft Store (.appx) - viz KINE_STORE nahoře. */
+export function storeConfig(variantKey, v, env = process.env) {
+  const identityName = (variantKey === 'full' ? env.STORE_FULL_IDENTITY_NAME?.trim() || STORE.identity.full : STORE.identity.clipper).trim();
+  if (!identityName) {
+    throw new Error(`Microsoft Store: chybí identita balíčku pro "${v.productName}" (Partner Center -> Product identity -> Package/Identity/Name) - doplň STORE.identity.${variantKey} v scripts/publish-config.mjs nebo proměnnou STORE_FULL_IDENTITY_NAME.`);
+  }
+  const file = `electron-builder.store-${v.folder}.yml`;
+  const lines = [
+    'extends: ./electron-builder.yml',
+    `appId: ${v.appId}`,
+    `productName: ${JSON.stringify(v.productName)}`,
+    'directories:',
+    `  output: release/store-${v.folder}`,
+    // Dlaždice a loga balíčku (build/store/<appka>/appx/*.png) - jinak by electron-builder dal svoje výchozí a Store je odmítne.
+    `  buildResources: build/store/${v.folder}`,
+    'extraMetadata:',
+    `  name: ${v.name}`,
+    `  productName: ${JSON.stringify(v.productName)}`,
+    `  kineVariant: ${variantKey}`,
+    'win:',
+    `  icon: ${v.icon}`,
+    '  target:',
+    '    - target: appx',
+    '      arch: [x64]',
+    'appx:',
+    `  identityName: ${JSON.stringify(identityName)}`,
+    `  publisher: ${JSON.stringify(STORE.publisher)}`,
+    `  publisherDisplayName: ${JSON.stringify(STORE.publisherDisplayName)}`,
+    `  applicationId: ${JSON.stringify(v.productName.replace(/[^A-Za-z0-9]/g, ''))}`,
+    `  displayName: ${JSON.stringify(STORE.displayName[variantKey])}`,
+    `  artifactName: ${JSON.stringify(`${v.productName.replace(/\s+/g, '-')}-Store.\${ext}`)}`,
+    '  backgroundColor: transparent',
+    '  languages: [en-US, cs-CZ, sk-SK, de-DE, pl-PL, es-ES, fr-FR, uk-UA]',
+    // Mikrofon a kamera do klipů a vysílání (balíček je jinak nesmí použít).
+    '  capabilities: [microphone, webcam]',
+    '  addAutoLaunchExtension: false',
+    // Store balíček nikam nepublikuje a neaktualizuje se sám (žádný app-update.yml).
+    'publish: null',
+  ];
+  return { file, variant: variantKey, base: '', signing: false, signer: 'Microsoft Store', helperExe: false, store: true, text: lines.join('\n') + '\n' };
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const cfg = buildConfig();
   writeFileSync(cfg.file, cfg.text);
   console.log(
-    `${cfg.file} (${cfg.variant}): aktualizace z ${cfg.base ? `${cfg.base}/${cfg.variant}` : 'GitHub Releases'}, podpis ${cfg.signer ?? 'žádný'}${cfg.helperExe ? ', s pomocníkem kine-helper.exe' : ''}`
+    cfg.store ? `${cfg.file} (${cfg.variant}): balíček pro Microsoft Store (podepíše Store)` : `${cfg.file} (${cfg.variant}): aktualizace z ${cfg.base ? `${cfg.base}/${cfg.variant}` : 'GitHub Releases'}, podpis ${cfg.signer ?? 'žádný'}${cfg.helperExe ? ', s pomocníkem kine-helper.exe' : ''}`
   );
 }

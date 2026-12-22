@@ -1,0 +1,60 @@
+name: Microsoft Store
+# Balíčky .appx pro Microsoft Store (Kine Clipper a Kine for PC). Spouští se ručně:
+# Actions -> Microsoft Store -> Run workflow. Hotové balíčky jsou dole na stránce běhu
+# v části Artifacts (Kine-Store-balicky) - stáhnout, rozbalit a .appx přetáhnout
+# v Partner Center do Packages. Podepisuje je Store, žádný certifikát není potřeba.
+# Verze balíčku = verze v package.json (0.35.9 -> 0.35.9.0); každý nový balíček do Store
+# musí mít vyšší verzi než ten předchozí.
+on:
+  workflow_dispatch:
+    inputs:
+      appka:
+        description: 'Která appka (clipper / full / obe)'
+        required: true
+        default: clipper
+        type: choice
+        options: [clipper, full, obe]
+permissions:
+  contents: read
+jobs:
+  store:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - name: Sestavení pro vydání (minify)
+        run: node scripts/build.mjs
+        env:
+          KINE_RELEASE: '1'
+      - name: Kine Clipper (.appx)
+        if: ${{ inputs.appka != 'full' }}
+        shell: bash
+        run: |
+          KINE_STORE=1 KINE_VARIANT=clipper node scripts/publish-config.mjs
+          npx electron-builder --win --x64 --publish never --config electron-builder.store-clipper.yml
+      - name: Kine for PC (.appx)
+        if: ${{ inputs.appka != 'clipper' }}
+        shell: bash
+        run: |
+          KINE_STORE=1 node scripts/publish-config.mjs
+          npx electron-builder --win --x64 --publish never --config electron-builder.store-full.yml
+        env:
+          STORE_FULL_IDENTITY_NAME: ${{ vars.STORE_FULL_IDENTITY_NAME }}
+      - name: Kontrola
+        shell: bash
+        run: |
+          ls -la release/store-*/ || true
+          n=$(ls release/store-*/*.appx 2>/dev/null | wc -l)
+          [ "$n" -ge 1 ] || { echo "žádný .appx nevznikl"; exit 1; }
+          echo "### Balíčky pro Microsoft Store (verze $(node -p "require('./package.json').version").0)" >> "$GITHUB_STEP_SUMMARY"
+          for f in release/store-*/*.appx; do echo "- $(basename "$f")" >> "$GITHUB_STEP_SUMMARY"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kine-Store-balicky
+          path: release/store-*/*.appx

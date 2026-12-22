@@ -392,6 +392,7 @@ export const de: Record<Key, string> = {
   generalTitle: 'Allgemein',
   aboutUpdateErrorReason: 'Updates konnten nicht geprüft werden: {message}',
   aboutUpdateManual: 'Version {version} ist da. Der automatische Download geht gerade nicht - hol sie dir von Kine.',
+  aboutUpdateStore: 'Updates kommen aus dem Microsoft Store.',
   aboutDownloadUpdate: 'Version {version} herunterladen',
   aboutUpdateSource: 'Updates von: {source}',
   aboutUpdateWaitsGame: 'Version {version} ist verfügbar - sie wird geladen, sobald du nicht mehr spielst, dann einfach auf Jetzt aktualisieren klicken.',

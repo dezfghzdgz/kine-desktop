@@ -6,6 +6,7 @@ import type { SmartAppControlState, UpdateProgress, Variant } from '../shared/ty
 import { AUTO_INSTALL_GRACE_DAYS, autoInstallDue, isNewerVersion, parseSeen, parseUpdateYml, type FeedConfig } from './updaterParse';
 import { judgeUpdateOutcome, parseInstallerResult, parseSmartAppControl, parseUpdateAttempt, type UpdateOutcome } from './updateOutcome';
 import { log } from './log';
+import { IS_STORE } from './store';
 
 /**
  * Aktualizace appky (electron-updater). Zapnuté jen v zabalené appce;
@@ -42,6 +43,8 @@ export type UpdateCheck = {
     /** Novější verze je venku, ale automaticky se stáhnout nedá - ručně z webu. */
     | 'available-manual'
     | 'error'
+    /** Verze z Microsoft Store - aktualizuje ji Store. */
+    | 'store'
     /** Při vývoji. */
     | 'disabled';
   version?: string;
@@ -150,6 +153,10 @@ function manualOnly(): boolean {
 export function initUpdater(d: Deps): void {
   deps = d;
   if (!app.isPackaged) return;
+  if (IS_STORE) {
+    log('aktualizace: verze z Microsoft Store - aktualizuje ji Store');
+    return;
+  }
   if (manualOnly()) {
     log(`aktualizace: jen ručně (${process.platform}${process.platform === 'linux' ? ', ne AppImage' : ', bez podpisu Apple'}) - kontroluje se verze na webu Kine`);
     setTimeout(() => void checkForUpdates(), 30000);
@@ -486,6 +493,7 @@ export function lastUpdateCheck(): UpdateCheck | null {
 }
 
 export async function checkForUpdates(): Promise<UpdateCheck> {
+  if (IS_STORE) return { status: 'store' };
   if (!deps || (!updater && !(app.isPackaged && manualOnly()))) return { status: 'disabled' };
   // Už stažená verze: nic znovu nehledat, jen ji nabídnout.
   if (progress.phase === 'ready') return finish({ status: 'available', version: progress.version ?? undefined });

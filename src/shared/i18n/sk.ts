@@ -392,6 +392,7 @@ export const sk: Record<Key, string> = {
   generalTitle: 'Všeobecné',
   aboutUpdateErrorReason: 'Aktualizácie sa nepodarilo skontrolovať: {message}',
   aboutUpdateManual: 'Vonku je verzia {version}. Automatické stiahnutie teraz nejde - stiahni ju z Kine.',
+  aboutUpdateStore: 'Aktualizácie prichádzajú z Microsoft Store.',
   aboutDownloadUpdate: 'Stiahnuť verziu {version}',
   aboutUpdateSource: 'Aktualizácie z: {source}',
   aboutUpdateWaitsGame: 'Je k dispozícii verzia {version} - stiahne sa, keď dohráš, potom stačí kliknúť na Aktualizovať teraz.',

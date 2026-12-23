@@ -92,3 +92,113 @@ export function errorText(err: unknown, t: (key: Key, vars?: Record<string, stri
 }
 
 export { formatDuration, formatBytes };
+
+// ---- drobné pohyby (0.36.2) ------------------------------------------------------------------------
+
+/** Omezené animace v systému, nebo Klidný režim ve Vzhledu. */
+const calmMotion = () => document.documentElement.dataset.calm === '1' || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Jak dlouho se drží tlačítko na mazání nadobro (ms). Stejně dlouho jako na webu (components/HoldButton.tsx). */
+export const HOLD_MS = 900;
+let holdingNow = 0;
+let afterHold: (() => void) | null = null;
+/** Drží se právě tlačítko? Překreslení okna by ho hráči vytrhlo z ruky - zavolá se až po puštění. */
+export function whileHolding(later: () => void): boolean {
+  if (holdingNow === 0) return false;
+  afterHold = later;
+  return true;
+}
+
+/**
+ * Tlačítko, které se musí podržet: plní se a teprve plné udělá, co má. Myš, prst i klávesnice
+ * (podržet Enter / mezerník); čtečky obrazovky posílají klik bez držení - ten platí hned.
+ */
+export function holdButton(props: Record<string, unknown>, onDone: () => void, ...children: (Node | string | null)[]): HTMLButtonElement {
+  let timer = 0;
+  let byPointer = false;
+  const stop = (nudge: boolean) => {
+    if (!timer) return;
+    window.clearTimeout(timer);
+    timer = 0;
+    btn.classList.remove('holding');
+    if (nudge) btn.classList.add('nudge');
+    holdingNow = 0;
+    const next = afterHold;
+    afterHold = null;
+    next?.();
+  };
+  const start = () => {
+    if (btn.disabled || timer) return;
+    btn.classList.remove('nudge');
+    btn.classList.add('holding');
+    holdingNow = 1;
+    timer = window.setTimeout(() => {
+      stop(false);
+      onDone();
+    }, HOLD_MS);
+  };
+  const isKey = (e: KeyboardEvent) => e.key === 'Enter' || e.key === ' ';
+  const btn = h('button', {
+    ...props,
+    class: `hold-btn ${String(props.class ?? '')}`,
+    onpointerdown: (e: PointerEvent) => { if (e.button === 0) { byPointer = true; start(); } },
+    onpointerup: () => stop(true),
+    onpointerleave: () => stop(true),
+    onpointercancel: () => stop(false),
+    onblur: () => stop(false),
+    oncontextmenu: (e: Event) => e.preventDefault(),
+    onanimationend: () => btn.classList.remove('nudge'),
+    onkeydown: (e: KeyboardEvent) => { if (isKey(e)) { e.preventDefault(); if (!e.repeat) start(); } },
+    onkeyup: (e: KeyboardEvent) => { if (isKey(e)) { e.preventDefault(); stop(true); } },
+    onclick: (e: MouseEvent) => {
+      const pointer = byPointer;
+      byPointer = false;
+      if (!pointer && e.detail === 0) onDone();
+    },
+  }, ...children) as HTMLButtonElement;
+  btn.style.setProperty('--hold-ms', `${HOLD_MS}ms`);
+  return btn;
+}
+
+type GlideRect = { x: number; y: number; w: number; h: number };
+const GLIDE_MS = 220;
+export const glideRect = (el: HTMLElement): GlideRect => ({ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight });
+/** Proužek / podbarvení vybrané položky přejede ze starého místa na nové. Jen po dobu pohybu - jinak platí běžný styl. */
+export function glide(group: HTMLElement, from: GlideRect, to: HTMLElement, elapsed = 0): void {
+  if (calmMotion() || from.w === 0 || to.offsetWidth === 0) return;
+  group.querySelector(':scope > .glide-pill')?.remove();
+  const pill = h('i', { class: 'glide-pill', 'aria-hidden': 'true' });
+  group.append(pill);
+  group.classList.add('gliding');
+  const frame = (r: GlideRect) => ({ transform: `translate(${r.x}px, ${r.y}px)`, width: `${r.w}px`, height: `${r.h}px` });
+  const run = pill.animate([frame(from), frame(glideRect(to))], { duration: GLIDE_MS, easing: 'cubic-bezier(0.3, 0.9, 0.3, 1)' });
+  if (elapsed > 0) run.currentTime = elapsed;
+  const done = () => {
+    pill.remove();
+    if (!group.querySelector(':scope > .glide-pill')) group.classList.remove('gliding');
+  };
+  run.onfinish = done;
+  run.oncancel = done;
+}
+/**
+ * Skupiny, které se při překreslení okna staví znovu ([data-glide="jméno"]): pamatuje se, kde byla
+ * vybraná položka, a když je po překreslení jiná, přejede se na ni (i přes další překreslení v průběhu).
+ */
+const glideMemory = new Map<string, { index: number; rect: GlideRect; from: GlideRect; at: number }>();
+export function glideRebuilt(root: ParentNode): void {
+  for (const group of root.querySelectorAll<HTMLElement>('[data-glide]')) {
+    const items = [...group.children].filter((c): c is HTMLElement => c instanceof HTMLElement && !c.classList.contains('glide-pill'));
+    const index = items.findIndex((c) => c.classList.contains('active'));
+    if (index < 0) continue;
+    const key = group.dataset.glide as string;
+    const rect = glideRect(items[index]);
+    const prev = glideMemory.get(key);
+    const now = performance.now();
+    if (!prev) glideMemory.set(key, { index, rect, from: rect, at: -GLIDE_MS });
+    else {
+      if (prev.index !== index) Object.assign(prev, { index, from: prev.rect, at: now });
+      prev.rect = rect;
+      if (now - prev.at < GLIDE_MS) glide(group, prev.from, items[index], now - prev.at);
+    }
+  }
+}

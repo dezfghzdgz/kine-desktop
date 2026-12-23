@@ -452,11 +452,7 @@ export const en = {
   clipsFilterTrash: 'Trash',
   trashHint: 'Deleted clips wait in the trash for {days} days, then disappear on their own.',
   trashInfo: '{count} clips in the trash ({size}). They disappear on their own after {days} days.',
-  trashEmpty: 'Empty trash',
-  trashEmptyConfirm: 'Delete {count} clips forever?',
   trashRestore: 'Restore',
-  trashDeleteForever: 'Delete forever',
-  trashDeleteForeverConfirm: 'Delete for good?',
   trashDeletedAt: 'In trash since {date} · {days} days left',
   storageClips: 'Clips',
   storageTrash: 'Trash',
@@ -1734,6 +1730,9 @@ export const en = {
   chatMeterQuiet: "Kine sees Discord, but nobody is talking right now. Your own voice only shows under Microphone. Alone? Run the mic test in Discord (Settings → Voice & Video) and the bar moves.",
   chatMeterNotRunning: "No voice chat is running. Start Discord and join a call.",
   chatMeterInGame: "Voice chat isn't recorded separately right now. If it plays to the same output as the game, it shows under Game sound.",
+  holdToDelete: "Hold to delete",
+  holdToEmpty: "Hold to empty trash ({count})",
+  holdHint: "Hold the button until it fills up. This can't be undone.",
 } as const;
 
 export type Key = keyof typeof en;

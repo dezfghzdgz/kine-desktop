@@ -6,7 +6,7 @@ import { HotkeyRecorder, formatHotkey, hotkeyLabel } from '../shared/hotkeys';
 import { CLIP_COOLDOWNS, DISCORD_FILE_MAX_BYTES, LIVE_PANEL_IDS, isDiscordWebhook, suggestedMbps } from '../shared/settingsSchema';
 import { applyBrandColor, clipOptionsFor, clipsPlusActive, maxClipSecondsFor } from '../shared/plan';
 import { performanceProfile } from '../shared/performance';
-import { clear, clipMeta, errorText, fileUrl, formatBytes, formatDate, formatDuration, h, isPortrait, thumbImages } from './ui';
+import { clear, clipMeta, errorText, fileUrl, formatBytes, formatDate, formatDuration, h, isPortrait, thumbImages, glideRebuilt, holdButton, whileHolding } from './ui';
 import { closePlayer, openPlayer, openPlayerId, type Neighbors, type PlayerHandle } from './player';
 import { openAiEdit } from './aiEditDialog';
 import { SPEECH_LANGUAGES } from '../shared/speech';
@@ -62,7 +62,6 @@ let status: Status;
 let clips: Clip[] = [];
 /** Klipy v koši (soubor v .trash, po týdnu zmizí samy) - zvlášť, ať se nikde neplete mezi ostatní. */
 let trashClips: Clip[] = [];
-let confirmEmptyTrash = false;
 let displays: DisplayInfo[] = [];
 let processes: ProcessInfo[] | null = null;
 let currentGame: { name: string; exe: string; source: GameSource } | null = null;
@@ -82,7 +81,6 @@ let updateResult: { status: string; version?: string; url?: string; message?: st
 let updateInstalling = false;
 /** Aktualizovat teď nejde - běží vysílání / nahrávání zápasu. */
 let updateBusy = false;
-let confirmDelete: string | null = null;
 let renaming: string | null = null;
 let editingGame: string | null = null;
 let addGameOpen = false;
@@ -652,6 +650,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function render() {
+  if (whileHolding(render)) return;
   if (renderedOnce && document.visibilityState !== 'visible') {
     renderWhenVisible = true;
     return;
@@ -726,6 +725,7 @@ function render() {
   }
   focusSearch = false;
   if (keep) restoreField(keep);
+  glideRebuilt(app);
   syncCamPreview();
   syncPreviewWant(kine);
 }
@@ -2343,7 +2343,7 @@ function modeSwitch(): HTMLElement {
       if (mode === 'simple') { filters.game = 'all'; filters.date = 'all'; }
       update({ uiMode: mode });
     } }, label);
-  return h('div', { class: 'side-mode', role: 'radiogroup', 'aria-label': t('uiMode'), title: t('uiModeHint') }, btn('simple', t('uiModeSimple')), btn('pro', t('uiModePro')));
+  return h('div', { class: 'side-mode', 'data-glide': 'mode', role: 'radiogroup', 'aria-label': t('uiMode'), title: t('uiModeHint') }, btn('simple', t('uiModeSimple')), btn('pro', t('uiModePro')));
 }
 
 function renderSide() {
@@ -2424,8 +2424,8 @@ function renderSide() {
         { class: 'side-actions' },
         h(
           'button',
-          { class: `small primary side-clip ${status.clipsSaving > 0 ? 'saving' : ''}`, disabled: !capturing, title: hotkeyLabel(settings.clipHotkey), onclick: () => void kine.clipNow() },
-          status.clipsSaving > 0 ? h('span', { class: 'spin' }) : icon('clipAdd', 15),
+          { class: `small primary side-clip ${status.clipsSaving > 0 ? 'saving btn-progress endless' : ''}`, disabled: !capturing, title: hotkeyLabel(settings.clipHotkey), onclick: () => void kine.clipNow() },
+          icon('clipAdd', 15),
           status.clipsSaving > 0 ? t('sideClipSaving') : t('sideSaveClip')
         ),
         pauseBtn
@@ -4022,7 +4022,7 @@ function lookSegmented<T extends string>(label: Key, values: readonly T[], curre
     h('div', { class: 'faint', style: 'margin-bottom:8px' }, t(label)),
     h(
       'div',
-      { class: `look-segmented ${cls}`, role: 'radiogroup', 'aria-label': t(label) },
+      { class: `look-segmented ${cls}`, 'data-glide': label, role: 'radiogroup', 'aria-label': t(label) },
       ...values.map((value) =>
         h('button', { class: `small ${current === value ? 'active' : 'quiet'}`, role: 'radio', 'aria-checked': current === value ? 'true' : 'false', onclick: () => onPick(value) }, t(labels[value]))
       )
@@ -4157,7 +4157,7 @@ function storageRows() {
         {},
         info.trashCount > 0 ? `${formatBytes(info.trashBytes)} · ${t('clipsCount', { count: info.trashCount })}` : '—',
         info.trashCount > 0
-          ? h('button', { class: 'small quiet danger', style: 'margin-left:10px', onclick: () => void kine.emptyTrash().then(() => { storageAt = 0; render(); }) }, icon('trash', 14), t('trashEmpty'))
+          ? holdButton({ class: 'small trash-empty', style: 'margin-left:10px', title: t('holdHint') }, () => void kine.emptyTrash().then(() => { storageAt = 0; render(); }), icon('trash', 14), t('holdToEmpty', { count: info.trashCount }))
           : null
       ),
       h('span', { class: 'faint' }, t('storageBuffer')),
@@ -4651,12 +4651,20 @@ function optionRow(control: HTMLElement, label: string, extra: OptionExtra, help
   );
 }
 
+/** Naposledy přepnutá volba - okno se po přepnutí staví znovu, tak se pohyb kolečka dohraje na novém prvku. */
+let flipped: { field: string; at: number } | null = null;
 function checkbox(field: keyof Settings, label: string, extra: OptionExtra = {}) {
+  const since = flipped?.field === field ? performance.now() - flipped.at : Infinity;
   const input = h('input', {
     type: 'checkbox',
+    class: `switch ${since < 220 ? 'flip' : ''}`,
+    style: since < 220 ? `--flip-delay:-${Math.round(since)}ms` : '',
     checked: Boolean(settings[field]),
     disabled: !!extra.disabled,
-    onchange: (e: Event) => update({ [field]: (e.target as HTMLInputElement).checked } as Partial<Settings>),
+    onchange: (e: Event) => {
+      flipped = { field: String(field), at: performance.now() };
+      update({ [field]: (e.target as HTMLInputElement).checked } as Partial<Settings>);
+    },
   });
   return optionRow(input, label, extra, `opt:${String(field)}`);
 }
@@ -5069,7 +5077,6 @@ function uploadState(clip: Clip) {
     return h(
       'div',
       {},
-      h('div', { class: 'progress' }, h('span', { style: `width:${u.percent}%` })),
       h('div', { class: 'state upload-paused-row' }, t('uploadUploading', { percent: u.percent }), uploadRestartButton(clip), uploadCancelButton(clip))
     );
   }
@@ -6016,7 +6023,6 @@ function renderClipsView() {
             title: t('trashHint', { days: TRASH_DAYS }),
             onclick: () => {
               filters.trash = !filters.trash;
-              confirmEmptyTrash = false;
               selected.clear();
               render();
             },
@@ -6123,9 +6129,7 @@ function renderClipsView() {
         { class: 'row trash-bar' },
         h('span', { class: 'faint' }, t('trashInfo', { count: trashClips.length, size: formatBytes(trashBytes), days: TRASH_DAYS })),
         h('span', { class: 'grow' }),
-        confirmEmptyTrash
-          ? h('button', { class: 'small danger', onclick: (e: MouseEvent) => { if (e.detail > 1) return; confirmEmptyTrash = false; if (openPlayerId() && trashClips.some((c) => c.id === openPlayerId())) closePlayer(); void kine.emptyTrash(); } }, t('trashEmptyConfirm', { count: trashClips.length }))
-          : h('button', { class: 'small quiet danger', onclick: () => { confirmEmptyTrash = true; render(); setTimeout(() => { if (confirmEmptyTrash) { confirmEmptyTrash = false; render(); } }, 4000); } }, t('trashEmpty'))
+        holdButton({ class: 'small trash-empty', title: t('holdHint') }, () => { if (openPlayerId() && trashClips.some((c) => c.id === openPlayerId())) closePlayer(); void kine.emptyTrash(); }, icon('trash', 14), t('holdToEmpty', { count: trashClips.length }))
       )
     );
   } else {
@@ -6164,9 +6168,7 @@ function clipCard(clip: Clip): HTMLElement {
       // V koši: vrátit, nebo smazat nadobro. Nic jiného (úpravy, nahrání) nedává smysl.
       actions.append(
         h('button', { class: 'small primary trash-restore', onclick: () => void kine.restoreClip(clip.id) }, icon('undo', 14), t('trashRestore')),
-        confirmDelete === clip.id
-          ? h('button', { class: 'small danger delete-forever-confirm', onclick: (e: MouseEvent) => { if (e.detail > 1) return; confirmDelete = null; if (openPlayerId() === clip.id) closePlayer(); void kine.deleteClip(clip.id); } }, icon('trash', 14), t('trashDeleteForeverConfirm'))
-          : h('button', { class: 'small quiet danger delete-forever', onclick: () => { confirmDelete = clip.id; render(); setTimeout(() => { if (confirmDelete === clip.id) { confirmDelete = null; render(); } }, 4000); } }, icon('trash', 14), t('trashDeleteForever'))
+        holdButton({ class: 'small delete-forever', title: t('holdHint') }, () => { if (openPlayerId() === clip.id) closePlayer(); void kine.deleteClip(clip.id); }, icon('trash', 14), t('holdToDelete'))
       );
     } else {
     actions.append(h('button', { class: 'small quiet card-edit', onclick: () => showClip(clip, true) }, icon('scissors', 14), t('libraryEdit')));
@@ -6186,6 +6188,12 @@ function clipCard(clip: Clip): HTMLElement {
         // Nastavení nahrání (název, popis, hashtagy, viditelnost…) - vždycky, i když se appka jinak neptá.
         h('button', { class: 'small quiet upload-options icon-btn', disabled: !status.account, title: t('uploadOptionsButton'), 'aria-label': t('uploadOptionsButton'), onclick: () => startUpload([clip], true) }, icon('sliders', 16))
       );
+    }
+    // Tlačítko Nahrát se při nahrávání samo změní v průběh (stav a Zrušit jsou v řádku pod názvem).
+    if (clip.upload?.state === 'uploading') {
+      const busy = h('button', { class: 'small primary btn-progress upload-running', disabled: true }, icon('upload', 14), `${clip.upload.percent} %`);
+      busy.style.setProperty('--p', `${clip.upload.percent}%`);
+      actions.append(busy);
     }
     // Vedlejší akce vpravo jen ikonkami: odkaz, Kine, Discord, složka, přejmenovat, smazat.
     const tools = h('div', { class: 'card-tools' });
@@ -6352,6 +6360,7 @@ function clipCard(clip: Clip): HTMLElement {
  * změna stavu, jiná záložka).
  */
 function patchClipCards(before: Clip[], after: Clip[]): boolean {
+  if (whileHolding(render)) return true;
   if (tab !== 'clips' || wizardStep !== null || before.length !== after.length) return false;
   const grid = app.querySelector('.clips');
   if (!grid) return false;

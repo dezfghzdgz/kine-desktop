@@ -2,7 +2,7 @@ import type { Clip, FrameStyle } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import { CAMERA_WIDTH_MAX, CAMERA_WIDTH_MIN, PIP_WIDTH_MAX, PIP_WIDTH_MIN, cameraRect, pipRect } from '../shared/liveLayout';
 import { chapterTime, MARKER_LEAD_SECONDS } from '../shared/upload';
-import { clear, errorText, fileUrl, formatBytes, h } from './ui';
+import { clear, errorText, fileUrl, formatBytes, h, glide, glideRect } from './ui';
 import { followImage, playerAmbient, type PlayerAmbient } from './ambient';
 import { icon } from './icons';
 import { createSubsPane, type SubsApi } from './subtitlesPane';
@@ -1291,9 +1291,6 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   const anchorHint = h('span', { class: 'faint' }, t('exportVerticalHint'));
   const anchorRow = h('div', { class: 'row hidden', style: 'gap:6px' }, anchorBtns.left, anchorBtns.center, anchorBtns.right, anchorBtns.blur, anchorHint);
   const gifHint = h('p', { class: 'hint gif-hint hidden' }, t('exportGifHint', { width: GIF_WIDTH, max: GIF_MAX_SECONDS }));
-  const progressBar = h('span', {});
-  const progress = h('div', { class: 'progress trim-progress hidden' }, progressBar);
-  const progressText = h('span', { class: 'faint hidden' });
   const uploadedNote = h('p', { class: 'hint hidden' }, t('trimUploadedNote'));
 
   // Rychlost: zpomalení / zrychlení (náhled hraje stejně rychle).
@@ -1427,6 +1424,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     subs: h('button', { class: `trim-tab${subsPane ? '' : ' hidden'}`, role: 'tab', 'data-tab': 'subs', onclick: () => setEditTab('subs') }, icon('chat', 14), t('subsTab'), tabDots.subs) as HTMLButtonElement,
   };
   function setEditTab(tab: EditTab) {
+    const before = editTab !== tab && editing ? glideRect(tabBtns[editTab]) : null;
     editTab = tab;
     for (const key of Object.keys(panes) as EditTab[]) {
       panes[key].classList.toggle('hidden', key !== tab || (key === 'overlays' && gif));
@@ -1434,6 +1432,9 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       tabBtns[key].setAttribute('aria-selected', key === tab ? 'true' : 'false');
     }
     if (tab !== 'overlays') toggleGifPicker(false);
+    // Podtržení přejede ze staré karty na novou.
+    const bar = tabBtns[tab].parentElement;
+    if (before && bar) glide(bar, before, tabBtns[tab]);
   }
   /** Tečka u karty, na které je něco jinak než ve výchozím stavu. */
   function refreshTabDots() {
@@ -1463,7 +1464,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     { class: 'trim-side' },
     h('div', { class: 'trim-tabs', role: 'tablist' }, tabBtns.format, tabBtns.sound, tabBtns.overlays, tabBtns.subs),
     h('div', { class: 'trim-side-body' }, outputPane, soundPane, overlaysRow, panes.subs),
-    h('div', { class: 'trim-actions' }, uploadedNote, h('div', { class: 'row trim-progress-row' }, progress, progressText), saveNewBtn, replaceBtn)
+    h('div', { class: 'trim-actions' }, uploadedNote, saveNewBtn, replaceBtn)
   );
   const bottom = h(
     'div',
@@ -2736,11 +2737,12 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     replaceBtn.classList.toggle('danger', confirmReplace);
     replaceBtn.classList.toggle('quiet', !confirmReplace);
     gifHint.classList.toggle('warn', gifTooLong());
-    progress.classList.toggle('hidden', !saving);
-    progressText.classList.toggle('hidden', !saving);
-    if (saving) {
-      progressBar.style.width = `${saving.percent}%`;
-      progressText.textContent = t('trimWorking', { percent: saving.percent });
+    // Tlačítko, na které hráč klikl, se samo změní v průběh.
+    const running = saving ? (saving.mode === 'replace' ? replaceBtn : saveNewBtn) : null;
+    for (const btn of [saveNewBtn, replaceBtn]) btn.classList.toggle('btn-progress', btn === running);
+    if (running && saving) {
+      running.style.setProperty('--p', `${saving.percent}%`);
+      running.textContent = t('trimWorking', { percent: saving.percent });
     }
   }
   function onReplaceClick() {

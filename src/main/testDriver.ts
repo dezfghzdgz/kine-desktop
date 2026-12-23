@@ -1139,6 +1139,9 @@ export async function runTestDriver(kine: {
           await sleep(400);
           const editChoice = await win.webContents.executeJavaScript(`(() => { const s = document.querySelector('.player-box.editing select.trim-audio'); return s ? s.value : null; })()`);
           // Editor (0.36.0): řádek pro každou stopu, křivky, políčka videa, vlastní hlasitost stopy.
+          const glideTab = await win.webContents.executeJavaScript(`(async () => { document.querySelector('.trim-tab[data-tab="sound"]').click(); const a = !!document.querySelector('.trim-tabs > .glide-pill'); await new Promise((r) => setTimeout(r, 400)); const b = !document.querySelector('.trim-tabs > .glide-pill, .trim-tabs.gliding'); document.querySelector('.trim-tab[data-tab="format"]').click(); await new Promise((r) => setTimeout(r, 400)); return { a, b }; })()`);
+          result.motion = glideTab;
+          result.motionOk = glideTab.a && glideTab.b;
           await click('.tl-head.mic .tl-mute');
           await win.webContents.executeJavaScript(`(() => { const g = document.querySelector('.tl-head.game .tl-gain'); if (g) { g.value = '25'; g.dispatchEvent(new Event('input', { bubbles: true })); } return !!g; })()`);
           await sleep(3500);
@@ -2715,6 +2718,26 @@ export async function runTestDriver(kine: {
       await sleep(500);
       const trashView = await trashWin.webContents.executeJavaScript(`!!document.querySelector('.trash-bar') && document.querySelectorAll('.clips.in-trash .clip').length === 1 && !!document.querySelector('.clip .trash-restore') && !document.querySelector('.clip .thumb .pick')`);
       await shot(trashWin, 'settings-clips-trash');
+      // Mazání nadobro se musí podržet: ťuknutí nic neudělá, půlka držení taky ne.
+      const holdAt = await trashWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.clip .delete-forever'); if (!b) return null; b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; })()`);
+      if (holdAt) {
+        const mouse = (type: 'mouseDown' | 'mouseUp') => trashWin.webContents.sendInputEvent({ type, x: holdAt.x, y: holdAt.y, button: 'left', clickCount: 1 });
+        mouse('mouseDown');
+        await sleep(60);
+        mouse('mouseUp');
+        await sleep(300);
+        mouse('mouseDown');
+        await sleep(250);
+        (kine as any).pushStatus();
+        await sleep(60);
+        const holding = await trashWin.webContents.executeJavaScript(`!!document.querySelector('.clip .delete-forever.holding')`);
+        mouse('mouseUp');
+        await sleep(1100);
+        const kept = !!(kine as any).library.trash().find((c: any) => c.id === clip2.id);
+        const released = await trashWin.webContents.executeJavaScript(`!document.querySelector('.holding')`);
+        result.hold = { holding, kept, released };
+        result.holdOk = holding && kept && released;
+      } else result.holdOk = false;
       await trashWin.webContents.executeJavaScript(`(() => { const b = document.querySelector('.clip .trash-restore'); if (b) b.click(); return !!b; })()`);
       let restored: any = null;
       for (let i = 0; i < 20 && !restored; i++) {
@@ -3934,7 +3957,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

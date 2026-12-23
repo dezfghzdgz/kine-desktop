@@ -889,6 +889,14 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.36.2
+
+- **Mazání nadobro se drží.** "Podrž pro smazání" v koši a "Podrž pro vysypání koše" (i v Úložišti, kde se koš
+  dřív vysypal na jedno kliknutí). `ui.ts` `holdButton`; po dobu držení se okno nepřekresluje (`whileHolding`).
+- **Tlačítko = průběh.** Uložit klip, uložení v editoru (procenta přímo v tlačítku) a Nahrát na kartě klipu.
+- **Pohyby:** karty editoru, Jednoduchý / Pro a volby Vzhledu kloužou (`glide`, `glideRebuilt`), zaškrtávátka v
+  nastavení jsou přepínače, nabídka rychlosti vyroste z tlačítka. Omezené animace v systému = bez pohybu.
+
 ## Novinky 0.36.1
 
 - **Ukazatel Discordu v Nastavení -> Zvuk.** Od 0.35.9 jde hlasový chat vlastní stopou, takže ho měřák zvuku

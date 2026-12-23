@@ -1777,8 +1777,6 @@ button.icon-btn.danger:hover:not(:disabled) { background-color: rgba(255, 107, 1
 .trim-side .trim-actions { display: flex; flex-direction: column; gap: 8px; justify-content: stretch; }
 .trim-side .trim-actions .primary { order: 0; width: 100%; min-height: 40px; }
 .trim-side .trim-actions .trim-replace { width: 100%; }
-.trim-progress-row { gap: 10px; align-items: center; }
-.trim-progress-row:not(:has(> :not(.hidden))) { display: none; }
 .tl-wrap { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 12px; }
 .tl-heads { display: flex; flex-direction: column; gap: 4px; }
 .tl-head { display: flex; flex-direction: column; justify-content: center; gap: 3px; height: 38px; min-width: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--text-dim); }
@@ -1835,3 +1833,62 @@ button.icon-btn.danger:hover:not(:disabled) { background-color: rgba(255, 107, 1
   .player-box.editing .trim-bottom { grid-area: bottom; padding: 12px 16px 16px; background: var(--panel); border-top: 1px solid var(--border); }
 }
 @media (max-width: 1100px) { .trim-bottom .trim-keys { display: none; } }
+
+/* ---------- Drobné pohyby (0.36.2) ---------- */
+/* Podržet pro smazání: plní se zleva, po puštění se rychle vyprázdní. */
+button.hold-btn.hold-btn.hold-btn {
+  color: #fff; border-color: transparent; background: linear-gradient(#d63b3b, #d63b3b) 0 0 / 0% 100% no-repeat, #5d2529 !important; box-shadow: none !important;
+  transition: background-size 180ms ease-out; user-select: none; touch-action: manipulation;
+}
+button.hold-btn.hold-btn.hold-btn.holding { background-size: 100% 100%, auto !important; transition: background-size var(--hold-ms, 900ms) linear; }
+button.hold-btn.nudge { animation: hold-nudge 260ms ease; }
+@keyframes hold-nudge { 30% { transform: translateX(-4px); } 65% { transform: translateX(3px); } }
+
+/* Tlačítko, které se samo mění v průběh. --p = kolik je hotovo; .endless = neví se. */
+button.btn-progress, button.btn-progress:disabled {
+  opacity: 1; cursor: progress; color: var(--text) !important; font-variant-numeric: tabular-nums;
+  background: linear-gradient(rgba(var(--brand-rgb), 0.45), rgba(var(--brand-rgb), 0.45)) 0 0 / var(--p, 0%) 100% no-repeat, var(--panel-raised) !important;
+  transition: background-size 300ms var(--ease);
+}
+button.btn-progress.endless { background-size: 40% 100%, auto !important; animation: btn-endless 1.3s ease-in-out infinite; }
+@keyframes btn-endless { from { background-position: -70% 0, 0 0; } to { background-position: 170% 0, 0 0; } }
+
+/* Klouzavé záložky: proužek je tu jen při přejezdu (ui.ts glide). */
+.side-mode, .look-segmented, .trim-tabs { position: relative; }
+.glide-pill { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 0; }
+.trim-tabs > .glide-pill { box-shadow: inset 0 -2px 0 var(--brand); }
+.trim-tabs.gliding .trim-tab.active { box-shadow: none; }
+.side-mode > .glide-pill { border-radius: calc(var(--radius-md) - 3px); background: var(--panel-raised); }
+.side-mode.gliding .side-mode-btn { position: relative; z-index: 1; }
+.side-mode.gliding .side-mode-btn.active { background: transparent; box-shadow: none; }
+.look-segmented > .glide-pill { border-radius: var(--radius-md); box-shadow: inset 0 0 0 2px var(--brand); }
+.look-segmented.gliding button.active { box-shadow: none; }
+
+/* Nabídka rychlosti vyroste z tlačítka. */
+.tool-rate-menu { transform-origin: bottom right; animation: menu-grow 140ms cubic-bezier(0.2, 0.9, 0.3, 1); }
+@keyframes menu-grow { from { opacity: 0; transform: scale(0.92); } }
+
+/* Přepínače v nastavení: při stisku se kolečko roztáhne směrem, kam pojede. */
+.check input.switch {
+  appearance: none; position: relative; width: 34px; height: 20px; margin: 0; border-radius: 999px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.14); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); transition: background-color 180ms ease;
+}
+.check input.switch::before { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 7px; background: var(--text); transition: width 120ms ease, left 120ms ease; }
+.check input.switch:checked { background: var(--brand); }
+.check input.switch:checked::before { left: 17px; background: #fff; }
+.check:active input.switch:not(:disabled)::before { width: 19px; }
+.check:active input.switch:checked:not(:disabled)::before { left: 12px; }
+.check input.switch.flip::before { animation: switch-off 200ms cubic-bezier(0.3, 1.2, 0.5, 1) var(--flip-delay, 0ms); }
+.check input.switch.flip:checked::before { animation-name: switch-on; }
+@keyframes switch-on { from { left: 3px; width: 19px; } }
+@keyframes switch-off { from { left: 12px; width: 19px; } }
+.check input.switch:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.check input.switch:disabled { opacity: 0.45; cursor: default; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tool-rate-menu, button.hold-btn.nudge, .check input.switch.flip::before { animation: none; }
+  button.btn-progress.endless { animation: none; background-size: 100% 100%, auto !important; }
+}
+/* Klidný režim zkracuje přechody na nulu - u držení je ale plnění informace, ne ozdoba. */
+html[data-calm="1"] button.hold-btn.hold-btn.hold-btn.holding { transition-duration: var(--hold-ms, 900ms) !important; }
+html[data-calm="1"] button.btn-progress.endless { background-size: 100% 100%, auto !important; }

@@ -115,6 +115,14 @@ export async function runTestDriver(kine: {
         if (chat !== 'on') await sleep(300);
       }
       result.chatAudioStatus = chat;
+      // Ukazatel Discordu v Nastavení -> Zvuk: hladina z toho, co se nahrává.
+      let chatLevel: number | null = null;
+      for (let i = 0; i < 20 && !((chatLevel ?? 0) > 0.05); i++) {
+        chatLevel = (kine as any).capture.levels?.chat ?? null;
+        await sleep(300);
+      }
+      result.chatMeterLevel = chatLevel;
+      result.chatMeterOk = (chatLevel ?? 0) > 0.05;
     }
     // KINE_TEST_FAKE_AUDIO=full: "zvuk hry" z falešného vstupního zařízení (jako Stereo Mix) + mikrofon ->
     // klip má tři stopy (hra + mikrofon, hra, mikrofon) a v úpravách jde uložit "jen hra".
@@ -2770,7 +2778,7 @@ export async function runTestDriver(kine: {
     await sleep(800);
     const audioWin = kine.settingsWindow;
     if (audioWin && !audioWin.isDestroyed()) {
-      const panel = await audioWin.webContents.executeJavaScript(`(() => { const p = document.querySelector('.audio-panel'); return !!p && p.querySelectorAll('.meter').length === 2 && !!p.querySelector('.audio-live-note') && !!p.querySelector('.microphone-device') && p.querySelectorAll('.gain input[type=range]').length >= 1; })()`);
+      const panel = await audioWin.webContents.executeJavaScript(`(() => { const p = document.querySelector('.audio-panel'); return !!p && p.querySelectorAll('.meter:not(.chat)').length === 2 && !!p.querySelector('.audio-live-note') && !!p.querySelector('.microphone-device') && p.querySelectorAll('.gain input[type=range]').length >= 1; })()`);
       if (process.env.KINE_TEST_FAKE_AUDIO) {
         // Skutečné hladiny z falešného mikrofonu: proužek mikrofonu se hýbe, hra žádná (Linux).
         await sleep(1500);
@@ -2788,6 +2796,9 @@ export async function runTestDriver(kine: {
         await audioWin.webContents.executeJavaScript(`(() => { const p = document.querySelector('.audio-panel'); if (p) p.scrollIntoView({ block: 'start' }); return true; })()`);
         await sleep(200);
         await shot(audioWin, 'settings-audio-native');
+        const chatUi = await audioWin.webContents.executeJavaScript(`(() => { const m = document.querySelector('.audio-panel .meter.chat > span'); const n = document.querySelector('.audio-chat-note'); return { width: m ? parseFloat(m.style.width) : null, note: n ? n.textContent : null }; })()`);
+        result.chatMeterUi = chatUi;
+        result.chatMeterUiOk = (chatUi.width ?? 0) > 10 && /own track/.test(chatUi.note ?? '');
         result.audioDebug = { panel, native };
         result.audioPanel = panel && native.width > 10 && /OBS/.test(native.note ?? '');
         // Výstupy (0.17.1): v nabídce "odkud brát zvuk hry" i výstupy od pomocníka; vybraný výstup
@@ -3936,7 +3947,7 @@ export async function runTestDriver(kine: {
     if (process.env.KINE_TEST_WM && process.env.KINE_TEST_LIVE_URL) common.push('liveScenesOk');
     const checks = clipperApp ? [...common, 'clipperSide', 'clipperPanel', 'kineViewNever'] : [...common, 'kineViewShown', 'kineViewAwake', 'kineBar', 'kineBarBack', 'kineViewHidden', 'kineViewAsleep'];
     if (process.env.KINE_TEST_FAKE_AUDIO) checks.push('fakeAudioMeter', 'fakeAudioClip', 'clipCameraOk', 'clipCameraSeparateOk');
-    if (process.env.KINE_TEST_FAKE_LOOPBACK) checks.push('nativeLoopbackMeter', 'nativeLoopbackClip', 'chatAudioClip', 'chatTrackSeparate');
+    if (process.env.KINE_TEST_FAKE_LOOPBACK) checks.push('nativeLoopbackMeter', 'nativeLoopbackClip', 'chatMeterOk', 'chatMeterUiOk', 'chatAudioClip', 'chatTrackSeparate');
     if (process.env.KINE_TEST_FAKE_AUDIO === 'full') checks.push('multiTrackOk', 'trimAudioSelect');
     // Cizí okno pro zkoušku nahrávání aplikace (KINE_TEST_WM) už netřeba.
     e2eWin?.kill();

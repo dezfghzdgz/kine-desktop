@@ -288,7 +288,7 @@ let outputMissing = false;
 /** Název výchozího výstupu pro větu "nahrává se náhradou výchozí" (prázdný = okno napíše "výchozí výstup"). */
 let outputFallbackLabel = '';
 
-type NativeState = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; rate: number; next: number; off: (() => void)[]; live: boolean };
+type NativeState = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; rate: number; next: number; off: (() => void)[]; live: boolean; tap?: AnalyserNode };
 let nativeState: NativeState | null = null;
 /** Číslo pokusu o pomocníka - stop během čekání na odpověď pokus zruší (a pomocník se zastaví). */
 let nativeRun = 0;
@@ -391,6 +391,7 @@ function pushNative(state: NativeState, bytes: Uint8Array) {
   source.buffer = buffer;
   source.playbackRate.value = rate;
   source.connect(state.dest);
+  if (state.tap) source.connect(state.tap);
   source.start(state.next);
   state.next += frames / state.rate / rate;
 }
@@ -423,7 +424,7 @@ function stopNativeLoopback() {
  * own = vlastní Web Audio (zavřít při konci); ownDest = vlastní výstup (stopy zastavit) - v režimu
  * "zvlášť" je výstup jen chat i ve Web Audio pomocníka pro zvuk hry.
  */
-type ChatMix = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; feed: NativeState; own: boolean; ownDest: boolean; on: boolean; off: (() => void)[] };
+type ChatMix = { ctx: AudioContext; dest: MediaStreamAudioDestinationNode; feed: NativeState; own: boolean; ownDest: boolean; on: boolean; tap: AnalyserNode | null; off: (() => void)[] };
 let chatMix: ChatMix | null = null;
 /** Chat zvlášť (samostatná stopa v klipu): jen chat, nahrává ho vlastní MediaRecorder. */
 let chatStream: MediaStream | null = null;
@@ -493,7 +494,11 @@ async function startChatMix(systemTrack: MediaStreamTrack, request: ChatRequest,
     }
     const said = request.latest ?? result.format;
     const feed: NativeState = { ctx, dest, rate: said.sampleRate || 48000, next: 0, off: [], live: true };
-    const mix: ChatMix = { ctx, dest, feed, own: !native, ownDest: separate || !native, on: !!said.device, off: [] };
+    const mix: ChatMix = { ctx, dest, feed, own: !native, ownDest: separate || !native, on: !!said.device, tap: null, off: [] };
+    // Měřák chatu (Nastavení -> Zvuk): přesně to, co jde do záznamu, a jen chat.
+    mix.tap = ctx.createAnalyser();
+    mix.tap.fftSize = 8192;
+    feed.tap = mix.tap;
     mix.off.push(
       bridge.onChatLoopbackFormat((format) => {
         if (format.sampleRate > 0) feed.rate = format.sampleRate;
@@ -1031,6 +1036,7 @@ function startMeters(systemTrack: MediaStreamTrack | null, micTrack: MediaStream
   const buffer = new Float32Array(8192);
   let peakSystem = 0;
   let peakMic = 0;
+  let peakChat = 0;
   let ticks = 0;
   let fastBefore = metersFast;
   const tickMs = () => (metersFast ? 100 : 250);
@@ -1040,6 +1046,8 @@ function startMeters(systemTrack: MediaStreamTrack | null, micTrack: MediaStream
     // Jinak jednou za sekundu maximum ze 4 čtení - na hlídání ticha to stačí.
     if (system) peakSystem = Math.max(peakSystem, level(system, buffer));
     if (mic) peakMic = Math.max(peakMic, level(mic, buffer));
+    const chat = chatMix?.on ? chatMix.tap : null;
+    if (chat) peakChat = Math.max(peakChat, level(chat, buffer));
     ticks += 1;
     if (metersFast !== fastBefore) {
       // Přepnutí rychlosti: nový rytmus čtení.
@@ -1060,6 +1068,7 @@ function startMeters(systemTrack: MediaStreamTrack | null, micTrack: MediaStream
       levels: {
         system: system ? Math.min(1, peakSystem) : null,
         mic: mic ? Math.min(1, peakMic) : null,
+        chat: chat ? Math.min(1, peakChat) : null,
         systemDevice: systemDeviceLabel,
         systemSilentSeconds: system && meters.silentSince ? Math.round((now - meters.silentSince) / 1000) : 0,
         micDevice: micDeviceLabel,
@@ -1073,6 +1082,7 @@ function startMeters(systemTrack: MediaStreamTrack | null, micTrack: MediaStream
     });
     peakSystem = 0;
     peakMic = 0;
+    peakChat = 0;
   };
   meters = { system, mic, timer: setInterval(tick, tickMs()), silentSince: null };
 }

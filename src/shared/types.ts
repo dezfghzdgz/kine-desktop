@@ -677,6 +677,8 @@ export type Status = {
   livePipHidden?: boolean;
   /** Hlasový chat z jiného výstupu: nahrává se / hraje do výchozího (nic navíc); null = vypnuté nebo snímání neběží. */
   chatAudio?: 'on' | 'idle' | null;
+  /** Běží Discord, TeamSpeak…; null = ještě se neví. */
+  chatRunning?: boolean | null;
 };
 
 /**
@@ -1012,6 +1014,8 @@ export type AudioLevels = {
   system: number | null;
   /** Hladina mikrofonu (0-1), null = mikrofon není. */
   mic: number | null;
+  /** Hladina hlasového chatu (0-1) z toho, co se opravdu nahrává; null = nenahrává se zvlášť (je ve zvuku hry, nebo neběží). */
+  chat?: number | null;
   /** Název zařízení, ze kterého se bere zvuk hry (výchozí výstup Windows, nebo zvolené vstupní zařízení). */
   systemDevice: string;
   /** Jak dlouho (s) je zvuk hry úplně tichý (digitální nula) - když hra běží, něco je špatně. */

@@ -889,6 +889,13 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.36.1
+
+- **Ukazatel Discordu v Nastavení -> Zvuk.** Od 0.35.9 jde hlasový chat vlastní stopou, takže ho měřák zvuku
+  hry neukazoval a nešlo ověřit, že se nahrává. Nový řádek "Discord / chat" měří přesně to, co jde do
+  záznamu (`ChatMix.tap`), a věta pod ním řekne stav: neběží / nikdo nemluví / je slyšet / je ve zvuku hry.
+- Věta u zvuku hry už při nahrávání chatu zvlášť netvrdí, že zařízení "běžným způsobem nešlo otevřít".
+
 ## Novinky 0.36.0
 
 - **Discord zase v klipech.** Od 0.35.9 zvuk hry proces chatu vynechává a chat jde vlastní stopou. Pomocník

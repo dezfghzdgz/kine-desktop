@@ -561,8 +561,8 @@ export const en = {
   separateMicTrack: 'Separate game, mic and chat tracks',
   separateMicTrackHint: 'Every clip then has the mixed sound (plays everywhere) plus a track with just the game, just your voice and just the voice chat (Discord on another output). In Edit you can save a clip without your friends, for example. Takes almost no space.',
   chatAudio: 'Also record voice chat (Discord, TeamSpeak…)',
-  chatAudioHint: 'When Discord plays to a different output than the game (e.g. headphones picked inside Discord, or Discord started before you switched outputs), Kine finds it and mixes it into the game sound. If it plays to the same output, it is already in the clip. If you route audio through Voicemeeter or similar, turn this off - otherwise the chat would be in the clip twice.',
-  chatAudioOn: 'Voice chat from another output is being recorded too.',
+  chatAudioHint: "Kine records Discord as a separate sound, whichever output it plays to, so you can turn it down in the clip. If you mix audio through Voicemeeter or similar and hear the chat twice in a clip, turn this off.",
+  chatAudioOn: "Voice chat is being recorded too.",
   audioOffset: 'Sound vs. picture',
   audioOffsetNone: 'no shift',
   audioOffsetLater: 'sound {ms} ms later',
@@ -1729,6 +1729,11 @@ export const en = {
   editLaneGame: "Game",
   editLaneMic: "Microphone",
   editLaneChat: "Discord / chat",
+  chatMeter: "Discord / chat",
+  chatMeterHeard: "Discord is coming through and goes into its own track in the clip.",
+  chatMeterQuiet: "Kine sees Discord, but nobody is talking right now. Your own voice only shows under Microphone. Alone? Run the mic test in Discord (Settings → Voice & Video) and the bar moves.",
+  chatMeterNotRunning: "No voice chat is running. Start Discord and join a call.",
+  chatMeterInGame: "Voice chat isn't recorded separately right now. If it plays to the same output as the game, it shows under Game sound.",
 } as const;
 
 export type Key = keyof typeof en;

@@ -207,7 +207,7 @@ async function init() {
     smoothLevels(l);
     const silentBefore = !!before && before.system !== null && before.systemSilentSeconds >= 10;
     const silentNow = l.system !== null && l.systemSilentSeconds >= 10;
-    const trackChanged = !before || (before.system === null) !== (l.system === null) || (before.mic === null) !== (l.mic === null) || before.systemDevice !== l.systemDevice;
+    const trackChanged = !before || (before.system === null) !== (l.system === null) || (before.mic === null) !== (l.mic === null) || (typeof before.chat === 'number') !== (typeof l.chat === 'number') || before.systemDevice !== l.systemDevice;
     if (silentBefore !== silentNow || trackChanged) scheduleRender();
     else updateMeters();
   });
@@ -4221,11 +4221,15 @@ async function refreshAudioDevices(): Promise<void> {
  * jinak proužek mezi slabikami a údery skáče a působí to sekaně.
  * Za každé čtení (10x za sekundu) klesne nejvýš o 2,5 dB.
  */
-const shownLevels: { system: number | null; mic: number | null } = { system: null, mic: null };
+const shownLevels: { system: number | null; mic: number | null; chat: number | null } = { system: null, mic: null, chat: null };
+/** Kdy byl naposledy slyšet hlasový chat (ukazatel nad -50 dB). */
+let chatHeardAt = 0;
 function smoothLevels(l: AudioLevels | null) {
   const next = (prev: number | null, value: number | null | undefined) => (value === null || value === undefined ? null : Math.max(value, (prev ?? 0) * 0.75));
   shownLevels.system = next(shownLevels.system, l?.system);
   shownLevels.mic = next(shownLevels.mic, l?.mic);
+  shownLevels.chat = next(shownLevels.chat, l?.chat);
+  if ((l?.chat ?? 0) > 0.003) chatHeardAt = Date.now();
 }
 
 /** Hladina 0-1 -> šířka proužku v % (logaritmicky, -60 až 0 dB), ať je slyšitelný zvuk vidět. */
@@ -4259,8 +4263,22 @@ function updateMeters() {
   };
   set(sys, l ? shownLevels.system : null);
   set(mic, l ? shownLevels.mic : null);
+  set(app.querySelector('.meter.chat > span') as HTMLElement | null, l ? shownLevels.chat : null);
   const note = app.querySelector('.audio-live-note') as HTMLElement | null;
   if (note) note.textContent = audioLiveNote();
+  const chatNote = app.querySelector('.audio-chat-note') as HTMLElement | null;
+  if (chatNote) chatNote.textContent = chatLiveNote();
+}
+
+/** Řádek hlasového chatu v panelu zvuku: jen kde se chat nahrává (Windows, zapnutý, zvuk hry z výstupu). */
+function chatMeterShown(win: boolean): boolean {
+  return settings.systemAudio && settings.chatAudio && !settings.systemAudioDevice && (win || typeof audioLevels?.chat === 'number');
+}
+/** Co se s Discordem děje: neběží / je ve zvuku hry / čeká se, až někdo promluví / je slyšet. */
+function chatLiveNote(): string {
+  if (status.capture !== 'on' || !audioLevels) return '';
+  if (typeof audioLevels.chat === 'number') return Date.now() - chatHeardAt < 4000 ? t('chatMeterHeard') : t('chatMeterQuiet');
+  return status.chatRunning === false ? t('chatMeterNotRunning') : t('chatMeterInGame');
 }
 
 /**
@@ -4336,6 +4354,8 @@ function audioLiveNote(): string {
   if (l.systemOutputMissing) return t('audioOutputMissingNote', { name: settings.systemAudioOutputName || '?', device });
   // Vybraný výstup jde přes pomocníka schválně - není to "Chromium nešel".
   if (l.systemNative && settings.systemAudioOutput && !settings.systemAudioDevice) return l.systemSilentSeconds >= 10 ? t('audioSilentNote', { device, seconds: l.systemSilentSeconds }) : t('audioSourceNote', { device });
+  // Pomocník běží schválně, kvůli chatu zvlášť - ne proto, že by zařízení nešlo otevřít.
+  if (l.systemNative && settings.chatAudio && kine.platform === 'win32' && l.systemSilentSeconds < 10) return t('audioSourceNote', { device });
   // Chromium zařízení otevřít nešel (G HUB, Razer, Oculus...) - zvuk jde přímo z Windows, jako v OBS.
   if (l.systemNative) return l.systemSilentSeconds >= 10 ? t('audioSilentNote', { device, seconds: l.systemSilentSeconds }) : kine.platform === 'linux' && /^monitor/.test(l.systemDevice || '') ? t('audioLinuxNote') : t('audioNativeNote', { device });
   if (l.systemSilentSeconds >= 10) return t('audioSilentNote', { device, seconds: l.systemSilentSeconds });
@@ -4447,8 +4467,10 @@ function audioPanel(win: boolean) {
       h('span', { class: 'faint meter-label' }, icon('volume', 15), t('audioMeterSystem')),
       meter(audioLevels ? shownLevels.system : null, 'system'),
       h('span', { class: 'faint meter-label' }, icon('mic', 15), t('audioMeterMic')),
-      meter(audioLevels ? shownLevels.mic : null, 'mic')
+      meter(audioLevels ? shownLevels.mic : null, 'mic'),
+      ...(chatMeterShown(win) ? [h('span', { class: 'faint meter-label' }, icon('chat', 15), t('chatMeter')), meter(audioLevels ? shownLevels.chat : null, 'chat')] : [])
     ),
+    chatMeterShown(win) ? h('p', { class: 'hint audio-chat-note', style: 'margin:0' }, chatLiveNote()) : null,
     h('p', { class: `hint audio-live-note ${silent ? 'error' : ''}`, style: 'margin:0' }, audioLiveNote()),
     // Sluchátka Bluetooth: nejčastější důvod ticha i špatného zvuku (režim hovoru) - vlastní rada.
     silent ? h('p', { class: 'hint audio-silent-help', style: 'margin:0' }, isBluetooth(audioLevels?.systemDevice ?? '') ? t('audioSilentHelpBluetooth') : t('audioSilentHelp')) : null,

@@ -1129,6 +1129,7 @@ class KineApp {
     this.chatRunning = running;
     if (prev === running) return;
     log(running ? 'běží hlasový chat (Discord…)' : 'hlasový chat skončil');
+    this.pushStatusSoon();
     // První pohled (null): snímání se pustilo s "neví se" = pomocník už běží.
     if (prev !== false || !running) return;
     if (!wantChatAudio(this.settings.get(), true) || !NativeLoopback.supported() || (process.platform === 'linux' && !process.env.KINE_TEST_FAKE_LOOPBACK)) return;
@@ -3908,6 +3909,7 @@ class KineApp {
       voice: this.voice?.status() ?? { state: 'off', heard: null, error: null },
       livePipHidden: this.livePipHidden,
       chatAudio: this.capture.state === 'on' ? this.chatAudioState : null,
+      chatRunning: this.chatRunning,
       pip: this.settings.get().clipPip && this.capture.state === 'on' ? this.pipState : null,
     };
   }

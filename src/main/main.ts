@@ -3183,7 +3183,7 @@ class KineApp {
     const explorer = join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe');
     const pointsHere = (file: string): boolean => {
       try {
-        return shell.readShortcutLink(file).args.toLowerCase().includes(appsFolder.toLowerCase());
+        return (shell.readShortcutLink(file).args ?? "").toLowerCase().includes(appsFolder.toLowerCase());
       } catch {
         return false;
       }

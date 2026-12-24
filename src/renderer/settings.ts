@@ -150,6 +150,13 @@ async function init() {
   void refreshGameNames();
 
   kine.onSettings((s) => {
+    // Vlastní ozvěna: když klikneme na Jednoduchý/Pro, nastavení se nejdřív změní tady (update ->
+    // render s animací) a hlavní proces ho vzápětí pošle zpátky. Když je stejné jako to, co už máme,
+    // druhé překreslení by jen zabilo rozběhnutou animaci (a vypadalo to jako sek) - tak ho vynecháme.
+    if (JSON.stringify(s) === JSON.stringify(settings)) {
+      settings = s;
+      return;
+    }
     settings = s;
     document.documentElement.lang = s.lang;
     if (!visibleTabs().includes(tab)) tab = 'clips';
@@ -336,13 +343,22 @@ function renderThrottled() {
  * a najednou - při nahrávání chodí po kusech a překreslovat celé okno
  * s běžícím přehrávačem při každém by trhalo.
  */
+/**
+ * Dokdy běží animace najetí (view-enter) po změně pohledu / režimu. Dokud běží, překreslení
+ * z pozadí (stav, klipy, nastavení z hlavního procesu) počká - jinak by celé okno přestavělo
+ * uprostřed animace a vypadalo to jako sek. Akce hráče (update, kliknutí) kreslí render() rovnou.
+ */
+let animatingUntil = 0;
 function scheduleRender() {
   if (renderQueued) return;
   renderQueued = true;
-  requestAnimationFrame(() => {
+  const run = () => {
     renderQueued = false;
     render();
-  });
+  };
+  const wait = animatingUntil - Date.now();
+  if (wait > 0) setTimeout(() => requestAnimationFrame(run), wait);
+  else requestAnimationFrame(run);
 }
 
 /**
@@ -715,6 +731,8 @@ function render() {
   // Přepnutí Jednoduchý/Pro: v levém panelu přibydou/zmizí položky - ať nenaskočí skokem, jemně naběhne.
   const modeChanged = renderedBefore && lastMode !== '' && lastMode !== settings.uiMode && !calm;
   lastMode = settings.uiMode;
+  // Rozjíždí se animace najetí: překreslení z pozadí teď počká, než doběhne (ať ji neutne).
+  if (viewChanged || modeChanged) animatingUntil = Date.now() + 260;
   // Záložka Kine: web přes celé okno + úzká lišta dole, žádný postranní panel
   // (web má svůj vlastní - dva vedle sebe byly matoucí).
   const newMain =

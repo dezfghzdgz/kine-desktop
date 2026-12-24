@@ -889,6 +889,15 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.37.1
+
+- **Přepínání Jednoduchý/Pro už se neseká.** Po kliknutí na režim se okno překreslilo dvakrát hned po
+  sobě (jednou s animací, podruhé když se nastavení vrátilo z hlavního procesu) a druhé překreslení
+  animaci uťalo - vypadalo to, jako by se celá stránka načítala znovu. Dvě opravy: vlastní "ozvěna"
+  nastavení, která nic nemění, se teď přeskočí (`onSettings`), a hlavně překreslení z pozadí (stav,
+  klipy, nastavení) počká, dokud animace najetí nedoběhne (`animatingUntil` ve `scheduleRender`), místo
+  aby ji přerušilo. Animace přepnutí režimu i oddílů je teď plynulá. Ověřeno celým e2e proti zamotané verzi.
+
 ## Novinky 0.37.0
 
 - **Plynulé přepínání Jednoduchý / Pro a vůbec.** Když se změní pohled (záložka, oddíl nastavení,

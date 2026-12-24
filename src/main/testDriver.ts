@@ -367,14 +367,22 @@ export async function runTestDriver(kine: {
       const proChips: string = await chipsNow();
       result.uiModeOk = simpleChips === 'hotkeys,quality,audio,camera,storage' && simpleMore && simpleGames && simpleSaved && proChips === captureChips && kine.settings.get().uiMode === 'pro';
       if (!result.uiModeOk) log(`uiMode: simple=${simpleChips} games=${simpleGames} more=${simpleMore} saved=${simpleSaved} pro=${proChips}`);
-      // Plynulé najetí obsahu: po změně režimu má .page třídu view-enter; po překreslení z pozadí (stejný pohled) ne.
+      // Plynulé najetí po změně Jednoduchý/Pro: klikni na druhý režim a po 60 ms (víc než jeden snímek,
+      // míň než 240ms animace) má .page pořád třídu view-enter - ozvěna nastavení z hlavního procesu ji
+      // už nesmí smazat (jinak to vypadalo jako sek). Pak zpátky na Pro, ať navazující kroky sedí.
+      await sw.webContents.executeJavaScript(`(() => { const b = document.querySelector('.side-mode-btn[data-mode="simple"]'); if (b) b.click(); return !!b; })()`);
+      await sleep(60);
       const afterSwitch = await sw.webContents.executeJavaScript(`!!document.querySelector('.page.view-enter')`);
+      await sleep(300);
+      await sw.webContents.executeJavaScript(`(() => { const b = document.querySelector('.side-mode-btn[data-mode="pro"]'); if (b) b.click(); return !!b; })()`);
+      await sleep(400);
+      // Překreslení z pozadí (stav z hlavního procesu, stejný pohled) se nesmí animovat.
       (kine as any).pushStatus();
       await sleep(150);
       const afterBg = await sw.webContents.executeJavaScript(`!!document.querySelector('.page.view-enter')`);
       const afterSection = await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.section-chip:not(.active)'); if (!c) return false; c.click(); return !!document.querySelector('.page.view-enter'); })()`);
       result.viewMotion = { afterSwitch, afterBg, afterSection };
-      result.viewMotionOk = afterSection && !afterBg;
+      result.viewMotionOk = afterSwitch && afterSection && !afterBg;
       await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.side .tab[data-tab="app"]'); if (c) c.click(); return !!c; })()`);
       await sleep(300);
       await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.section-chip[data-section="general"]'); if (c) c.click(); return !!c; })()`);

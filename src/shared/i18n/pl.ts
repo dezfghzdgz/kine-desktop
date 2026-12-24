@@ -392,6 +392,7 @@ export const pl: Record<Key, string> = {
   generalTitle: 'Ogólne',
   aboutUpdateErrorReason: 'Nie udało się sprawdzić aktualizacji: {message}',
   aboutUpdateManual: 'Jest wersja {version}. Automatyczne pobranie teraz nie działa - pobierz ją z Kine.',
+  aboutUpdateStore: 'Aktualizacje przychodzą ze sklepu Microsoft Store.',
   aboutDownloadUpdate: 'Pobierz wersję {version}',
   aboutUpdateSource: 'Aktualizacje z: {source}',
   aboutUpdateWaitsGame: 'Dostępna jest wersja {version} - pobierze się, gdy skończysz grać, potem wystarczy kliknąć Zaktualizuj teraz.',

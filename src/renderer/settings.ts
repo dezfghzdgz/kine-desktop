@@ -3978,7 +3978,7 @@ function generalPanel(win: boolean) {
     { class: 'panel stack general-panel' },
     ...panelTitle('sliders', t('generalTitle')),
     field(t('language'), languageSelect(), { icon: 'globe', style: 'max-width:360px' }),
-    checkbox('startWithSystem', t('startWithSystem'), { help: t('startWithSystemHint'), icon: 'power' }),
+    status.store ? null : checkbox('startWithSystem', t('startWithSystem'), { help: t('startWithSystemHint'), icon: 'power' }),
     win ? checkbox('desktopShortcut', t('desktopShortcutSetting'), { help: t('desktopShortcutHint'), icon: 'desktop' }) : null,
     checkbox('toast', t('toastSetting'), { help: t('toastSettingHint'), icon: 'bell' }),
     checkbox('autoUpdate', t('autoUpdateSetting'), { help: t('autoUpdateSettingHint'), icon: 'refresh' }),
@@ -6517,6 +6517,8 @@ function updateStatus(r: NonNullable<typeof updateResult>) {
     );
   } else if (r.status === 'error') {
     box.append(h('p', { class: 'error', style: 'margin:0' }, t('aboutUpdateErrorReason', { message: r.message ?? '' })));
+  } else if (r.status === 'store') {
+    box.append(h('p', { class: 'ok', style: 'margin:0' }, t('aboutUpdateStore')));
   } else if (r.status === 'disabled') {
     box.append(h('p', { class: 'faint', style: 'margin:0' }, 'dev'));
   } else {

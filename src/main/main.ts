@@ -80,6 +80,7 @@ import { isKineSite, isKineUrl as kineUrlMatches, isWebFrameUrl, kineWebPermissi
 import { isPathInside } from './safePath';
 import { performanceProfile } from '../shared/performance';
 import { initLog, log, logDir, tailLog } from './log';
+import { IS_STORE, storeAppsFolderTarget } from './store';
 import { SettingsStore } from './settings';
 import { ClipLibrary } from './clips';
 import { CaptureManager } from './capture';
@@ -430,7 +431,8 @@ if (!app.isPackaged && process.env.KINE_USER_DATA) app.setPath('userData', proce
 const PRIMARY = app.requestSingleInstanceLock();
 if (!PRIMARY) app.quit();
 
-if (!app.isDefaultProtocolClient('kine')) {
+// Verze ze Store: kine:// registruje balíček (AppxManifest), zápis do registru by nefungoval.
+if (!IS_STORE && !app.isDefaultProtocolClient('kine')) {
   app.setAsDefaultProtocolClient('kine');
 }
 // Linux, AppImage: soubor AppImage se do systému neinstaluje, takže odkazy kine://… (návrat
@@ -1202,7 +1204,7 @@ class KineApp {
    * okno samo mělo ikonu v barvě hráče. Okna dostanou stejný soubor (setAppDetails).
    */
   private applyShortcutIcons(): void {
-    if (process.platform !== 'win32' || !app.isPackaged || TEST_MODE) return;
+    if (process.platform !== 'win32' || !app.isPackaged || TEST_MODE || IS_STORE) return;
     try {
       const target = process.execPath;
       const ico = this.brandIco();
@@ -3137,6 +3139,7 @@ class KineApp {
    */
   private ensureShortcuts(settingChanged = false, afterInstall = false): void {
     if (process.platform !== 'win32' || !app.isPackaged || TEST_MODE) return;
+    if (IS_STORE) return this.ensureStoreDesktopShortcut(settingChanged);
     const target = process.execPath;
     const name = `${PRODUCT}.lnk`;
     const options = { target, cwd: dirname(target), icon: this.brandIco() ?? target, iconIndex: 0, appUserModelId: APP_USER_MODEL_IDS[VARIANT], description: PRODUCT };
@@ -3165,8 +3168,51 @@ class KineApp {
     }
   }
 
+  /**
+   * Verze ze Store: zástupce na .exe uvnitř balíčku (WindowsApps) nefunguje, proto
+   * zástupce na ploše otevírá appku přes shell:AppsFolder\<PFN>!<AppId> - stejně, jako ji
+   * spouští nabídka Start (tu dělá Windows sám). Ikona je z .exe v balíčku.
+   */
+  private ensureStoreDesktopShortcut(settingChanged: boolean): void {
+    const appsFolder = storeAppsFolderTarget(process.execPath, VARIANT);
+    if (!appsFolder) {
+      log(`zástupce na ploše (Store): nejde zjistit identitu balíčku z ${process.execPath}`);
+      return;
+    }
+    const desktop = join(app.getPath('desktop'), `${PRODUCT}.lnk`);
+    const explorer = join(process.env.SystemRoot ?? 'C:\\Windows', 'explorer.exe');
+    const pointsHere = (file: string): boolean => {
+      try {
+        return shell.readShortcutLink(file).args.toLowerCase().includes(appsFolder.toLowerCase());
+      } catch {
+        return false;
+      }
+    };
+    try {
+      if (this.settings.get().desktopShortcut) {
+        // Po aktualizaci ze Store se mění cesta k .exe (ikona) - zástupce se proto obnoví.
+        if (!existsSync(desktop) || !pointsHere(desktop) || shell.readShortcutLink(desktop).icon !== process.execPath) {
+          const ok = shell.writeShortcutLink(desktop, existsSync(desktop) && pointsHere(desktop) ? 'replace' : 'create', {
+            target: explorer,
+            args: appsFolder,
+            icon: process.execPath,
+            iconIndex: 0,
+            appUserModelId: APP_USER_MODEL_IDS[VARIANT],
+            description: PRODUCT,
+          });
+          log(ok ? `zástupce na ploše (Store) vytvořen (${desktop})` : 'zástupce na ploše (Store) nejde vytvořit');
+        }
+      } else if (settingChanged && existsSync(desktop) && pointsHere(desktop)) {
+        rmSync(desktop, { force: true });
+        log('zástupce na ploše (Store) smazán (vypnutý v nastavení)');
+      }
+    } catch (e) {
+      log(`zástupce na ploše (Store): ${(e as Error).message}`);
+    }
+  }
+
   private applyLoginItem(): void {
-    if (!app.isPackaged) return;
+    if (!app.isPackaged || IS_STORE) return;
     const on = this.settings.get().startWithSystem;
     // Linux: Electron spouštění po přihlášení neumí - soubor .desktop v ~/.config/autostart
     // (AppImage spouští sám sebe přes $APPIMAGE, deb přes nainstalovaný program).
@@ -3890,6 +3936,7 @@ class KineApp {
       chordsSupported: this.hotkeys.chordsSupported() && (this.helper?.isRunning() ?? false),
       version: app.getVersion(),
       variant: VARIANT,
+      store: IS_STORE,
       autoClipsLive: this.gameEvents.live(),
       recordingSince: this.capture.recordingInfo()?.since ?? null,
       recordingSaving: this.capture.savingInfo() ?? (this.finishingRecording ? { since: Date.now(), percent: null } : null),

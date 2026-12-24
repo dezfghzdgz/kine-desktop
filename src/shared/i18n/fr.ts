@@ -392,6 +392,7 @@ export const fr: Record<Key, string> = {
   generalTitle: 'Général',
   aboutUpdateErrorReason: 'Impossible de vérifier les mises à jour : {message}',
   aboutUpdateManual: "La version {version} est sortie. Le téléchargement automatique n'est pas disponible pour l'instant - récupère-la sur Kine.",
+  aboutUpdateStore: 'Les mises à jour arrivent par le Microsoft Store.',
   aboutDownloadUpdate: 'Télécharger la version {version}',
   aboutUpdateSource: 'Mises à jour depuis : {source}',
   aboutUpdateWaitsGame: 'La version {version} est disponible - elle se télécharge dès que tu arrêtes de jouer, puis il suffit de cliquer sur Mettre à jour.',

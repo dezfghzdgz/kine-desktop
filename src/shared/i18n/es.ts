@@ -392,6 +392,7 @@ export const es: Record<Key, string> = {
   generalTitle: 'General',
   aboutUpdateErrorReason: 'No se pudieron comprobar las actualizaciones: {message}',
   aboutUpdateManual: 'Ya está la versión {version}. La descarga automática no funciona ahora - descárgala desde Kine.',
+  aboutUpdateStore: 'Las actualizaciones llegan desde Microsoft Store.',
   aboutDownloadUpdate: 'Descargar la versión {version}',
   aboutUpdateSource: 'Actualizaciones desde: {source}',
   aboutUpdateWaitsGame: 'Hay una versión {version} disponible: se descargará cuando dejes de jugar y luego solo tienes que pulsar Actualizar ahora.',

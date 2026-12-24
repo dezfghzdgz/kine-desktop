@@ -407,6 +407,7 @@ export const en = {
   generalTitle: 'General',
   aboutUpdateErrorReason: 'Could not check for updates: {message}',
   aboutUpdateManual: 'Version {version} is out. Automatic download is not available right now - get it from Kine.',
+  aboutUpdateStore: 'Updates come from the Microsoft Store.',
   aboutDownloadUpdate: 'Download version {version}',
   aboutUpdateSource: 'Updates from: {source}',
   aboutUpdateWaitsGame: 'Version {version} is available - it downloads once you stop playing, then just click Update now.',

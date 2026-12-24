@@ -649,8 +649,11 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
+let lastViewKey = '';
+let lastMode = '';
 function render() {
   if (whileHolding(render)) return;
+  const renderedBefore = renderedOnce;
   if (renderedOnce && document.visibilityState !== 'visible') {
     renderWhenVisible = true;
     return;
@@ -703,13 +706,22 @@ function render() {
     return;
   }
   wizardShown = null;
+  // Obsah při změně pohledu (záložka / oddíl / Jednoduchý-Pro) jemně najede zdola - ne "bum, a je tam".
+  // Na překreslení z pozadí (stav z hlavního procesu) se nic neanimuje: klíč pohledu je stejný.
+  const calm = document.documentElement.dataset.calm === '1' || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const viewKey = `${tab}|${settingsSection}|${appSection}|${settings.uiMode}`;
+  const viewChanged = renderedBefore && viewKey !== lastViewKey && !calm;
+  lastViewKey = viewKey;
+  // Přepnutí Jednoduchý/Pro: v levém panelu přibydou/zmizí položky - ať nenaskočí skokem, jemně naběhne.
+  const modeChanged = renderedBefore && lastMode !== '' && lastMode !== settings.uiMode && !calm;
+  lastMode = settings.uiMode;
   // Záložka Kine: web přes celé okno + úzká lišta dole, žádný postranní panel
   // (web má svůj vlastní - dva vedle sebe byly matoucí).
   const newMain =
     tab === 'kine'
       ? h('div', { class: 'main kine' }, renderKineTab(), renderKineBar())
-      : h('div', { class: 'main' }, h('div', { class: `page ${tab === 'clips' || tab === 'live' ? 'wide' : ''}` }, renderTab()));
-  if (tab !== 'kine') app.append(renderSide());
+      : h('div', { class: 'main' }, h('div', { class: `page ${tab === 'clips' || tab === 'live' ? 'wide' : ''}${viewChanged ? ' view-enter' : ''}` }, renderTab()));
+  if (tab !== 'kine') { const side = renderSide(); if (modeChanged) side.classList.add('view-enter'); app.append(side); }
   syncRecTimer();
   syncAudioWatch();
   syncUsageWatch();
@@ -3978,7 +3990,7 @@ function generalPanel(win: boolean) {
     { class: 'panel stack general-panel' },
     ...panelTitle('sliders', t('generalTitle')),
     field(t('language'), languageSelect(), { icon: 'globe', style: 'max-width:360px' }),
-    status.store ? null : checkbox('startWithSystem', t('startWithSystem'), { help: t('startWithSystemHint'), icon: 'power' }),
+    checkbox('startWithSystem', t('startWithSystem'), { help: t('startWithSystemHint'), icon: 'power' }),
     win ? checkbox('desktopShortcut', t('desktopShortcutSetting'), { help: t('desktopShortcutHint'), icon: 'desktop' }) : null,
     checkbox('toast', t('toastSetting'), { help: t('toastSettingHint'), icon: 'bell' }),
     checkbox('autoUpdate', t('autoUpdateSetting'), { help: t('autoUpdateSettingHint'), icon: 'refresh' }),
@@ -6517,8 +6529,6 @@ function updateStatus(r: NonNullable<typeof updateResult>) {
     );
   } else if (r.status === 'error') {
     box.append(h('p', { class: 'error', style: 'margin:0' }, t('aboutUpdateErrorReason', { message: r.message ?? '' })));
-  } else if (r.status === 'store') {
-    box.append(h('p', { class: 'ok', style: 'margin:0' }, t('aboutUpdateStore')));
   } else if (r.status === 'disabled') {
     box.append(h('p', { class: 'faint', style: 'margin:0' }, 'dev'));
   } else {

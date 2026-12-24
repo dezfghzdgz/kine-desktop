@@ -123,6 +123,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiSubtitles: true,
   aiStyle: 'auto',
   aiMusicLibrary: [],
+  aiDraft: null,
   uiMode: 'simple',
   desktopShortcut: true,
   toast: true,
@@ -179,6 +180,19 @@ export const LIVE_PANEL_IDS: readonly string[] = ['liveInfo', 'liveChat', 'liveB
 export const MUSIC_LIBRARY_MAX = 24;
 
 /** Knihovna hudby: jen platné záznamy, bez opakování cesty, nejvíc MUSIC_LIBRARY_MAX. */
+/** Rozdělaný AI sestřih ze settings.json - hrubá kontrola tvaru; plán se znovu očistí až v okně (podle klipů, co ještě jsou). */
+function aiDraftOf(raw: unknown): Settings['aiDraft'] {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (!Array.isArray(r.ids)) return null;
+  const ids = r.ids.filter((x): x is string => typeof x === 'string').slice(0, 50);
+  if (ids.length === 0) return null;
+  const plan = (r.plan && typeof r.plan === 'object' ? r.plan : null) as NonNullable<Settings['aiDraft']>['plan'];
+  const planAi = (r.planAi && typeof r.planAi === 'object' ? r.planAi : null) as NonNullable<Settings['aiDraft']>['planAi'];
+  const at = typeof r.at === 'number' && Number.isFinite(r.at) ? r.at : Date.now();
+  return { ids, plan, planAi, at };
+}
+
 export function musicLibraryOf(value: unknown): { file: string; name: string; durationSeconds: number | null }[] {
   if (!Array.isArray(value)) return [];
   const out: { file: string; name: string; durationSeconds: number | null }[] = [];
@@ -374,6 +388,7 @@ export function sanitizeSettings(input: unknown): Settings {
     aiSubtitles: bool(raw.aiSubtitles, d.aiSubtitles),
     aiStyle: aiStyleOf(raw.aiStyle),
     aiMusicLibrary: musicLibraryOf(raw.aiMusicLibrary),
+    aiDraft: aiDraftOf(raw.aiDraft),
     // Kdo appku používal už před režimy (prošel průvodcem), zůstává v Pro - nic mu nezmizí.
     uiMode: raw.uiMode === 'simple' || raw.uiMode === 'pro' ? raw.uiMode : raw.onboarded === true ? 'pro' : 'simple',
     desktopShortcut: bool(raw.desktopShortcut, d.desktopShortcut),

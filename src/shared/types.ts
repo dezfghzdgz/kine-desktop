@@ -349,6 +349,8 @@ export type Settings = {
   aiStyle: import('./aiEffects').AiStyle;
   /** Vlastní knihovna hudby do sestřihů: naposledy vybrané soubory (jen cesta a název, nic se nekopíruje). */
   aiMusicLibrary: { file: string; name: string; durationSeconds: number | null }[];
+  /** Rozdělaný AI sestřih (uloží se, když hráči dojde kredit nebo okno zavře) - při dalším otevření se návrh vrátí. */
+  aiDraft: { ids: string[]; plan: import('./aiEdit').AiPlan | null; planAi: import('./aiEdit').AiPlan | null; at: number } | null;
   /**
    * Jednoduchý / Pro režim appky. Jednoduchý schová pokročilé oddíly nastavení a jemné ladění
    * AI sestřihu; nic nevypíná - co si hráč nastavil v Pro, platí dál.

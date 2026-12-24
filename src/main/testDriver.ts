@@ -367,6 +367,14 @@ export async function runTestDriver(kine: {
       const proChips: string = await chipsNow();
       result.uiModeOk = simpleChips === 'hotkeys,quality,audio,camera,storage' && simpleMore && simpleGames && simpleSaved && proChips === captureChips && kine.settings.get().uiMode === 'pro';
       if (!result.uiModeOk) log(`uiMode: simple=${simpleChips} games=${simpleGames} more=${simpleMore} saved=${simpleSaved} pro=${proChips}`);
+      // Plynulé najetí obsahu: po změně režimu má .page třídu view-enter; po překreslení z pozadí (stejný pohled) ne.
+      const afterSwitch = await sw.webContents.executeJavaScript(`!!document.querySelector('.page.view-enter')`);
+      (kine as any).pushStatus();
+      await sleep(150);
+      const afterBg = await sw.webContents.executeJavaScript(`!!document.querySelector('.page.view-enter')`);
+      const afterSection = await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.section-chip:not(.active)'); if (!c) return false; c.click(); return !!document.querySelector('.page.view-enter'); })()`);
+      result.viewMotion = { afterSwitch, afterBg, afterSection };
+      result.viewMotionOk = afterSection && !afterBg;
       await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.side .tab[data-tab="app"]'); if (c) c.click(); return !!c; })()`);
       await sleep(300);
       await sw.webContents.executeJavaScript(`(() => { const c = document.querySelector('.section-chip[data-section="general"]'); if (c) c.click(); return !!c; })()`);
@@ -1555,6 +1563,21 @@ export async function runTestDriver(kine: {
         for (let i = 0; i < 120 && !(await win.webContents.executeJavaScript(`!!document.querySelector('.ai-dialog .ai-cut')`)); i++) await sleep(250);
         const aiPlan = await win.webContents.executeJavaScript(`(() => { const d = document.querySelector('.ai-dialog'); return { cuts: d ? d.querySelectorAll('.ai-cut').length : 0, title: d?.querySelector('.ai-title')?.value ?? '', total: d?.querySelector('.ai-total')?.textContent ?? '', watermark: !!d?.querySelector('.ai-watermark') }; })()`);
         await shot(win, 'settings-ai-plan');
+        // Uložení stavu AI (jako rozečtený chat): zavři okno s návrhem (nerenderuj) -> návrh se uloží do nastavení.
+        // Zavření záměrně zruší výběr v knihovně (jako v reálu) - tak znovu vyber ty samé klipy a otevři AI:
+        // návrh se vrátí hned, bez nového dotazu na AI (žádné další utrácení kreditu).
+        await win.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('.ai-dialog .ai-head button')].pop(); if (b) b.click(); return !!b; })()`);
+        await sleep(300);
+        const aiDraftHasPlan = (kine.settings.get().aiDraft?.plan?.cuts?.length ?? 0) === 2;
+        for (const id of [clip1.id, clip2.id]) {
+          await win.webContents.executeJavaScript(`(() => { const p = document.querySelector('.clip[data-id="${id}"] .pick'); if (p) p.click(); return !!p; })()`);
+          await sleep(200);
+        }
+        const aiReopen = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.selection-bar .sel-ai'); if (b) b.click(); return !!b; })()`);
+        await sleep(700);
+        const aiResume = await win.webContents.executeJavaScript(`(() => { const d = document.querySelector('.ai-dialog'); return !!d && !!d.querySelector('.ai-draft-banner') && d.querySelectorAll('.ai-cut').length === 2 && !!d.querySelector('.ai-render'); })()`);
+        result.aiDraft = { aiDraftHasPlan, aiReopen, aiResume };
+        result.aiDraftOk = aiDraftHasPlan && aiReopen && aiResume;
         await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
         let made: any = null;
         for (let i = 0; i < 120 && !made; i++) {
@@ -1570,6 +1593,8 @@ export async function runTestDriver(kine: {
         const aiSelectionCleared = await win.webContents.executeJavaScript(`document.querySelectorAll('.clip.selected').length === 0 && !document.querySelector('.selection-bar .sel-ai')`);
         // Verze zdarma (zkouška běží bez účtu): okno předem řekne, že ve videu bude vodoznak.
         result.aiEditOk = result.aiEditOk && aiSelectionCleared && aiPlan.watermark === true;
+        // Po vyrobení videa se uložený návrh zahodí (práce je hotová).
+        result.aiDraftOk = result.aiDraftOk && !kine.settings.get().aiDraft;
       }
 
       // 0.22.0 - AI sestřih bez výběru: tlačítko je v liště klipů pořád -> okno se zeptá, z čeho stříhat ->
@@ -3957,7 +3982,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'viewMotionOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiDraftOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

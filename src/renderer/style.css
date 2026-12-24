@@ -768,6 +768,8 @@ body.player-pseudo-full .overlay, body.player-pseudo-full .player-box { transfor
 /* AI sestřih (src/renderer/aiEditDialog.ts) */
 .ai-dialog { width: min(760px, 100%); padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; max-height: 88vh; overflow-y: auto; }
 .ai-field { display: flex; flex-direction: column; gap: 4px; }
+.ai-draft-banner { padding: 8px 10px; border-radius: 10px; background: color-mix(in srgb, var(--brand) 12%, transparent); border: 1px solid color-mix(in srgb, var(--brand) 35%, transparent); color: var(--text); font-size: 13px; }
+.ai-draft-banner .ai-draft-fresh { flex: 0 0 auto; }
 .ai-own { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; }
 .ai-own .ai-key { flex: 1; }
 .ai-own .ai-model, .ai-own .ai-url { flex: 1; min-width: 0; }
@@ -1892,3 +1894,15 @@ button.btn-progress.endless { background-size: 40% 100%, auto !important; animat
 /* Klidný režim zkracuje přechody na nulu - u držení je ale plnění informace, ne ozdoba. */
 html[data-calm="1"] button.hold-btn.hold-btn.hold-btn.holding { transition-duration: var(--hold-ms, 900ms) !important; }
 html[data-calm="1"] button.btn-progress.endless { background-size: 100% 100%, auto !important; }
+
+/* Obsah najede zdola při změně pohledu (záložka / oddíl / Jednoduchý-Pro) - ne skokem. */
+@keyframes view-enter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.view-enter { animation: view-enter 240ms cubic-bezier(0.2, 0.9, 0.3, 1); }
+/* Oddílové chipy v menu při změně pohledu lehce a popořadě naběhnou (Jednoduchý/Pro: přibydou/zmizí). */
+.view-enter .section-chip { animation: chip-in 260ms cubic-bezier(0.2, 0.9, 0.3, 1) both; }
+.view-enter .section-group:nth-child(2) .section-chip { animation-delay: 30ms; }
+.view-enter .section-group:nth-child(3) .section-chip { animation-delay: 60ms; }
+.view-enter .section-group:nth-child(4) .section-chip { animation-delay: 90ms; }
+@keyframes chip-in { from { opacity: 0; transform: translateY(6px) scale(0.96); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .view-enter, .view-enter .section-chip { animation: none; } }
+html[data-calm="1"] .view-enter, html[data-calm="1"] .view-enter .section-chip { animation: none; }

@@ -889,6 +889,27 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.37.0
+
+- **Plynulé přepínání Jednoduchý / Pro a vůbec.** Když se změní pohled (záložka, oddíl nastavení,
+  Jednoduchý/Pro), obsah jemně najede zdola místo "bum, a je tam"; oddílové chipy naběhnou popořadě
+  a levý panel při změně režimu taky. Řídí to `render()` (klíč pohledu `viewKey` - na překreslení
+  z pozadí se nic neanimuje), styly `.view-enter` / `chip-in` v style.css. Dialogy a okna najížděla
+  už dřív. Omezené animace v systému nebo Klidný režim = bez pohybu.
+- **Uložení rozdělaného AI sestřihu (jako rozečtený chat).** Když u AI sestřihu dojde kredit Kine AI
+  (nebo se okno zavře), výběr klipů i navržený plán se uloží do nastavení (`aiDraft` v settings.json).
+  Při dalším otevření AI na ty samé klipy se návrh vrátí hned - bez nového dotazu na AI (žádné další
+  utrácení kreditu) - s páskou "Navázal jsem na tvůj uložený návrh" a tlačítkem Začít znovu. Po
+  vyrobení videa se uložený návrh zahodí. Hláška při vyčerpaném kreditu teď říká, že výběr je uložený.
+- **Zašifrování (obfuskace) částí appky.** Při sestavení pro vydání (`KINE_RELEASE=1`) se renderer
+  stránky, které jsou vidět přes Vývojářské nástroje (settings/review/toast/capture), navíc zamotají
+  (javascript-obfuscator): nečitelné názvy, schované řetězce. Mění se jen tyhle JS soubory UVNITŘ
+  appky (asar), ne instalátor ani `.exe`, takže na blokování stahování (SmartScreen kouká na `.exe`)
+  by to nemělo mít vliv. Ochrana placených věcí to není (o tom rozhoduje server Kine) - jen se v kódu
+  mnohem hůř vyzná a hůř se krade. Nastavení je schválně mírné (bez controlFlowFlattening, deadCode,
+  selfDefending, debugProtection ani kódování řetězců - ty bývají pomalé a nejčastěji dráždí antiviry).
+  Vypnout jde `KINE_OBFUSCATE=0`. Ověřeno celým e2e proti zamotané verzi.
+
 ## Novinky 0.36.2
 
 - **Mazání nadobro se drží.** "Podrž pro smazání" v koši a "Podrž pro vysypání koše" (i v Úložišti, kde se koš

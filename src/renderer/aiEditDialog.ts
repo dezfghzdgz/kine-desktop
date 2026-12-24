@@ -120,6 +120,8 @@ export function openAiEdit(deps: {
   /** Hotové video, které hráč otevřel k úpravě - po novém vyrenderování půjde do koše. */
   let replaced: Clip | null = null;
   let closed = false;
+  // Uložený rozdělaný návrh (došel kredit / zavřené okno) byl obnoven do tohoto okna.
+  let resumed = false;
   /** Jednoduchý režim appky: bez jemného ladění (vlastní AI, další efekty, filtr pro celé video). */
   const simple = () => deps.settings().uiMode === 'simple';
   let missingMb = 0;
@@ -244,6 +246,7 @@ export function openAiEdit(deps: {
     if (state === 'working') void api.cancelSpeech();
     // Hotový sestřih: hodnocení (i žádné) a vzorek odejdou při zavření - jen se zapnutým sdílením dat.
     if (state === 'done') sendFeedback();
+    else if (result && !made) saveDraft(); // rozdělaný návrh přežije zavření okna
     overlay.remove();
     if (background === restore) background = null;
     window.clearInterval(pillTimer);
@@ -353,6 +356,17 @@ export function openAiEdit(deps: {
     );
   }
 
+  // ---- uložení rozdělaného AI sestřihu (jako rozečtený chat): když dojde kredit nebo se okno zavře, návrh zůstane ----
+  const sameIdSet = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
+  function saveDraft(pending = false): void {
+    if (deps.project) return; // úpravu hotového videa (projekt u klipu) neukládáme sem
+    if (result) deps.saveSettings({ aiDraft: { ids: [...ids], plan: result.plan, planAi, at: Date.now() } });
+    else if (pending && ids.length) deps.saveSettings({ aiDraft: { ids: [...ids], plan: null, planAi: null, at: Date.now() } });
+  }
+  function clearDraft(): void {
+    if (deps.settings().aiDraft) deps.saveSettings({ aiDraft: null });
+  }
+
   async function makePlan(skipSpeech = false, revise?: { note: string; cuts: AiCut[] }): Promise<void> {
     stopPreview?.();
     state = 'working';
@@ -375,6 +389,7 @@ export function openAiEdit(deps: {
       // Kine AI Pro odečetla minuty - kartička a řádek s minutami ať ukazují aktuální stav.
       if (result.plan.source === 'kinePro') void kineBox?.refresh();
       state = 'plan';
+      saveDraft();
     } catch (e) {
       if (closed) return;
       const raw = e instanceof Error ? e.message : String(e);
@@ -383,7 +398,14 @@ export function openAiEdit(deps: {
         missingMb = Math.max(1, Math.round((status?.missingBytes ?? 0) / 1e6));
         state = 'needModels';
       } else {
-        error = /cancelled/.test(raw) ? '' : failText(e);
+        // Došel kredit / limit Kine AI: výběr i (případný) návrh si uložíme, ať se dá navázat, až se kredit obnoví.
+        const code = /ai-kine-(?:pro-)?([a-z0-9-]+)/.exec(raw)?.[1];
+        if (code === 'quota') {
+          error = t('aiDraftQuotaSaved');
+          saveDraft(true);
+        } else {
+          error = /cancelled/.test(raw) ? '' : failText(e);
+        }
         state = 'options';
         // Server mohl změnit názor (limit, souhlas) - kartička ať ukazuje pravdu.
         if (/ai-kine-/.test(raw)) void kineBox?.refresh();
@@ -434,6 +456,7 @@ export function openAiEdit(deps: {
       if (replaced && replaced.id !== made.id) void api.discard?.(replaced.id).catch(() => undefined);
       replaced = null;
       deps.onMade?.(made);
+      clearDraft();
       if (closed) return;
       state = 'done';
     } catch (e) {
@@ -1489,6 +1512,7 @@ export function openAiEdit(deps: {
       drawCuts();
     });
     return [
+      ...(resumed ? [h('div', { class: 'row ai-draft-banner', style: 'gap:8px;align-items:center' }, icon('sparkle', 14), h('span', { class: 'grow' }, t('aiDraftResumed')), h('button', { class: 'small quiet ai-draft-fresh', onclick: () => { clearDraft(); resumed = false; result = null; planAi = null; stopPreview?.(); state = 'options'; render(); } }, t('aiDraftFresh')))] : []),
       h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiTitle')), title),
       h('div', { class: 'row ai-plan-bar', style: 'gap:10px;align-items:center;flex-wrap:wrap' },
         total,
@@ -1616,6 +1640,24 @@ export function openAiEdit(deps: {
       ids = [];
       state = deps.clips ? 'pick' : 'options';
       error = t('aiProjectMissing');
+    }
+  }
+  // Obnova rozdělaného AI sestřihu: stejný výběr klipů jako uložený návrh -> vrátíme ho (bez nového dotazu na AI).
+  const draft = deps.settings().aiDraft;
+  if (!deps.project && !deps.options && draft && ids.length > 0 && sameIdSet(draft.ids, ids) && draft.ids.every((id) => clipOf(id))) {
+    const known = library().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
+    const plan = draft.plan ? sanitizeAiPlan(draft.plan, known, draft.plan.source) : null;
+    if (plan) {
+      result = { plan, clips: ids.map((id) => ({ id, title: clipOf(id)?.title ?? '', durationSeconds: clipOf(id)?.durationSeconds ?? 0 })) };
+      planAi = draft.planAi ? sanitizeAiPlan(draft.planAi, known, draft.planAi.source) : null;
+      music = plan.music ?? music;
+      resumed = true;
+      state = 'plan';
+      void loadDocs().then(() => { if (!closed && state === 'plan') render(); });
+    } else if (!draft.plan) {
+      // Výběr byl uložený, ale návrh ještě nevznikl (došel kredit) - ukaž nastavení s nabídkou zkusit znovu.
+      resumed = true;
+      state = 'options';
     }
   }
   document.body.append(overlay);

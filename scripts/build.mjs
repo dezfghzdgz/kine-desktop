@@ -1,7 +1,7 @@
 // Sestavení: esbuild slepí hlavní proces, preload a každou stránku
 // renderer do jednoho souboru. Typy hlídá zvlášť tsc (npm run build).
 import { build } from 'esbuild';
-import { cpSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { uklid } from './uklid.mjs';
 
 // Nejdřív pryč se soubory ze starších verzí (viz uklid.mjs), pak sestavení.
@@ -77,6 +77,44 @@ await build({
   platform: 'browser',
   format: 'iife',
 });
+
+// Zamotání ČÁSTI appky (KINE_RELEASE=1, vypnout KINE_OBFUSCATE=0): jen renderer stránky, které vidí
+// každý přes Vývojářské nástroje (settings/review/toast/capture). Mění se JEN tyhle JS soubory UVNITŘ
+// appky (asar), ne instalátor ani .exe - SmartScreen/antivirus kouká na podepsaný .exe, ne na tyhle
+// soubory, takže by to blokování stahování nemělo zhoršit. Ochrana to není (o placených věcech rozhoduje
+// server Kine), jen se v tom cizí člověk mnohem hůř vyzná a hůř se kód krade. Nastavení je schválně mírné:
+// bez controlFlowFlattening/deadCode/selfDefending/debugProtection a bez kódování řetězců - ty bývají pomalé
+// a nejčastěji dráždí antiviry. voiceWorklet (zvuk v reálném čase) se nechává být, ať nezpomalí.
+if (release && process.env.KINE_OBFUSCATE !== '0') {
+  const { default: JavaScriptObfuscator } = await import('javascript-obfuscator');
+  const options = {
+    compact: true,
+    identifierNamesGenerator: 'mangled-shuffled',
+    renameGlobals: false,
+    stringArray: true,
+    stringArrayThreshold: 0.75,
+    stringArrayRotate: true,
+    stringArrayShuffle: true,
+    stringArrayEncoding: [],
+    splitStrings: false,
+    numbersToExpressions: false,
+    simplify: true,
+    controlFlowFlattening: false,
+    deadCodeInjection: false,
+    selfDefending: false,
+    debugProtection: false,
+    disableConsoleOutput: false,
+    unicodeEscapeSequence: false,
+    target: 'browser',
+  };
+  for (const name of ['settings', 'review', 'toast', 'capture']) {
+    const file = `dist/renderer/${name}.js`;
+    const code = readFileSync(file, 'utf8');
+    const out = JavaScriptObfuscator.obfuscate(code, options).getObfuscatedCode();
+    writeFileSync(file, out);
+    console.log(`zamotáno: ${name}.js (${(code.length / 1024) | 0} kB -> ${(out.length / 1024) | 0} kB)`);
+  }
+}
 
 for (const f of ['settings.html', 'review.html', 'toast.html', 'capture.html', 'style.css']) {
   cpSync(`src/renderer/${f}`, `dist/renderer/${f}`);

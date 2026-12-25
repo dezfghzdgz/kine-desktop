@@ -809,6 +809,10 @@ export async function runTestDriver(kine: {
           auto = kine.library.list().find((c) => !knownIds.has(c.id) && /Double kill/.test(c.title));
         }
         result.autoClip = !!auto;
+        // Časy obou zabití jsou u klipu a AI je dostane (0.40.0).
+        result.clipEvents = auto?.events ?? null;
+        const evInfo = auto ? ((await (kine as any).aiClipInfos([auto.id], false))[0]?.events ?? '') : '';
+        result.clipEventsOk = auto?.events?.length === 2 && auto.events.every((e: any) => e.t > 0 && e.t < auto.durationSeconds) && /reported by the game itself.*kill at .*number 2 in a row/.test(evInfo);
         result.autoClipTitle = auto?.title ?? null;
         result.autoClipContext = !!auto && /Double kill · Test 3:1$/.test(auto.title);
 
@@ -3309,7 +3313,7 @@ export async function runTestDriver(kine: {
         await sleep(waitMs);
         const clipC = await kine.onClipHotkey();
         const cam = clipC?.camera ?? null;
-        const camFile = !!cam && existsSync(cam.file) && cam.file.endsWith('.camera.webm');
+        const camFile = !!cam && existsSync(cam.file) && /\.camera\.(webm|mp4)$/.test(cam.file);
         const camInfo = cam ? await probe(cam.file).catch(() => null) : null;
         // Rozdíl dvou videí v oblasti (průměr přes snímky i pixely): kamera v obraze = velký rozdíl.
         const regionDiff = (a: Buffer[], b: Buffer[], x0: number, y0: number, x1: number, y1: number) => {
@@ -3368,17 +3372,17 @@ export async function runTestDriver(kine: {
           let ready = false;
           for (let i = 0; i < 40 && !ready; i++) {
             await sleep(250);
-            ready = await sw2.webContents.executeJavaScript(`(() => { const c = document.querySelector('.player-cam'); const v = c && c.querySelector('video'); return !!c && !c.classList.contains('hidden') && !!v && v.readyState >= 1 && c.getBoundingClientRect().width > 10; })()`);
+            ready = await sw2.webContents.executeJavaScript(`(() => { const c = document.querySelector('.player-cam:not(.player-pip)'); const v = c && c.querySelector('video'); return !!c && !c.classList.contains('hidden') && !!v && v.readyState >= 1 && c.getBoundingClientRect().width > 10; })()`);
           }
           // Poloha vůči opravdovému obrazu (prvek videa může mít po stranách černé pruhy).
           const frameJs = `const v = document.querySelector('.player-stage .player-video'); const b = v.getBoundingClientRect(); const sc = Math.min(b.width / v.videoWidth, b.height / v.videoHeight); const fw = v.videoWidth * sc, fh = v.videoHeight * sc; const fr = { left: b.left + (b.width - fw) / 2, top: b.top + (b.height - fh) / 2, width: fw, height: fh };`;
           playerCam = await sw2.webContents.executeJavaScript(
-            `(() => { const st = document.querySelector('.player-stage'); const c = st && st.querySelector('.player-cam'); if (!c || !st.querySelector('.player-video')) return null; ${frameJs} const cr = c.getBoundingClientRect(); return { ready: ${ready}, w: Math.round(cr.width), h: Math.round(cr.height), relX: Math.round(((cr.left - fr.left) / fr.width) * 100) / 100, relY: Math.round(((cr.top - fr.top) / fr.height) * 100) / 100, relW: Math.round((cr.width / fr.width) * 100) / 100, handle: !!c.querySelector('.player-cam-handle'), camSrc: (c.querySelector('video').currentSrc || '').includes('.camera.webm') }; })()`
+            `(() => { const st = document.querySelector('.player-stage'); const c = st && st.querySelector('.player-cam:not(.player-pip)'); if (!c || !st.querySelector('.player-video')) return null; ${frameJs} const cr = c.getBoundingClientRect(); return { ready: ${ready}, w: Math.round(cr.width), h: Math.round(cr.height), relX: Math.round(((cr.left - fr.left) / fr.width) * 100) / 100, relY: Math.round(((cr.top - fr.top) / fr.height) * 100) / 100, relW: Math.round((cr.width / fr.width) * 100) / 100, handle: !!c.querySelector('.player-cam-handle'), camSrc: /\\.camera\\.(webm|mp4)/.test(c.querySelector('video').currentSrc || '') }; })()`
           );
           await shot(sw2, 'player-camera-separate');
           // Tažení o 40 % šířky obrazu doprava (události ukazatele na rámečku kamery).
           dragged = await sw2.webContents.executeJavaScript(
-            `(() => { const c = document.querySelector('.player-cam'); if (!c || !document.querySelector('.player-stage .player-video')) return null; ${frameJs} const cr = c.getBoundingClientRect(); const x0 = cr.left + cr.width / 2, y0 = cr.top + cr.height / 2; const dx = fr.width * 0.4; const ev = (type, x, y, target) => (target || window).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 1 })); ev('pointerdown', x0, y0, c); ev('pointermove', x0 + dx / 2, y0); ev('pointermove', x0 + dx, y0); ev('pointerup', x0 + dx, y0); return { dx: Math.round(dx) }; })()`
+            `(() => { const c = document.querySelector('.player-cam:not(.player-pip)'); if (!c || !document.querySelector('.player-stage .player-video')) return null; ${frameJs} const cr = c.getBoundingClientRect(); const x0 = cr.left + cr.width / 2, y0 = cr.top + cr.height / 2; const dx = fr.width * 0.4; const ev = (type, x, y, target) => (target || window).dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, pointerId: 1 })); ev('pointerdown', x0, y0, c); ev('pointermove', x0 + dx / 2, y0); ev('pointermove', x0 + dx, y0); ev('pointerup', x0 + dx, y0); return { dx: Math.round(dx) }; })()`
           );
           await sleep(900);
           await sw2.webContents.executeJavaScript(`(() => { const b = document.querySelector('.player-close'); if (b) b.click(); return !!b; })()`);
@@ -4054,7 +4058,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'viewMotionOk', 'gridReuseOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'clipFxOk', 'clipFxRenderOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiDraftOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'viewMotionOk', 'gridReuseOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'clipFxOk', 'clipFxRenderOk', 'clipEventsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiDraftOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

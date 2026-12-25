@@ -136,8 +136,14 @@ namespace KineHelper
             return result;
         }
 
-        /// <summary>Název programu (jen soubor, např. "cs2.exe"); PROCESS_QUERY_LIMITED_INFORMATION stačí i na procesy správce.</summary>
+        /// <summary>Název programu (jen soubor, např. "cs2.exe").</summary>
         public static string ExeName(uint pid)
+        {
+            return Logic.FileName(ExePath(pid));
+        }
+
+        /// <summary>Celá cesta programu; PROCESS_QUERY_LIMITED_INFORMATION stačí i na procesy správce.</summary>
+        public static string ExePath(uint pid)
         {
             if (pid == 0) return "";
             IntPtr h = OpenProcess(0x1000, false, pid);
@@ -147,9 +153,7 @@ namespace KineHelper
                 StringBuilder sb = new StringBuilder(1024);
                 uint size = 1024;
                 if (!QueryFullProcessImageNameW(h, 0, sb, ref size)) return "";
-                string path = sb.ToString();
-                int i = path.LastIndexOfAny(new char[] { '\\', '/' });
-                return i >= 0 ? path.Substring(i + 1) : path;
+                return sb.ToString();
             }
             finally { CloseHandle(h); }
         }
@@ -363,9 +367,16 @@ namespace KineHelper
             return sb.Append(']').ToString();
         }
 
-        public static string FgJson(uint pid, string exe, string title, int w, int h, bool fs, bool admin)
+        public static string FileName(string path)
         {
-            return "{\"t\":\"fg\",\"pid\":" + pid + ",\"exe\":" + Str(exe) + ",\"title\":" + Str(title) +
+            int i = path.LastIndexOfAny(new char[] { '\\', '/' });
+            return i >= 0 ? path.Substring(i + 1) : path;
+        }
+
+        /// <summary>Okno v popředí; path = celá cesta programu (appka podle ní pozná hru z obchodů s hrami).</summary>
+        public static string FgJson(uint pid, string path, string title, int w, int h, bool fs, bool admin)
+        {
+            return "{\"t\":\"fg\",\"pid\":" + pid + ",\"exe\":" + Str(FileName(path)) + ",\"path\":" + Str(path) + ",\"title\":" + Str(title) +
                 ",\"w\":" + w + ",\"h\":" + h + ",\"fs\":" + (fs ? "true" : "false") + ",\"admin\":" + (admin ? "true" : "false") + "}";
         }
 
@@ -490,7 +501,7 @@ namespace KineHelper
 
             int tick = 0;
             uint lastPid = 0;
-            string lastExe = "";
+            string lastPath = "";
             // Okno v popředí běží jako správce a my ne = zkratky v něm nepůjdou (appka to hráči řekne).
             bool selfAdmin = false;
             try { selfAdmin = Native.Elevated(Native.GetCurrentProcessId()) == 1; } catch (Exception) { }
@@ -530,7 +541,7 @@ namespace KineHelper
                         uint fpid = 0;
                         Native.GetWindowThreadProcessId(h, out fpid);
                         // Název programu jen když se změnil proces v popředí - jinak z minula.
-                        if (fpid != lastPid) { lastPid = fpid; lastExe = Native.ExeName(fpid); try { lastAdmin = !selfAdmin && Native.Elevated(fpid) == 1; } catch (Exception) { lastAdmin = false; } }
+                        if (fpid != lastPid) { lastPid = fpid; lastPath = Native.ExePath(fpid); try { lastAdmin = !selfAdmin && Native.Elevated(fpid) == 1; } catch (Exception) { lastAdmin = false; } }
                         Native.RECT rect;
                         if (!Native.GetWindowRect(h, out rect)) rect = new Native.RECT();
                         Native.MONITORINFO mi = new Native.MONITORINFO();
@@ -550,7 +561,7 @@ namespace KineHelper
                         {
                             lastFgKey = fgKey;
                             lastFgAt = nowFg;
-                            Send(Logic.FgJson(fpid, lastExe, title, w, hh, fs, lastAdmin));
+                            Send(Logic.FgJson(fpid, lastPath, title, w, hh, fs, lastAdmin));
                         }
                     }
 

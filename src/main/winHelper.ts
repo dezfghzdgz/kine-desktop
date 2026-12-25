@@ -31,6 +31,8 @@ export type ForegroundInfo = {
   pid: number;
   /** Název programu malými písmeny s .exe, např. "cs2.exe"; prázdné, když ho nejde zjistit. */
   exe: string;
+  /** Celá cesta programu (podle ní se pozná hra z obchodů s hrami); prázdné u starší náhradní smyčky. */
+  path: string;
   title: string;
   width: number;
   height: number;
@@ -416,6 +418,7 @@ export class WinHelper {
         const info: ForegroundInfo = {
           pid: Number(msg.pid) || 0,
           exe: normalizeExe(msg.exe),
+          path: typeof msg.path === 'string' ? msg.path : '',
           title: typeof msg.title === 'string' ? msg.title : '',
           width: Number(msg.w) || 0,
           height: Number(msg.h) || 0,

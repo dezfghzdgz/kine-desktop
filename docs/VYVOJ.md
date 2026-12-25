@@ -889,6 +889,23 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.40.0
+
+- **AI sestřih ví, co se ve hře stalo** (`aiEvents.ts`): CS2, Dota 2, LoL, Rocket League a Minecraft hlásí
+  zabití, góly a zákroky samy. Dřív z nich byl jen název automatického klipu; teď se časy uloží ke každému
+  klipu i nahrávce zápasu (`Clip.events`), přichytí se na výstřel ve zvuku a dostane je Kine AI, vlastní AI,
+  montáž i plán bez AI. Z nahrávky zápasu tak jde udělat sestřih zabití bez hádání z obrazu.
+  Platí pro nové klipy a jen se zapnutými automatickými klipy (ve výchozím nastavení jsou).
+- **Hry ze všech obchodů** (`gamePaths.ts`): pomocník hlásí celou cestu programu v popředí a hra se
+  pozná podle složky - Steam, Epic (popisy v ProgramData), GOG (`goggame-*.info`), Xbox, EA, Ubisoft,
+  Riot, Rockstar, Amazon, itch.io, Heroic; mimo obchody podle enginu (Unity, Unreal). Platí i v okně a se správným
+  názvem. Seznam v `gamesParse.ts` má dál přednost. Nástroje ze Steamu a spouštěče se vynechají.
+- **Méně práce pro procesor:** kamera zvlášť se kóduje v H.264 na grafice, když to umí (dřív vždy VP9 na
+  procesoru; 720p30 VP9 zabralo na testovacím stroji asi půl jádra). Soubor je pak `.camera.mp4`.
+  Obraz v obraze zůstává ve VP9 - jeho zdroj mění rozměry za běhu.
+- **Mimo okno hry déle než 20 s** (prohlížeč, Discord) se snímá nejvýš 30 fps, po návratu hned naplno.
+  Neplatí při nahrávání zápasu a vysílání; vypíná se stejnou volbou jako úspora mimo hru.
+
 ## Novinky 0.39.0
 
 - **Rozpracované střihy** (`aiDrafts.ts`, userData/ai-drafts): ukládají se samy při úpravách i při zavření okna,

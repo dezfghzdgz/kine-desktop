@@ -123,6 +123,7 @@ import { dressMontage, hitsOnBeats, montageCuts } from '../shared/aiMontage';
 import { AI_MUSIC_EXTENSIONS, CLOUD_SOUND_TYPES, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitToBeats, musicSummary, sanitizeAiMusic, type AiMusic, type MusicInfo } from '../shared/aiMusic';
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
+import { EVENTS_KEEP_MS, bigEvent, clipEvents, eventLabel, eventsText, shiftEvents, withEvents, type ClipEvent, type GameMoment } from '../shared/aiEvents';
 import { AiDraftStore } from './aiDrafts';
 import { calmEffects, keepSpeech, speechCost, spokenLines } from '../shared/aiSpeech';
 import { SubtitleStore } from './subtitleStore';
@@ -489,6 +490,8 @@ class KineApp {
   private liveStartedCapture = false;
   games!: GameWatcher;
   gameEvents!: GameEvents;
+  /** Události ze hry za posledních pár minut (uloží se ke klipu, do kterého padnou). */
+  private gameMoments: GameMoment[] = [];
   /** Má ikona u hodin právě červenou tečku (nahrávání)? Ať se obrázek nemění při každém rebuildTray. */
   private trayDotShown = false;
   /** Výchozí výstup zvuku se změnil během nahrávání zápasu - po uložení nahrávky se snímání rozjede znovu. */
@@ -781,6 +784,10 @@ class KineApp {
       // Název klipu: "Triple kill · Mirage 7:5" (CS2), "Double kill · Crystal Maiden" (Dota 2).
       onClip: (_count, labelKey, _game, context) => void this.onClipHotkey({ auto: true, label: context ? `${this.t(labelKey)} · ${context}` : this.t(labelKey) }),
       onStateChange: () => this.pushStatus(),
+      onMoment: (kind, count) => {
+        const now = Date.now();
+        this.gameMoments = [...this.gameMoments.filter((m) => now - m.at < EVENTS_KEEP_MS || m.at >= (this.capture.recordingInfo()?.since ?? now)), { at: now, label: eventLabel(kind, count), ...(bigEvent(kind, count) ? { big: true } : {}) }];
+      },
       lolPollMs: () => this.profile().lolPollMs,
       minecraftCommandLine: () => this.games.minecraftCommandLine(),
       onRlConfigBlocked: (file) => {
@@ -817,6 +824,8 @@ class KineApp {
     // v okně jiné appky, v CS ne; se spuštěním jako správce šlo). Říct to hráči, jednou za běh okénkem.
     this.helper?.on({
       foreground: (info) => {
+        // Zpátky ve hře po delší době jinde: snímat hned naplno, ne až s dalším kolem hlídání.
+        if (this.awaySince !== null && info.exe === this.games.current()?.exe) this.syncCaptureFps();
         if (!info.admin || !this.games.current()) return;
         // Hlídač jako správce běží - klávesy z téhle hry appka dostane přes něj.
         if (this.elevated?.current() === 'on') return;
@@ -1529,6 +1538,8 @@ class KineApp {
     const game = info.game ?? this.games.current()?.name ?? null;
     // Okénko hned: nahrávání skončilo, ukládá se (s procenty v okně). Výsledek pak přepíše totéž okénko.
     const pending = reason === 'quit' ? null : this.toast.pending(this.t('toastRecordingSaving'));
+    // Kopie: zásobník událostí se po konci nahrávání zase zkracuje na poslední minuty.
+    const happened = [...this.gameMoments];
     const saving = this.capture.stopRecording(this.settings.clipsDir(), join(app.getPath('userData'), 'thumbs'));
     this.pushStatus();
     try {
@@ -1557,6 +1568,7 @@ class KineApp {
           audioTracks: result.audioTracks,
           kind: 'recording',
           markers: markers.length > 0 ? markers : undefined,
+          events: shiftEvents(clipEvents(happened, result.since + result.durationSeconds * 1000, result.durationSeconds, 400), 0, result.durationSeconds),
           camera: this.clipCameraFor(result.camera),
           pip: this.clipPipFor(result.pip),
         };
@@ -2628,10 +2640,20 @@ class KineApp {
   }
 
   /** Údery a tichá místa ze zvuku klipu (jednou za klip a běh appky; soubor se pozná podle velikosti). */
-  private momentsCache = new Map<string, { size: number; moments: AudioMoments }>();
+  private momentsCache = new Map<string, { size: number; moments: AudioMoments; events: ClipEvent[] }>();
   private async aiMoments(clip: Clip): Promise<AudioMoments | null> {
     const cached = this.momentsCache.get(clip.id);
     if (cached && cached.size === clip.sizeBytes) return cached.moments;
+    // Co nahlásila sama hra, má přednost před tím, co se dá jen uhodnout ze zvuku.
+    const { moments, events } = withEvents(await this.measureMoments(clip), clip.events, clip.durationSeconds);
+    if (moments) {
+      this.momentsCache.set(clip.id, { size: clip.sizeBytes, moments, events });
+      if (this.momentsCache.size > 200) this.momentsCache.delete(this.momentsCache.keys().next().value as string);
+    }
+    if (events.length > 0) log(`AI sestřih: ${basename(clip.file)} - hra nahlásila ${events.length} událostí`);
+    return moments;
+  }
+  private async measureMoments(clip: Clip): Promise<AudioMoments | null> {
     try {
       // Údery se hledají ve zvuku HRY, když ho klip má zvlášť - ve smíchané stopě je za úder každá slabika hovoru.
       const gameTrack = (clip.audioTracks ?? []).indexOf('game');
@@ -2641,8 +2663,6 @@ class KineApp {
       const gray = await decodeGrayFrames(clip.file, clip.durationSeconds, MOTION_W, MOTION_H, MOTION_FPS).catch(() => null);
       moments.still = gray ? stillRanges(gray) : [];
       if (gray) moments.motion = motionLevels(gray);
-      this.momentsCache.set(clip.id, { size: clip.sizeBytes, moments });
-      if (this.momentsCache.size > 200) this.momentsCache.delete(this.momentsCache.keys().next().value as string);
       log(`AI sestřih: zvuk ${basename(clip.file)} (${gameTrack > 0 ? 'stopa hry' : 'smíchaná stopa'}) - ${moments.peaks.length} úderů, ${moments.quiet.length} tichých míst, obraz stojí ${moments.still.reduce((n, r) => n + r.t1 - r.t0, 0).toFixed(0)} s z ${clip.durationSeconds.toFixed(0)}`);
       return moments;
     } catch (e) {
@@ -2751,6 +2771,8 @@ class KineApp {
           camera: this.clipCameraFor(result.camera),
           pip: this.clipPipFor(result.pip),
         };
+        const events = clipEvents(this.gameMoments, result.createdAt.getTime(), result.durationSeconds);
+        if (events.length > 0) clip.events = events;
         this.library.add(clip);
         const seconds = Math.round(result.durationSeconds);
         const text = game ? this.t('toastClipSavedGame', { seconds, game: game.name }) : this.t('toastClipSaved', { seconds });
@@ -3078,6 +3100,8 @@ class KineApp {
 
   private idleFpsTimer: ReturnType<typeof setInterval> | null = null;
   private idleFpsNow: number | null = null;
+  /** Od kdy je hráč pryč ze hry v jiném okně (null = je ve hře). */
+  private awaySince: number | null = null;
   /**
    * Mimo hru nahrávat nejvýš 30 fps, ve hře naplno (nastavení "Mimo hru úsporně"). Měření s hráčem:
    * každý nahraný snímek stojí grafiku práci, 60 fps bere asi třikrát víc než 30 - na ploše to nemá
@@ -3086,7 +3110,14 @@ class KineApp {
    */
   private syncCaptureFps(): void {
     const s = this.captureSettings();
-    const full = !s.idleSaver || !!this.games.current() || this.live.active() || !!this.capture.recordingInfo();
+    // Hra běží, ale hráč je déle než 20 s v jiném okně (prohlížeč, Discord): to se počítá jako mimo hru.
+    const game = this.games.current();
+    const front = this.helper?.foreground();
+    const away = !!game && !!front?.exe && !game.exe.startsWith('steam:') && front.exe !== game.exe;
+    if (!away) this.awaySince = null;
+    else this.awaySince ??= Date.now();
+    const playing = !!game && (this.awaySince === null || Date.now() - this.awaySince < 20_000);
+    const full = !s.idleSaver || playing || this.live.active() || !!this.capture.recordingInfo();
     // Úsporný režim (Výkon): nejvýš 30 fps i ve hře - jediná páka, která hře prokazatelně vrací snímky.
     const fps = s.performance === 'low' && !this.live.active() ? Math.min(s.fps, 30) : full ? s.fps : Math.min(s.fps, 30);
     if (fps !== this.idleFpsNow && this.capture.state === 'on') log(fps < s.fps ? `mimo hru - snímá se úsporně (${fps} fps)` : `hra / vysílání - snímá se naplno (${fps} fps)`);
@@ -4277,7 +4308,8 @@ class KineApp {
       // Řeč se jmény mluvčích a zvuky (smích, křik, střelba) věcně popsané - vtipná hláška z titulků by AI mátla.
       // Přesné okamžiky ze zvuku (údery, ticho) - AI čas jen odhaduje, počítač ho změří.
       const audio = momentsLine(await this.aiMoments(c), c.durationSeconds)?.text;
-      infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc), ...(doc?.summary ? { summary: doc.summary } : {}), ...(audio ? { audio } : {}) });
+      const events = eventsText(this.momentsCache.get(c.id)?.events ?? []);
+      infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc), ...(doc?.summary ? { summary: doc.summary } : {}), ...(audio ? { audio } : {}), ...(events ? { events } : {}), ...(c.events?.length ? { happened: this.momentsCache.get(c.id)?.events ?? c.events } : {}) });
     }
     // Klipy, které se časově překrývají (dva stisky krátce po sobě): AI se to řekne, ať chvíli nepoužije dvakrát.
     const notes = overlapNotes(this.aiSpans(infos.map((c) => c.id)));
@@ -4562,7 +4594,7 @@ class KineApp {
       }
       this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
       let answer: { plan: unknown } | null = null;
-      const ask = (useFrames: typeof frames, fast = false) => this.kineApi.aiEdit({ ...(fast ? { fast: true } : {}), language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, lines: c.audio ? [{ t0: 0, t1: c.durationSeconds, who: 'audio', text: c.audio }, ...c.lines] : c.lines, frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
+      const ask = (useFrames: typeof frames, fast = false) => this.kineApi.aiEdit({ ...(fast ? { fast: true } : {}), language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, lines: [...[c.events, c.audio].filter((x): x is string => !!x).map((text) => ({ t0: 0, t1: c.durationSeconds, who: 'audio', text })), ...c.lines], frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
       for (let attempt = 0; attempt < 2 && !answer; attempt++) {
         try {
           // Druhý pokus (AI nestihla / neodpověděla): s polovinou snímků - kratší zadání stihne dřív.
@@ -5500,6 +5532,7 @@ class KineApp {
     const thumbsDir = join(app.getPath('userData'), 'thumbs');
     // Momenty nahrávky se posunou na nový začátek (a přepočtou rychlostí); ty mimo výběr zmizí.
     const markers = shiftMarkers(clip.markers, options.start, options.end, speed);
+    const events = shiftEvents(clip.events, options.start, options.end, speed);
 
     // Text přes video: PNG nakreslené oknem (písmo Inter, obrys...) - ffmpeg ho jen položí na obraz.
     const text = opts.text;
@@ -5602,6 +5635,7 @@ class KineApp {
           height: result.height,
           audioTracks: result.audioTracks ?? undefined,
           markers,
+          events,
           camera: options.camera ? null : clip.camera,
           pip: options.pip ? null : clip.pip,
           subsBurned: options.subtitles ? true : clip.subsBurned,
@@ -5637,6 +5671,7 @@ class KineApp {
         height: result.height,
         audioTracks: result.audioTracks ?? undefined,
         markers,
+        events,
         // Kamera zvlášť je v novém klipu zapečená (původní klip ji má dál zvlášť).
         camera: undefined,
         subsBurned: options.subtitles ? true : clip.subsBurned,

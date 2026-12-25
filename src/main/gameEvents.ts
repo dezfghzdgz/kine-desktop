@@ -107,6 +107,8 @@ export class GameEvents {
       /** Udělat klip; count = délka série, context = mapa a skóre / hrdina do názvu (může být prázdné). */
       onClip: (count: number, labelKey: AutoClipLabelKey, game: EventGame, context: string) => void;
       onStateChange?: () => void;
+      /** Každá událost ze hry hned, jak přijde (i když z ní automatický klip nebude). */
+      onMoment?: (kind: string, count: number) => void;
       /** Jak často se ptát LoL (ms) - podle nastavení výkonu. */
       lolPollMs?: () => number;
       /** Příkazová řádka Minecraftu (kvůli --gameDir), prázdné = výchozí složka. */
@@ -131,6 +133,7 @@ export class GameEvents {
     });
     this.handle = (e: GameEvent) => {
       lastGame = e.game;
+      this.deps.onMoment?.(e.kind, e.count);
       if (e.kind === 'death' || e.kind === 'advancement') {
         // Samostatné události (Minecraft): klip hned, bez skládání do série.
         if (this.deps.settings().autoClips === 'off') return;
@@ -539,6 +542,7 @@ export class GameEvents {
         rl.state = state;
         for (const m of moments) {
           log(`herní události: Rocket League ${m}`);
+          this.deps.onMoment?.(m, 1);
           this.rlMoments.add(m);
         }
       }

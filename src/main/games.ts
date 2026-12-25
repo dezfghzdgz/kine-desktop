@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ProcessInfo, Settings } from '../shared/types';
@@ -15,8 +15,10 @@ import {
   parseSteamPath,
   parseSteamRunningAppId,
   parseTasklistCsv,
+  prettyNameFromExe,
   type DetectedGame,
 } from './gamesParse';
+import { gameNameFromPath, type GamePathDisk } from './gamePaths';
 import type { WinHelper } from './winHelper';
 import { log } from './log';
 
@@ -55,6 +57,8 @@ export class GameWatcher {
   private minecraftCheck: { at: number; result: boolean } | null = null;
   /** Příkazová řádka běžícího Minecraftu (kvůli --gameDir pro sledování logu). */
   private minecraftCmdline = '';
+  /** Cesta programu -> název hry (null = není hra). Disk se u každého programu čte jen jednou. */
+  private pathNames = new Map<string, string | null>();
   private busy = false;
   private lastForegroundExe = '';
 
@@ -144,16 +148,52 @@ export class GameWatcher {
     }
 
     const helper = this.deps.helper;
+    const foreground = helper?.foreground() ?? null;
     return chooseGame({
       processes,
       custom: settings.customGames,
       steam,
-      foreground: helper?.foreground() ?? null,
+      foreground,
+      installed: foreground?.path ? this.gameByPath(foreground.path, foreground.exe, foreground.title) : null,
       windowed: helper?.windowedProcesses() ?? new Set(),
       current: this.currentGame,
       fullscreenDetection: settings.detectFullscreen,
       minecraft,
     });
+  }
+
+  /** Hra podle složky, ze které program v popředí běží (Steam, Epic, GOG, Xbox…, Unity, Unreal). */
+  private gameByPath(path: string, exe: string, title: string): string | null {
+    const known = this.pathNames.get(path);
+    if (known !== undefined) return known;
+    const disk: GamePathDisk = {
+      read: (file) => {
+        try {
+          return readFileSync(file, 'utf8');
+        } catch {
+          return null;
+        }
+      },
+      list: (dir) => {
+        try {
+          return readdirSync(dir);
+        } catch {
+          return [];
+        }
+      },
+      epicManifests: `${process.env.ProgramData || 'C:\\ProgramData'}\\Epic\\EpicGamesLauncher\\Data\\Manifests`,
+    };
+    let name: string | null = null;
+    if (!IGNORED_FOREGROUND.has(exe) && !exe.startsWith('kine')) {
+      try {
+        name = gameNameFromPath(path, disk, prettyNameFromExe(exe, title));
+      } catch (e) {
+        log(`hra podle složky: ${(e as Error).message}`);
+      }
+    }
+    if (this.pathNames.size > 300) this.pathNames.clear();
+    this.pathNames.set(path, name);
+    return name;
   }
 
   async processNames(): Promise<Set<string>> {

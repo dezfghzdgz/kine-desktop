@@ -22,7 +22,7 @@ export type DetectedGame = {
   /** Spustitelný soubor (malými písmeny), nebo "steam:<appid>". */
   exe: string;
   /** Odkud to víme. */
-  source: 'steam' | 'custom' | 'known' | 'fullscreen';
+  source: 'steam' | 'custom' | 'known' | 'installed' | 'fullscreen';
 };
 
 /** Co pomocník na Windows říká o okně v popředí (viz winHelper.ts). */
@@ -36,6 +36,8 @@ export type ChooseInput = {
   steam: DetectedGame | null;
   /** Okno v popředí, nebo null (pomocník neběží / není Windows). */
   foreground: ForegroundLike | null;
+  /** Program v popředí je hra podle toho, odkud běží (gamePaths.ts) - její název, jinak null. */
+  installed?: string | null;
   /** Procesy s vlastním oknem (z pomocníka); prázdná množina = nevíme. */
   windowed: Set<string>;
   /** Hra z minulého kola - drží se, dokud její proces běží. */
@@ -51,6 +53,7 @@ export type ChooseInput = {
  * je v popředí):
  *  1. hra, jejíž okno je v popředí, vyhrává (i nad Steamem - ten jen
  *     doplní hezký název, když program neznáme);
+ *     a stejně tak program, který běží ze složky obchodu s hrami (gamePaths.ts);
  *  2. neznámý program v popředí přes celou obrazovku bez rámečku = hra
  *     (když je to zapnuté a není to prohlížeč, launcher, přehrávač…);
  *     neznámý program v popředí, zatímco Steam hlásí běžící hru = ta hra;
@@ -79,6 +82,7 @@ export function chooseGame(input: ChooseInput): DetectedGame | null {
     const inFront = candidates.find((c) => c.exe === fg.exe);
     if (inFront) return inFront;
     if (!IGNORED_FOREGROUND.has(fg.exe) && !fg.exe.startsWith('kine')) {
+      if (input.installed) return { name: input.installed, exe: fg.exe, source: 'installed' };
       if (input.steam) {
         // Hra už je přiřazená k programu, který pořád běží: přepnutí do jiného okna (Discord, správce
         // úloh, prohlížeč) z něj hru nedělá - dřív se k ní připsal cizí program a hlásila se znovu.
@@ -153,6 +157,8 @@ export const IGNORED_FOREGROUND = new Set([
   'galaxyclient.exe', 'nvcontainer.exe', 'nvidia share.exe', 'nvdisplay.container.exe', 'nvidia app.exe',
   'radeonsoftware.exe', 'amdrsserv.exe', 'obs64.exe', 'obs32.exe', 'medal.exe', 'overwolf.exe', 'wallpaper64.exe',
   'wallpaper32.exe', 'vlc.exe', 'mpc-hc64.exe', 'mpc-hc.exe', 'wmplayer.exe', 'potplayermini64.exe', 'mpv.exe',
+  'vtube studio.exe', 'vseeface.exe', 'warudo.exe', 'unity.exe', 'unity hub.exe', 'unrealeditor.exe', 'blender.exe',
+  'davinci resolve.exe', 'resolve.exe', 'xboxpcapp.exe', 'gamebar.exe', 'gamebarftserver.exe', 'rockstargameslauncher.exe',
   'netflix.exe', 'video.ui.exe', 'photos.exe', 'microsoft.photos.exe', 'powerpnt.exe', 'winword.exe', 'excel.exe',
   'acrobat.exe', 'code.exe', 'teams.exe', 'ms-teams.exe', 'zoom.exe', 'slack.exe', 'telegram.exe', 'whatsapp.exe',
   'kine.exe', 'electron.exe', 'ffmpeg.exe', 'ps', 'bash', 'sh', 'zsh',

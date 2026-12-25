@@ -480,6 +480,8 @@ export type Clip = {
    * zabití ze hry... Přehrávač je ukáže na ose a na Kine z nich budou kapitoly.
    */
   markers?: { time: number; label: string }[];
+  /** Co hra během klipu sama nahlásila (zabití, gól...) - přesné časy pro AI sestřih. */
+  events?: import('./aiEvents').ClipEvent[];
   /** V obraze klipu už jsou vypálené titulky (AI sestřih je přes ně nepálí podruhé). */
   subsBurned?: boolean;
   /**
@@ -717,7 +719,7 @@ export type SmartAppControlState = 'on' | 'off' | 'evaluation';
  */
 export type UpdateIssue = { version: string; reason: 'blocked' | 'in-use' | 'files-missing' | 'not-started' };
 
-export type GameSource = 'steam' | 'custom' | 'known' | 'fullscreen';
+export type GameSource = 'steam' | 'custom' | 'known' | 'installed' | 'fullscreen';
 
 /** Tiché upozornění v okně (místo okénka / systémového oznámení). */
 export type AppNotice = { id: string; text: string; kind: 'warn' | 'error' | 'info'; at: number; tab?: string };
@@ -742,10 +744,11 @@ export type ProcessInfo = { exe: string; name: string; hasWindow: boolean };
 export type CaptureCommand =
   /**
    * testNativeLoopback: zkouška bez Windows (KINE_TEST_FAKE_LOOPBACK) - zvuk hry jde rovnou přes pomocníka.
+   * testSmallH264: totéž pro kameru v H.264 (jinak jen s hardwarovým kodérem).
    * nativeLoopbackKnown: pomocník (zvuk hry přímo z Windows) už v tomhle běhu appky pomohl - druhý
    * pokus přes Chromium se přeskočí (snímací stránka je při každém startu nová, sama si to nepamatuje).
    */
-  | { type: 'start'; settings: Settings; generation: number; testNativeLoopback?: boolean; nativeLoopbackKnown?: boolean; preferNativeLoopback?: boolean; sourceKind?: 'screen' | 'window'; chatAudio?: boolean }
+  | { type: 'start'; settings: Settings; generation: number; testNativeLoopback?: boolean; testSmallH264?: boolean; nativeLoopbackKnown?: boolean; preferNativeLoopback?: boolean; sourceKind?: 'screen' | 'window'; chatAudio?: boolean }
   | { type: 'restart'; generation: number }
   | { type: 'stop' }
   /** Živé vysílání: druhý recorder (nižší datový tok, hra + mikrofon smíchané) na stejném snímání. */
@@ -820,7 +823,7 @@ export type CaptureEvent =
     }
   | { type: 'stopped'; generation: number; at: number }
   /** Recorder kamery zvlášť se rozjel (kamera může naběhnout až po startu obrazu) - od tohohle času se počítají její kousky. */
-  | { type: 'camera-started'; generation: number; at: number }
+  | { type: 'camera-started'; generation: number; at: number; mimeType?: string }
   | { type: 'error'; generation: number; message: string }
   /** Něco nejde, ale nahrává se dál (třeba mikrofon není). */
   | {

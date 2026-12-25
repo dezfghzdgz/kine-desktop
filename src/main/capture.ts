@@ -85,6 +85,8 @@ type Generation = {
   hasCam: boolean;
   /** Kdy se rozjel recorder kamery (ms od epochy) - může to být později než obraz; null = jako obraz. */
   camStartWall: number | null;
+  /** Kamera této generace je v H.264 (kóduje grafika), jinak VP9 / VP8. */
+  camH264: boolean;
   /** Obraz v obraze (čtvrtý recorder, jen obraz): jako kamera zvlášť. */
   pipCsv: string;
   pipFfmpeg: ChildProcessWithoutNullStreams | null;
@@ -347,7 +349,7 @@ export class CaptureManager {
         type: 'start',
         settings: this.deps.settings(),
         generation: gen.id,
-        ...(process.env.KINE_TEST_FAKE_LOOPBACK ? { testNativeLoopback: true } : {}),
+        ...(process.env.KINE_TEST_FAKE_LOOPBACK ? { testNativeLoopback: true, testSmallH264: true } : {}),
         ...(this.deps.nativeLoopbackKnown?.() ? { nativeLoopbackKnown: true } : {}),
         ...(this.deps.preferNativeLoopback?.() ? { preferNativeLoopback: true } : {}),
         sourceKind: this.deps.sourceKind?.() ?? 'screen',
@@ -613,6 +615,7 @@ export class CaptureManager {
       camSegments: [],
       camSeen: new Set(),
       camStartWall: null,
+      camH264: false,
       hasCam: false,
       pipCsv: join(dir, 'pip.csv'),
       pipFfmpeg: null,
@@ -802,6 +805,7 @@ export class CaptureManager {
     if (event.type === 'camera-started') {
       if (!gen || gen.ended) return;
       gen.camStartWall = event.at;
+      gen.camH264 = /h264|avc1/i.test(event.mimeType ?? '');
       if (!gen.hasCam) {
         gen.hasCam = true;
         this.spawnSegmenter(gen, 'cam');
@@ -1308,7 +1312,7 @@ export class CaptureManager {
           );
           done += partSeconds;
           // Kamera zvlášť: její kousky ze stejné doby do vlastního souboru vedle klipu (bez zvuku, jen kopie).
-          const camera = settings.clipCamera && settings.clipCameraSeparate ? await this.muxCamera(part, camSegments, file, live.dir).catch((e) => {
+          const camera = settings.clipCamera && settings.clipCameraSeparate ? await this.muxCamera(part, camSegments, file, live.dir, 'camera', new Set(generations.filter((g) => g.camH264).map((g) => g.id))).catch((e) => {
             log(`kamera zvlášť se k ${recording ? 'nahrávce' : 'klipu'} neuložila: ${(e as Error).message}`);
             return null;
           }) : null;
@@ -1459,20 +1463,23 @@ export class CaptureManager {
 
   /**
    * Kamera zvlášť: kousky kamery ze stejných generací a stejné doby jako obraz
-   * se slepí (bez překódování) do souboru "<klip>.camera.webm" vedle klipu.
+   * se slepí (bez překódování) do souboru "<klip>.camera.webm" (H.264: .camera.mp4) vedle klipu.
    * Kde v klipu kamera začíná, říká offsetMs (jako u mikrofonu - planClip);
    * zbytek (poloha, velikost) je v knihovně a skládá se až v přehrávači /
    * při zapečení (editPlan.cameraBakeFilter).
    */
-  private async muxCamera(video: Segment[], camAll: Segment[], clipFile: string, workDir: string, kind: 'camera' | 'pip' = 'camera'): Promise<ClipResult['camera']> {
+  private async muxCamera(video: Segment[], camAll: Segment[], clipFile: string, workDir: string, kind: 'camera' | 'pip' = 'camera', h264Gens: ReadonlySet<number> = new Set()): Promise<ClipResult['camera']> {
     const gens = new Set(video.map((s) => s.generation));
-    const plan = planClip(video, camAll.filter((c) => gens.has(c.generation)), 0);
+    const own = camAll.filter((c) => gens.has(c.generation));
+    // Jeden soubor = jeden formát: kdyby se mezi generacemi změnil kodér, bere se ten poslední.
+    const h264 = own.length > 0 && h264Gens.has(own[own.length - 1].generation);
+    const plan = planClip(video, own.filter((c) => h264Gens.has(c.generation) === h264), 0);
     if (!plan.mic || plan.mic.length === 0) return null;
     const list = join(workDir, `cam-${Date.now().toString(36)}.ffconcat`);
     writeFileSync(list, concatScript(plan.mic));
-    const file = clipFile.replace(/\.(mp4|webm)$/i, '') + (kind === 'pip' ? '.pip.webm' : '.camera.webm');
+    const file = clipFile.replace(/\.(mp4|webm)$/i, '') + (kind === 'pip' ? '.pip.webm' : h264 ? '.camera.mp4' : '.camera.webm');
     try {
-      // Kamera je WebM (VP8/VP9) - jen kopie; délka nejvýš jako obraz (+ kousek rezervy před uříznutím offsetem).
+      // Jen kopie (VP9 / VP8 do WebM, H.264 do MP4); délka nejvýš jako obraz (+ kousek rezervy před uříznutím offsetem).
       await runFfmpeg(
         ['-loglevel', 'error', '-fflags', '+genpts', '-f', 'concat', '-safe', '0', '-i', list, '-map', '0:v:0', '-c:v', 'copy', '-an', '-t', (plan.videoSeconds + Math.max(0, -plan.micOffsetMs) / 1000 + 0.5).toFixed(3), file],
         60000,

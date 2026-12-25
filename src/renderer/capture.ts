@@ -61,6 +61,8 @@ let micStream: MediaStream | null = null;
 let voiceWanted = false;
 const voiceTap = new VoiceTap((samples, wall) => bridge.voiceAudio(samples, wall));
 let voiceTapState = '';
+/** Jen test: vedlejší obrazy v H.264 i bez hardwarového kodéru. */
+let testSmallH264 = false;
 let recorder: MediaRecorder | null = null;
 let micRecorder: MediaRecorder | null = null;
 /** Kamera zvlášť (clipCameraSeparate): vlastní proud kamery a třetí recorder (jen obraz). */
@@ -132,6 +134,19 @@ function chooseMime(codec: Settings['codec'], hardware: boolean | null): string 
   const order = codec === 'auto' ? [...candidates.h264, ...candidates.vp9, ...candidates.vp8] : candidates[codec] ?? candidates.h264;
   for (const m of order) if (MediaRecorder.isTypeSupported(m)) return m;
   return 'video/webm';
+}
+
+/**
+ * Formát vedlejších obrazů (kamera, obraz v obraze). VP9 kóduje vždycky procesor; když umí H.264
+ * grafika, dostane kameru ona a procesor zůstane hře. H.264 potřebuje na stejný obraz víc dat, proto
+ * dvojnásobný tok. Obraz v obraze zůstává ve VP9: jeho zdroj (okno, jiný monitor) mění rozměry za
+ * běhu a to by H.264 ve slepeném souboru nesnesl.
+ */
+function smallVideoOptions(vpxBits: number, steadySize: boolean): MediaRecorderOptions {
+  const gpu = steadySize && (hwEncoder === true || testSmallH264);
+  const order = [...(gpu && hwEncoder === true ? ['video/webm;codecs=avc1.64001f'] : []), ...(gpu ? ['video/webm;codecs=h264'] : []), 'video/webm;codecs=vp9', 'video/webm;codecs=vp8'];
+  const mimeType = order.find((m) => MediaRecorder.isTypeSupported(m)) ?? 'video/webm';
+  return { mimeType, videoBitsPerSecond: /h264|avc1/.test(mimeType) ? vpxBits * 2 : vpxBits, videoKeyFrameIntervalDuration: 2000 } as MediaRecorderOptions;
 }
 
 /** Je hardwarový kodér H.264 k dispozici? (WebCodecs se umí zeptat; MediaRecorder ho pak zpravidla použije.) */
@@ -1177,8 +1192,7 @@ function startRecorders(settings: Settings, gen: number) {
     // Jen pro běžící generaci (kamera, která naběhla až po dalším startu, patří tomu novému).
     if (generation !== myGen || recorder !== rec) return;
     if (camRecorder && camRecorder.state !== 'inactive') return;
-    const camMime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : MediaRecorder.isTypeSupported('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8' : 'video/webm';
-    const r = new MediaRecorder(new MediaStream([track]), { mimeType: camMime, videoBitsPerSecond: 2_500_000, videoKeyFrameIntervalDuration: 2000 } as MediaRecorderOptions);
+    const r = new MediaRecorder(new MediaStream([track]), smallVideoOptions(2_500_000, true));
     r.ondataavailable = (e) => {
       if (!e.data || e.data.size === 0) return;
       const blob = e.data;
@@ -1193,7 +1207,7 @@ function startRecorders(settings: Settings, gen: number) {
     cam = r;
     camRecorder = r;
     // Od kdy kamera jede (může být později než obraz) - podle toho se její kousky srovnají s obrazem.
-    report({ type: 'camera-started', generation: myGen, at: Date.now() });
+    report({ type: 'camera-started', generation: myGen, at: Date.now(), mimeType: r.mimeType });
   };
   // Obraz v obraze: čtvrtý recorder (jen obraz, VP9/VP8 jako kamera), když je zdroj - nebo až přijde.
   let pip: MediaRecorder | null = null;
@@ -1201,8 +1215,7 @@ function startRecorders(settings: Settings, gen: number) {
   startPipRecorder = (track: MediaStreamTrack) => {
     if (generation !== myGen || recorder !== rec) return;
     if (pipRecorder && pipRecorder.state !== 'inactive') return;
-    const pipMime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : MediaRecorder.isTypeSupported('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8' : 'video/webm';
-    const r = new MediaRecorder(new MediaStream([track]), { mimeType: pipMime, videoBitsPerSecond: 3_000_000, videoKeyFrameIntervalDuration: 2000 } as MediaRecorderOptions);
+    const r = new MediaRecorder(new MediaStream([track]), smallVideoOptions(3_000_000, false));
     r.ondataavailable = (e) => {
       if (!e.data || e.data.size === 0) return;
       const blob = e.data;
@@ -1851,6 +1864,7 @@ bridge.onCommand(async (command: CaptureCommand) => {
       stopAll();
       currentSettings = command.settings;
       testNativeLoopback = !!command.testNativeLoopback;
+      testSmallH264 = !!command.testSmallH264;
       chatWanted = !!command.chatAudio;
       if (command.nativeLoopbackKnown) nativeWorkedBefore = true;
       preferNativeLoopback = !!command.preferNativeLoopback;

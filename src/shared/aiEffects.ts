@@ -8,6 +8,8 @@
  * v CSS) - test: tests/aiEffects.test.mjs. Vyrábí se v src/main/editPlan.ts (trimArgs `look`).
  */
 
+import { cameraExpr, gradeFilters, sanitizeCameraKeys, sanitizeGrade, type CameraKey, type Grade } from './grade';
+
 export const AI_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 export const AI_FILTERS = ['vivid', 'warm', 'cold', 'bw', 'vintage', 'dramatic', 'cinematic', 'teal', 'neon'] as const;
 export type AiFilter = (typeof AI_FILTERS)[number];
@@ -117,9 +119,12 @@ export type AiCutFx = {
   insert?: AiInsert;
   /** 'impact' = velký červený nakloněný nápis dole (jako v meme editech), jinak žlutý nahoře. */
   textStyle?: AiTextStyle;
+  /** Ladění barev (posuvníky) a kamera s klíčovými snímky - shared/grade.ts. Nastavuje je hráč. */
+  grade?: Grade;
+  keys?: CameraKey[];
 };
 /** Všechna pole efektů - okno i úprava plánu je podle něj mažou a kopírují (ať se na žádné nezapomene). */
-export const AI_FX_KEYS = ['speed', 'zoom', 'focus', 'push', 'filter', 'transition', 'shake', 'text', 'textStyle', 'sfx', 'sfxAt', 'card', 'scene', 'freeze', 'hits', 'ramp', 'blur', 'bars', 'pulse', 'detail', 'insert'] as const satisfies readonly (keyof AiCutFx)[];
+export const AI_FX_KEYS = ['speed', 'zoom', 'focus', 'push', 'filter', 'transition', 'shake', 'text', 'textStyle', 'sfx', 'sfxAt', 'card', 'scene', 'freeze', 'hits', 'ramp', 'blur', 'bars', 'pulse', 'detail', 'insert', 'grade', 'keys'] as const satisfies readonly (keyof AiCutFx)[];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -196,6 +201,10 @@ export function sanitizeCutFx(raw: unknown): AiCutFx {
       delete out.speed;
     }
   }
+  const grade = sanitizeGrade(r.grade);
+  if (grade) out.grade = grade;
+  const keys = sanitizeCameraKeys(r.keys);
+  if (keys) out.keys = keys;
   if (r.blur === true) out.blur = true;
   if (r.bars === true) out.bars = true;
   if (r.pulse === true) out.pulse = true;
@@ -478,7 +487,14 @@ export function fxFilters(fx: AiLook, frame: { w: number; h: number }, fps: numb
   const zoom = fx.zoom && fx.zoom >= 1.05 ? Math.min(AI_ZOOM_MAX, fx.zoom) : 0;
   const p = focusPoint(fx.focus);
   const motion = hitMotion(fx, 'it');
-  if (motion) {
+  if (fx.keys) {
+    // Kamera podle klíčových snímků (hráč) - údery a doby se k ní přičtou. Střed (x, y) = střed výřezu, uvnitř obrazu.
+    const k = cameraExpr(fx.keys, 'it');
+    const m = motion ?? { zoom: '0', x: '0', y: '0' };
+    base.push(
+      `zoompan=z='min(10,${k.zoom}+${m.zoom})':x='max(0,min(iw-iw/zoom,iw*(${k.x})-iw/zoom/2+iw*(${m.x})))':y='max(0,min(ih-ih/zoom,ih*(${k.y})-ih/zoom/2+ih*(${m.y})))':d=1:s=${w}x${h}:fps=${Math.max(1, Math.min(120, Math.round(fps)))}`
+    );
+  } else if (motion) {
     // Údery a doby: jedna kamera pro všechno (i s pevným přiblížením / najetím), ať se obraz neškáluje víckrát.
     const d = Math.max(0.5, seconds).toFixed(2);
     const still = zoom ? (fx.push ? `${n3(zoom - 1)}*min(it/${d},1)` : n3(zoom - 1)) : '0';
@@ -498,6 +514,7 @@ export function fxFilters(fx: AiLook, frame: { w: number; h: number }, fps: numb
     const ay = Math.max(4, Math.round(h * 0.012));
     base.push(`crop=w=iw-${2 * ax}:h=ih-${2 * ay}:x='${ax}+${ax}*sin(37*t)*exp(-3*t)':y='${ay}+${ay}*cos(29*t)*exp(-3*t)'`, `scale=${w}:${h}`);
   }
+  if (fx.grade) base.push(...gradeFilters(fx.grade));
   if (fx.filter) base.push(FILTERS[fx.filter]);
   const glow = fx.filter ? GLOW[fx.filter] : undefined;
   if (glow) {
@@ -556,7 +573,7 @@ export function fxAudioFilters(fx: AiCutFx, seconds: number): string[] {
  * v čase výsledku od začátku střihu.
  */
 export function lookForRange(cut: { start: number; end: number } & AiCutFx, range: { start: number; end: number }, beats: readonly number[] = []): AiLook {
-  const { speed: _s, text: _t, textStyle: _ts, sfx: _x, sfxAt: _xa, scene: _sc, freeze: _f, card: _c, insert: _i, ramp: _r, hits, detail, ...look } = sanitizeCutFx(cut);
+  const { speed: _s, text: _t, textStyle: _ts, sfx: _x, sfxAt: _xa, scene: _sc, freeze: _f, card: _c, insert: _i, ramp: _r, hits, detail, keys, ...look } = sanitizeCutFx(cut);
   const from = range.start - cut.start;
   const to = range.end - cut.start;
   const plain = { ...cut, freeze: undefined };
@@ -566,6 +583,7 @@ export function lookForRange(cut: { start: number; end: number } & AiCutFx, rang
   const out: AiLook = { ...look };
   const mine = (hits ?? []).filter((h) => h.at >= from - 0.01 && h.at < to).map((h) => ({ ...h, at: Math.max(0, at(h.at)) }));
   if (mine.length > 0) out.hits = mine;
+  if (keys) out.keys = keys.map((k) => ({ ...k, at: at(k.at) }));
   if (detail && detail.at >= from - 0.01 && detail.at < to) out.detail = { ...detail, at: Math.max(0, at(detail.at)) };
   if (out.pulse) {
     const skip = zero + (cut.freeze && from >= cut.freeze.at - 0.001 && from > 0 ? cut.freeze.dur : 0);

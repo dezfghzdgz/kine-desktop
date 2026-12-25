@@ -53,6 +53,8 @@ export type TrimOptions = {
   firstAudioOnly?: boolean;
   /** Hlasitost výsledku (1 = beze změny, 0-2) a roztmívačka / zatmívačka (editPlan.fadeFilters). */
   volume?: number;
+  denoise?: boolean;
+  leveling?: boolean;
   fadeIn?: boolean;
   fadeOut?: boolean;
   /** Práce na pozadí (kopie k nahrání): nižší priorita procesu, ať hra nebo přehrávání neseká. */
@@ -146,6 +148,8 @@ export async function trimClip(input: string, output: string, options: TrimOptio
     pip: options.pip ?? null,
     firstAudioOnly: options.firstAudioOnly,
     volume: options.volume,
+    denoise: options.denoise,
+    leveling: options.leveling,
     fadeIn: options.fadeIn,
     fadeOut: options.fadeOut,
     subtitles: options.subtitles?.file ?? null,

@@ -155,7 +155,8 @@ button.danger { color: var(--danger); }
 button.small { min-height: 32px; padding: 5px 11px; font-size: var(--fs-sm); border-radius: var(--radius-sm); }
 
 /* ---------- Pole ---------- */
-input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="url"], select, textarea {
+/* Každé pole, kam se píše - i vyhledávání (dřív bílé písmo na bílé). Výjimky jsou jen zaškrtávátka, posuvníky a barvy. */
+input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"]), select, textarea {
   width: 100%;
   background: var(--panel-raised);
   border: 1px solid var(--border);
@@ -1997,3 +1998,32 @@ html[data-calm="1"] .view-enter, html[data-calm="1"] .view-enter .section-chip {
 .ai-draft-thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; background: rgba(255, 255, 255, 0.05); }
 .ai-draft-title { width: 100%; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ai-draft-del { position: absolute; top: 14px; right: 14px; background: rgba(0, 0, 0, 0.65); }
+
+input[type="search"]::-webkit-search-cancel-button { appearance: none; width: 14px; height: 14px; margin-left: 6px; cursor: pointer; background: var(--text-dim); -webkit-mask: linear-gradient(45deg, transparent 44%, #000 44% 56%, transparent 56%), linear-gradient(-45deg, transparent 44%, #000 44% 56%, transparent 56%); mask: linear-gradient(45deg, transparent 44%, #000 44% 56%, transparent 56%), linear-gradient(-45deg, transparent 44%, #000 44% 56%, transparent 56%); }
+::placeholder { color: var(--text-faint); opacity: 1; }
+
+/* Barvy a kamera v úpravách (0.41.0) */
+.trim-more { border-top: 1px solid var(--border); padding-top: 8px; }
+.trim-more > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 6px 0; font-size: var(--fs-sm); font-weight: 600; color: var(--text); list-style: none; }
+.trim-more > summary::-webkit-details-marker { display: none; }
+.trim-more > summary::after { content: ''; width: 7px; height: 7px; margin-left: auto; margin-right: 4px; border-right: 1.5px solid var(--text-dim); border-bottom: 1.5px solid var(--text-dim); transform: rotate(45deg); transition: transform var(--dur-2) var(--ease); }
+.trim-more[open] > summary::after { transform: rotate(225deg); }
+.trim-more-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--brand); }
+.grade-panel { display: flex; flex-direction: column; gap: 6px; padding: 4px 0 8px; }
+.grade-row { display: grid; grid-template-columns: 84px minmax(0, 1fr) 46px; gap: 10px; align-items: center; margin: 0; }
+.grade-row input[type='range'] { margin: 0; width: 100%; accent-color: var(--brand); }
+.grade-val { text-align: right; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--text-dim); font-weight: 500; }
+.grade-reset { align-self: flex-start; }
+.camera-keys .chip.on { box-shadow: inset 0 0 0 1px var(--brand); }
+.grade-shade { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, rgba(0, 0, 0, 0.75) 100%); }
+.trim-redo svg { transform: scaleX(-1); }
+.ov-body.ov-hide.blur { backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.ov-body.ov-hide.pixel { backdrop-filter: blur(8px) contrast(1.1); background: repeating-conic-gradient(rgba(255, 255, 255, 0.07) 0 25%, rgba(0, 0, 0, 0.09) 0 50%) 0 0 / 20px 20px; }
+.ov-body.ov-hide.black { background: #000; }
+
+/* Krátká videa na výšku */
+.ai-output .active { color: var(--text); background: var(--brand-soft); box-shadow: inset 0 0 0 1px var(--brand); }
+.ai-shorts-frame { width: auto; }
+.ai-shorts-center::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(0, 0, 0, 0.68) 34.18%, transparent 34.18% 65.82%, rgba(0, 0, 0, 0.68) 65.82%); }
+.ai-shorts-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.ai-short-open { justify-content: flex-start; text-align: left; gap: 8px; }

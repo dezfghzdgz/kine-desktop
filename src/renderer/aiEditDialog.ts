@@ -15,6 +15,7 @@
  * znovu i později (tlačítko u klipu), upravit a video vyrobit znovu. Sestřih jde ohodnotit -
  * hodnocení se odešle jen tomu, kdo má sdílení dat zapnuté.
  */
+import { GradePreview, cameraControls, cameraCss, gradeControls } from './gradePanel';
 import type { Clip, Settings } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import type { SpeechStatus } from '../shared/speech';
@@ -39,7 +40,9 @@ type ModelList = { ok: true; models: AiModelInfo[] } | { ok: false; error: strin
 export type AiEditApi = {
   plan: (ids: string[], opts: { skipSpeech?: boolean; music?: AiMusic | null; revise?: { note: string; cuts: AiCut[] } }) => Promise<PlanResult>;
   preview: (ids: string[]) => Promise<string>;
-  render: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array> }) => Promise<Clip>;
+  render: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array>; again?: boolean }) => Promise<Clip>;
+  /** Krátká videa na výšku: každý střih plánu = samostatný klip. */
+  renderShorts?: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array>; again?: boolean }) => Promise<Clip[]>;
   /** Hudba do sestřihu: výběr souboru (dialog v hlavním procesu). */
   pickMusic?: () => Promise<{ file: string; name: string; durationSeconds: number | null } | null>;
   /** Hudba v cloudu (Klipy Plus): seznam, použití (stáhne do PC), nahrání vybraného souboru, smazání. */
@@ -64,7 +67,7 @@ export type AiEditApi = {
   setKey: (key: string | null, provider?: string) => Promise<KeyStatus>;
   /** Vlastní AI: seznam modelů poskytovatele (s uloženým klíčem). */
   models?: (provider: string, url?: string) => Promise<ModelList>;
-  onProgress: (cb: (p: { stage: 'speech' | 'frames' | 'watch' | 'timing' | 'ai' | 'music' | 'draw'; index: number; total: number; part?: number; parts?: number }) => void) => () => void;
+  onProgress: (cb: (p: { stage: 'speech' | 'frames' | 'watch' | 'timing' | 'ai' | 'music' | 'draw' | 'screen'; index: number; total: number; part?: number; parts?: number }) => void) => () => void;
   /** Kine AI a sdílení dat (stav, souhlas, smazání, zásady) - bez něj okno Kine AI nenabízí. */
   kine?: KineAiApi;
   /** Hodnocení a vzorek po hotovém sestřihu; hlavní proces ho pošle jen se zapnutým sdílením dat. */
@@ -228,6 +231,7 @@ export function openAiEdit(deps: {
       p.stage === 'music' ? t('aiWorkMusic')
       : p.stage === 'draw' ? t('aiWorkDraw')
       : p.stage === 'speech' ? t('aiWorkSpeech', { index: p.index, total: p.total })
+      : p.stage === 'screen' ? t('aiWorkScreen')
       : p.stage === 'frames' ? t('aiWorkFrames')
       : p.stage === 'watch' ? ((p.parts ?? 1) > 1 ? t('aiWorkWatchPart', { index: p.index, total: p.total, part: p.part ?? 1, parts: p.parts ?? 1 }) : t('aiWorkWatch', { index: p.index, total: p.total }))
       : p.stage === 'timing' ? t('aiWorkTiming', { index: p.index, total: p.total })
@@ -456,6 +460,29 @@ export function openAiEdit(deps: {
     }
     await makePlan();
   }
+  /** Všechna vyrobená videa (krátkých bývá víc). */
+  let madeAll: Clip[] = [];
+  /** Rozměr hotového obrazu: krátká videa jsou na výšku (stejný výpočet jako při výrobě). */
+  function outFrame(w: number, hh: number): { w: number; h: number } {
+    return result?.plan.shorts ? { w: Math.max(2, Math.floor(Math.min(w, (hh * 9) / 16) / 2) * 2), h: hh } : { w, h: hh };
+  }
+  /** Bez návrhu: vybrané klipy celé za sebou do střižny - všechno si nastříhá hráč. */
+  function startManual(): void {
+    const list = ids.map((id) => clipOf(id)).filter((c): c is Clip => !!c && c.durationSeconds > 0.5).slice(0, 40);
+    if (list.length === 0) return;
+    const s = deps.settings();
+    result = {
+      plan: { title: list.length === 1 ? list[0].title.slice(0, 100) : '', description: '', hashtags: [], source: 'local', cuts: list.map((c) => ({ clip: c.id, start: 0, end: Math.round(c.durationSeconds * 100) / 100, note: '' })), ...(music ? { music } : {}), ...(s.aiOutput === 'shorts' ? { shorts: s.aiShortsFrame } : {}) },
+      clips: list.map((c) => ({ id: c.id, title: c.title, durationSeconds: c.durationSeconds })),
+    };
+    planAi = null;
+    void loadDocs().then(() => {
+      if (closed) return;
+      state = 'plan';
+      saveDraft();
+      render();
+    });
+  }
   async function renderVideo(): Promise<void> {
     if (!result) return;
     stopPreview?.();
@@ -469,7 +496,7 @@ export function openAiEdit(deps: {
       const sceneArt: Record<string, Uint8Array> = {};
       for (const cut of result.plan.cuts) {
         const clip = clipOf(cut.clip);
-        const frameSize = { w: clip?.width || 1920, h: clip?.height || 1080 };
+        const frameSize = outFrame(clip?.width || 1920, clip?.height || 1080);
         for (const sc of sanitizeCutFx(cut).scene ?? []) {
           const key = sceneArtKey(sc, frameSize);
           if (sceneArt[key]) continue;
@@ -477,11 +504,20 @@ export function openAiEdit(deps: {
           if (png) sceneArt[key] = png;
         }
       }
-      made = await api.render(result.plan, { subtitles: deps.settings().aiSubtitles, watermark: watermark ?? null, planAi, sceneArt });
+      const opts = { subtitles: deps.settings().aiSubtitles, watermark: watermark ?? null, planAi, sceneArt, again: !!replaced };
+      if (result.plan.shorts && result.plan.cuts.length > 1 && api.renderShorts) {
+        madeAll = await api.renderShorts(result.plan, opts);
+        made = madeAll[0] ?? null;
+        if (!made) throw new Error('ai-empty-plan');
+      } else {
+        made = await api.render(result.plan, opts);
+        madeAll = [made];
+      }
       // Upravená verze nahrazuje tu předchozí: ta jde do koše (dá se z něj vrátit).
-      if (replaced && replaced.id !== made.id) void api.discard?.(replaced.id).catch(() => undefined);
+      const last = made;
+      if (replaced && replaced.id !== last.id) void api.discard?.(replaced.id).catch(() => undefined);
       replaced = null;
-      deps.onMade?.(made);
+      deps.onMade?.(last);
       clearDraft();
       if (closed) return;
       state = 'done';
@@ -1057,12 +1093,25 @@ export function openAiEdit(deps: {
         h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiProvider')), provider),
         // Jednoduchý režim: délka a titulky se berou z posledního nastavení (mění se v Pro).
         // Jednoduchý režim: délka se bere z posledního nastavení; titulky jdou vypnout i tady (dělají chyby, ne každý je chce).
-        ...(simple() ? [] : [targetControl(() => undefined)]),
+        ...(simple() || deps.settings().aiOutput === 'shorts' ? [] : [targetControl(() => undefined)]),
         h('label', { class: 'check', style: 'align-items:center' }, subs, t('aiSubtitles')),
         h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiSubsAnim')), subsAnim)
       ),
     ];
+    // Co má vzniknout: jedno video, nebo několik krátkých na výšku (Shorts, Reels, TikTok, Sparks).
+    const output = h('div', { class: 'row ai-output', role: 'radiogroup', style: 'gap:8px;flex-wrap:wrap;align-items:center' });
+    const outBtn = (value: 'one' | 'shorts', ic: 'film' | 'phone', label: string, hint: string) =>
+      h('button', { class: `small ai-output-${value} ${s.aiOutput === value ? 'active' : 'quiet'}`, role: 'radio', 'aria-checked': String(s.aiOutput === value), title: hint, onclick: () => { deps.saveSettings({ aiOutput: value }); render(); } }, icon(ic, 13), label);
+    output.append(h('span', { class: 'faint' }, t('aiOutput')), outBtn('one', 'film', t('aiOutputOne'), ''), outBtn('shorts', 'phone', t('aiOutputShorts'), t('aiOutputShortsHint')));
+    if (s.aiOutput === 'shorts') {
+      const frame = h('select', { class: 'ai-shorts-frame', 'aria-label': t('aiShortsFrame') }, h('option', { value: 'blur' }, t('aiShortsBlur')), h('option', { value: 'center' }, t('aiShortsCenter'))) as HTMLSelectElement;
+      frame.value = s.aiShortsFrame;
+      frame.addEventListener('change', () => deps.saveSettings({ aiShortsFrame: frame.value === 'center' ? 'center' : 'blur' }));
+      output.append(frame, h('span', { class: 'hint', style: 'margin:0;flex-basis:100%' }, t('aiOutputShortsHint')));
+    }
+    out.unshift(output);
     out.push(musicControl(false));
+    out.push(tasteRow());
     if (provider.value === 'own') out.push(ownView());
     const isKine = provider.value === 'kine' || provider.value === 'kinePro';
     if (provider.value === 'kinePro') out.push(proStatus());
@@ -1090,10 +1139,27 @@ export function openAiEdit(deps: {
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
         h('button', { class: 'small quiet', onclick: close }, t('close')),
         ...(deps.clips ? [h('button', { class: 'small quiet ai-repick', onclick: () => { state = 'pick'; render(); } }, icon('film', 12), t('aiPickChange'))] : []),
+        h('button', { class: 'small quiet ai-manual', title: t('aiManualHint'), disabled: ids.length === 0, onclick: () => startManual() }, icon('scissors', 12), t('aiManual')),
         h('button', { class: 'small primary ai-go', disabled: !kineReady(provider.value), onclick: () => void makePlan() }, icon('sparkle', 14), t('aiMakePlan'))
       )
     );
     return out;
+  }
+
+  /** Co se AI naučila z hotových videí: kolik jich bylo, vypnout, zapomenout. */
+  function tasteRow(): HTMLElement {
+    const s = deps.settings();
+    const box2 = h('input', { type: 'checkbox', class: 'ai-learn' }) as HTMLInputElement;
+    box2.checked = s.aiLearn;
+    box2.addEventListener('change', () => { deps.saveSettings({ aiLearn: box2.checked }); render(); });
+    const n = s.aiTaste?.n ?? 0;
+    return h(
+      'div',
+      { class: 'row ai-taste', style: 'gap:10px;align-items:center;flex-wrap:wrap' },
+      h('label', { class: 'check', style: 'align-items:center', title: t('aiLearnHint') }, box2, t('aiLearn')),
+      h('span', { class: 'faint' }, !s.aiLearn ? '' : n >= 2 ? t('aiLearnCount', { count: n }) : t('aiLearnSoon')),
+      ...(n > 0 ? [h('button', { class: 'small quiet ai-forget', onclick: () => { deps.saveSettings({ aiTaste: null }); render(); } }, t('aiForget'))] : [])
+    );
   }
 
   function planView(): HTMLElement[] {
@@ -1103,7 +1169,8 @@ export function openAiEdit(deps: {
     const title = h('input', { type: 'text', class: 'ai-title', value: r.plan.title, maxlength: '100' }) as HTMLInputElement;
     title.addEventListener('input', () => (r.plan.title = title.value));
     const total = h('b', { class: 'ai-total' });
-    const refreshTotal = () => (total.textContent = t('aiTotal', { count: r.plan.cuts.length, seconds: planSeconds(r.plan) }));
+    const shorts = r.plan.shorts;
+    const refreshTotal = () => (total.textContent = shorts ? t('aiShortsTotal', { count: r.plan.cuts.length }) : t('aiTotal', { count: r.plan.cuts.length, seconds: planSeconds(r.plan) }));
     const list = h('div', { class: 'ai-cuts' });
 
     // ---- přehrání střihu / celého sestřihu ze zdrojových klipů (nic se nerenderuje) ----
@@ -1117,7 +1184,9 @@ export function openAiEdit(deps: {
     const insertLayer = h('div', { class: 'ai-preview-insert hidden' });
     const flashLayer = h('div', { class: 'ai-preview-flash' });
     const barsLayer = h('div', { class: 'ai-preview-bars hidden' }, h('i'), h('i'));
-    const stage = h('div', { class: 'ai-preview-stage' }, video, flashLayer, barsLayer, insertLayer, sceneLayer, titleLayer, subsLayer, freezeLayer);
+    // Barvy (stejný výpočet jako ve výsledku) a u krátkých videí náhled výřezu na výšku.
+    const gradeView = new GradePreview();
+    const stage = h('div', { class: `ai-preview-stage ${shorts ? `ai-shorts-${shorts}` : ''}` }, video, gradeView.vignette, flashLayer, barsLayer, insertLayer, sceneLayer, titleLayer, subsLayer, freezeLayer);
     // Hudba v náhledu: hraje od místa, kde střih ve výsledku začíná (hlasitosti z ovládání hudby).
     const audio = r.plan.music ? new Audio(fileUrl(r.plan.music.file)) : null;
     if (audio) audio.preload = 'auto';
@@ -1135,7 +1204,7 @@ export function openAiEdit(deps: {
       if (!cut) return;
       const fx = sanitizeCutFx(cut);
       const clip = clipOf(cut.clip);
-      const frameSize = { w: clip?.width || video.videoWidth || 1920, h: clip?.height || video.videoHeight || 1080 };
+      const frameSize = outFrame(clip?.width || video.videoWidth || 1920, clip?.height || video.videoHeight || 1080);
       const rect = contentRect();
       const speed = fx.speed ?? 1;
       (fx.scene ?? []).forEach((sc, k) => {
@@ -1147,14 +1216,17 @@ export function openAiEdit(deps: {
         sceneLayer.append(h('img', { class: 'ai-scene-img', src: sceneArtUrl(sc, frameSize), alt: '', style: `left:${rect.x + box.cx * rect.w - w / 2}px;top:${rect.y + box.cy * rect.h - hh / 2}px;width:${w}px;height:${hh}px` }));
       });
     };
+    let camera: ReturnType<typeof cameraControls> | null = null;
     let frozen = false;
     let frozenDone = -1;
     let freezeTimer = 0;
     const applyFx = (cut: AiCut | null) => {
       const pv = fxPreview(cut ? sanitizeCutFx(cut) : {});
       video.playbackRate = pv.rate;
-      video.style.filter = pv.filter;
+      video.style.filter = [gradeView.css(cut?.grade), pv.filter].filter(Boolean).join(' ');
       video.style.transform = pv.transform;
+      const pic = contentRect();
+      Object.assign(gradeView.vignette.style, { left: `${pic.x}px`, top: `${pic.y}px`, width: `${pic.w}px`, height: `${pic.h}px`, right: 'auto', bottom: 'auto' });
       video.style.transformOrigin = pv.origin;
       titleLayer.textContent = cut?.text ?? '';
       titleLayer.classList.toggle('impact', cut?.textStyle === 'impact');
@@ -1174,7 +1246,8 @@ export function openAiEdit(deps: {
       const out = cutTimeOut(cut, inside);
       if (cut.ramp) video.playbackRate = Math.max(0.25, (cutSegments(cut).find((x) => inside < x.to) ?? { speed: 1 }).speed);
       const m = hitMotionAt(fx, out);
-      video.style.transform = `${look.base} translate(${(-m.x * 100).toFixed(2)}%, ${(-m.y * 100).toFixed(2)}%) scale(${m.zoom.toFixed(4)})`;
+      camera?.refresh();
+      video.style.transform = `${fx.keys ? cameraCss(fx.keys, out, contentRect()) : look.base} translate(${(-m.x * 100).toFixed(2)}%, ${(-m.y * 100).toFixed(2)}%) scale(${m.zoom.toFixed(4)})`;
       flashLayer.style.opacity = String(Math.min(0.9, m.flash).toFixed(3));
       const ins = cut.insert;
       const shown = !!ins && inside >= ins.at && out < cutTimeOut(cut, ins.at) + ins.dur;
@@ -1704,6 +1777,14 @@ export function openAiEdit(deps: {
     };
     // Pod osou: nastavení vybraného bločku, jinak efekty vybraného střihu.
     const inspector = h('div', { class: 'ai-inspector' });
+    const clamp0 = (n: number) => Math.max(0, n);
+    const openMore = new Set<'colors' | 'camera'>();
+    /** Krátké video má vlastní název (poznámka střihu). */
+    const shortTitle = (cut: AiCut) => {
+      const input = h('input', { type: 'text', class: 'ai-short-title', maxlength: '100', value: cut.note, placeholder: t('aiTitle') }) as HTMLInputElement;
+      input.addEventListener('change', () => { cut.note = input.value.trim(); });
+      return h('label', { class: 'ai-field' }, h('span', { class: 'faint' }, t('aiShortTitle')), input);
+    };
     const drawInspector = () => {
       clear(inspector);
       const sel = timeline.selected();
@@ -1712,7 +1793,24 @@ export function openAiEdit(deps: {
       const chip = sel.chip ? fxChips(cut).find((c) => c.key === sel.chip) : undefined;
       const head = (label: string) => h('div', { class: 'ai-inspector-head' }, h('b', {}, label), h('span', { class: 'grow' }), ...(chip ? [tool('ai-chip-del', t('aiTlDelete'), removeSelected, icon('trash', 12))] : []));
       if (!chip) {
-        inspector.append(head(`${sel.cut + 1}. ${titles.get(cut.clip)?.title ?? ''}`), fxEditor(cut, drawCuts));
+        inspector.append(head(`${sel.cut + 1}. ${titles.get(cut.clip)?.title ?? ''}`), ...(shorts ? [shortTitle(cut)] : []), fxEditor(cut, drawCuts));
+        // Barvy a kamera: náhled hned při tažení, do plánu (a kroku zpět) až po puštění.
+        const live = (patch: Partial<AiCutFx>, done: boolean) => {
+          if (done) setFx(cut, patch);
+          applyFx({ ...cut, ...patch });
+          video.style.transform = cameraCss((patch.keys ?? cut.keys) as AiCut['keys'], clamp0(video.currentTime - cut.start), contentRect()) || video.style.transform;
+          if (done) timeline.draw();
+        };
+        const more = (label: string, ic: 'palette' | 'expand', on: boolean, name: 'colors' | 'camera', ...body: HTMLElement[]) => {
+          const el = h('details', { class: `trim-more trim-more-${ic}`, open: openMore.has(name) || undefined }, h('summary', {}, icon(ic, 13), label, on ? h('i', { class: 'trim-more-dot' }) : null), ...body) as HTMLDetailsElement;
+          el.addEventListener('toggle', () => (el.open ? openMore.add(name) : openMore.delete(name)));
+          return el;
+        };
+        camera = cameraControls(t, cut.keys, () => clamp0(Math.min(cut.end, video.currentTime) - cut.start), (at) => { stop(); video.currentTime = cut.start + at; }, (keys, done) => { if (playing) stop(); live({ keys: keys ?? undefined }, done); }, (s) => `${s.toFixed(1)} s`);
+        inspector.append(
+          more(t('gradeTitle'), 'palette', !!cut.grade, 'colors', gradeControls(t, cut.grade, (g, done) => live({ grade: g ?? undefined }, done))),
+          more(t('cameraTitle'), 'expand', !!cut.keys, 'camera', h('p', { class: 'hint', style: 'margin:0' }, t('cameraHint')), camera.el)
+        );
         return;
       }
       const fx = sanitizeCutFx(cut);
@@ -1860,7 +1958,7 @@ export function openAiEdit(deps: {
         h('span', { class: 'grow' }),
         // Bez AI je nový návrh hned a zadarmo - délka se projeví rovnou; AI se zeptá až na tlačítko.
         ...(simple() ? [] : [h('label', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint' }, t('aiFxAllFilter')), allFilter)]),
-        targetControl(() => { if (local) void makePlan(); }),
+        ...(r.plan.shorts ? [] : [targetControl(() => { if (local) void makePlan(); })]),
         ...(local ? [replan] : [])
       ),
       needsView(),
@@ -1880,7 +1978,7 @@ export function openAiEdit(deps: {
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
         h('button', { class: 'small quiet ai-settings', onclick: () => { stopPreview?.(); state = 'options'; render(); } }, icon('sliders', 12), t('aiSettings')),
         h('button', { class: 'small quiet ai-save-close', title: t('aiDraftSaved'), onclick: close }, t(deps.drafts ? 'aiSaveClose' : 'cancel')),
-        h('button', { class: 'small primary ai-render', onclick: () => void renderVideo() }, icon('film', 14), t(replaced ? 'aiRenderAgain' : 'aiRender'))
+        h('button', { class: 'small primary ai-render', onclick: () => void renderVideo() }, icon('film', 14), shorts && r.plan.cuts.length > 1 ? t('aiRenderShorts', { count: r.plan.cuts.length }) : t(replaced ? 'aiRenderAgain' : 'aiRender'))
       ),
     ];
   }
@@ -1890,7 +1988,10 @@ export function openAiEdit(deps: {
     const tags = r.plan.hashtags.map((x) => `#${x}`).join(' ');
     const text = [r.plan.description, tags].filter(Boolean).join('\n\n');
     return [
-      h('div', { class: 'ai-done' }, icon('check', 16), t('aiDone', { title: made?.title ?? '' })),
+      h('div', { class: 'ai-done' }, icon('check', 16), madeAll.length > 1 ? t('aiShortsDone', { count: madeAll.length }) : t('aiDone', { title: made?.title ?? '' })),
+      ...(madeAll.length > 1
+        ? [h('div', { class: 'ai-shorts-list' }, ...madeAll.map((c) => h('button', { class: 'small quiet ai-short-open', onclick: () => { close(); deps.onDone(c); } }, icon('play', 12), h('span', { class: 'grow' }, c.title), h('span', { class: 'faint' }, `${Math.round(c.durationSeconds)} s`))))]
+        : []),
       ...(made?.aiProject?.drawFailed ? [h('div', { class: 'hint ai-draw-failed' }, t('aiDrawFailed', { count: made.aiProject.drawFailed }))] : []),
       ...(text
         ? [
@@ -1903,7 +2004,7 @@ export function openAiEdit(deps: {
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
         h('button', { class: 'small quiet', onclick: close }, t('close')),
         // Není to ono? Zpátky do plánu: střihy i titulky jdou upravit a video vyrobit znovu.
-        h('button', { class: 'small quiet ai-redo', title: t('aiRedoHint'), onclick: () => { replaced = made; state = 'plan'; void loadDocs().then(() => { if (!closed && state === 'plan') render(); }); render(); } }, icon('sliders', 12), t('aiRedo')),
+        ...(madeAll.length > 1 ? [] : [h('button', { class: 'small quiet ai-redo', title: t('aiRedoHint'), onclick: () => { replaced = made; state = 'plan'; void loadDocs().then(() => { if (!closed && state === 'plan') render(); }); render(); } }, icon('sliders', 12), t('aiRedo'))]),
         h('button', { class: 'small primary ai-open', onclick: () => { const clip = made; close(); if (clip) deps.onDone(clip); } }, icon('play', 14), t('aiOpen'))
       ),
     ];

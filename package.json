@@ -1,7 +1,7 @@
 {
   "name": "kine-desktop",
   "productName": "Kine",
-  "version": "0.40.0",
+  "version": "0.41.0",
   "description": "Kine for PC - game clips with one key, Kine as a desktop app; uploads only after the game.",
   "author": "Kine",
   "license": "UNLICENSED",
@@ -23,12 +23,14 @@
     "sherpa-onnx-node": "2.0.3"
   },
   "devDependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
     "@types/node": "^22.10.0",
     "electron": "^44.0.0",
     "electron-builder": "^26.0.0",
     "esbuild": "^0.25.0",
     "javascript-obfuscator": "^5.12.2",
     "tar-stream": "3.1.7",
+    "tesseract.js-core": "7.0.0",
     "typescript": "^5.6.0",
     "unbzip2-stream": "1.4.3"
   }

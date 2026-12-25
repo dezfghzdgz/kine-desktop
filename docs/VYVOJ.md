@@ -889,6 +889,29 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.41.0
+
+- **Krátká videa z dlouhého** (`aiShorts.ts`): v AI sestřihu volba "Několik shorts". Z klipu nebo záznamu
+  se vybere několik částí a z každé vznikne samostatné video 9:16 (celý obraz s rozmazanými okraji, nebo
+  výřez prostředku). Funguje s Kine AI, vlastní AI i bez AI.
+- **Nápisy z obrazu** (`screenText.ts`, `screenWorker.ts`): hra, která události sama nehlásí, je většinou napíše
+  do obrazu (vyřazení, vítězství, gól, birdie...). Při AI sestřihu se čtou z klipu přímo v počítači - vlastní
+  proces, nejvýš 90 s na klip, výsledek se uloží ke klipu (`Clip.screen`). Ve hře to neběží. Po dvou chybách se
+  čtení do restartu vypne a sestřih jede dál bez něj. Rozpoznávání: Tesseract (`tesseract.js-core`, Apache-2.0)
+  a anglická data (`@tesseract.js-data/eng`), asi 7 MB, přibalené v `dist/ocr`.
+  Automatické klipy při hraní dál spouští jen hry, které události hlásí samy.
+- **AI se učí styl** (`aiTaste.ts`): po vyrobení videa se porovná návrh s tím, co z něj hráč udělal (délka střihů,
+  ponechané a smazané efekty, vzhled). Od druhého videa to dostává AI v zadání. Jen v nastavení
+  v počítači; jde vypnout a zapomenout.
+- **Barvy a pohyb kamery** (`grade.ts`, `gradePanel.ts`): deset posuvníků a klíčové snímky přiblížení, v úpravách klipu
+  i u každého střihu v AI sestřihu. Náhled je přibližný (SVG filtr), výsledek počítá ffmpeg.
+- **Skrýt místo v obraze** (rozmazat, kostičky, černě), **ubrat šum**, **srovnat hlasitost**, **Zpět / Znovu**
+  (Ctrl+Z / Ctrl+Y) v úpravách klipu, **ruční střih** více klipů bez návrhu AI.
+- **Náhled hry stojí**, když během hraní není okno Clipperu aktivní; po kliknutí do okna zase běží.
+- **Oprava:** pole hledání (GIFy) mělo bílé písmo na bílém pozadí. Pravidlo pro pole teď platí pro všechna
+  textová pole, ne jen pro vyjmenované typy.
+- Testy: `screenText`, `aiTaste`, `aiShorts`, `grade`; e2e `gradeOk`, `searchFieldOk`, `screenReadOk`, `shortsOk`.
+
 ## Novinky 0.40.0
 
 - **AI sestřih ví, co se ve hře stalo** (`aiEvents.ts`): CS2, Dota 2, LoL, Rocket League a Minecraft hlásí

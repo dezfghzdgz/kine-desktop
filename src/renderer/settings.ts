@@ -5722,6 +5722,7 @@ function showAiEdit(ids: string[], options: boolean, project?: Clip, draft?: AiD
       plan: (list, opts) => kine.aiPlan(list, opts),
       preview: (list) => kine.aiPreview(list),
       render: (plan, opts) => kine.aiRender(plan, opts),
+      renderShorts: (plan, opts) => kine.aiRenderShorts(plan, opts),
       pickMusic: () => kine.aiPickMusic(),
       cloudMusic: { list: () => kine.aiCloudMusicList(), use: (id) => kine.aiCloudMusicUse(id), upload: (file) => kine.aiCloudMusicUpload(file), remove: (id) => kine.aiCloudMusicDelete(id) },
       beatSnap: (plan) => kine.aiBeatSnap(plan),

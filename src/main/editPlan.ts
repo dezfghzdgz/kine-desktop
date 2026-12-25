@@ -549,9 +549,16 @@ export function textOverlayPosition(position: TextPosition): string {
  * kdy je vidět (sekundy výsledku; chybí = celou dobu). Text přijde z okna už
  * nakreslený jako PNG (soubor), takže pro ffmpeg je to obrázek.
  */
+/** Jak skrýt místo v obraze: rozmazat, kostičky, černě. */
+export const HIDE_STYLES = ['blur', 'pixel', 'black'] as const;
+export type HideStyle = (typeof HIDE_STYLES)[number];
+
 export type OverlayItem = {
   /** 'gif' i pro video ve smyčce. */
-  kind: 'image' | 'gif' | 'video';
+  kind: 'image' | 'gif' | 'video' | 'hide';
+  /** Skrytí místa v obraze (přezdívka, chat): jak a výška jako podíl výšky obrazu. Bez souboru. */
+  hide?: HideStyle;
+  h?: number;
   /** Přes celý obraz (ořízne se, ať vyplní) - vložky v AI sestřihu. */
   cover?: boolean;
   file: string;
@@ -575,11 +582,12 @@ export function normalizeOverlays(items: unknown): OverlayItem[] {
   const out: OverlayItem[] = [];
   for (const raw of items) {
     const o = raw as Partial<OverlayItem> | null;
-    if (!o || typeof o.file !== 'string' || !o.file) continue;
-    const kind = o.kind === 'gif' || o.kind === 'video' ? o.kind : 'image';
+    const hide = o?.kind === 'hide';
+    if (!o || (!hide && (typeof o.file !== 'string' || !o.file))) continue;
+    const kind = hide ? 'hide' : o.kind === 'gif' || o.kind === 'video' ? o.kind : 'image';
     const from = Number.isFinite(Number(o.from)) && Number(o.from) > 0 ? Number(o.from) : null;
     const to = Number.isFinite(Number(o.to)) && Number(o.to) > 0 ? Number(o.to) : null;
-    out.push({ kind, file: o.file, cx: clamp01(o.cx, 0.5), cy: clamp01(o.cy, 0.5), w: Math.max(0.02, clamp01(o.w, 0.3)), from, to: to !== null && from !== null && to <= from ? null : to, ...(o.fade === true ? { fade: true } : {}), ...(o.cover === true ? { cover: true } : {}) });
+    out.push({ ...(hide ? { hide: (HIDE_STYLES as readonly string[]).includes(String(o.hide)) ? o.hide : 'blur', h: Math.max(0.02, clamp01(o.h, 0.1)) } : {}), kind, file: hide ? '' : o.file!, cx: clamp01(o.cx, 0.5), cy: clamp01(o.cy, 0.5), w: Math.max(0.02, clamp01(o.w, 0.3)), from, to: to !== null && from !== null && to <= from ? null : to, ...(o.fade === true ? { fade: true } : {}), ...(o.cover === true ? { cover: true } : {}) });
     if (out.length >= OVERLAY_MAX) break;
   }
   return out;
@@ -587,6 +595,7 @@ export function normalizeOverlays(items: unknown): OverlayItem[] {
 
 /** Vstupní volby ffmpeg pro soubor překryvu: obrázek se opakuje donekonečna, GIF ve smyčce. */
 export function overlayInputArgs(item: OverlayItem): string[] {
+  if (item.kind === 'hide') return [];
   // Video začne hrát od začátku ve chvíli, kdy se má ukázat (ne uprostřed).
   if (item.kind === 'video') return ['-itsoffset', (item.from ?? 0).toFixed(3), '-stream_loop', '-1', '-i', item.file];
   return item.kind === 'gif' ? ['-stream_loop', '-1', '-i', item.file] : ['-loop', '1', '-i', item.file];
@@ -604,6 +613,22 @@ export function overlayPixelWidth(item: OverlayItem, frameWidth: number): number
  * končí s videem. `frameWidth` = šířka výsledného obrazu (po výřezu na výšku).
  */
 export function overlayFilter(item: OverlayItem, inputIndex: number, inLabel: string, outLabel: string, tag: string, frameWidth: number, frameHeight = 0): string {
+  if (item.kind === 'hide') {
+    // Místo se vyřízne, zakryje a položí zpátky. Rozměry sudé a celé uvnitř obrazu.
+    const fw = even(frameWidth);
+    const fh = even(frameHeight || Math.round((frameWidth * 9) / 16));
+    const bw = Math.min(fw, Math.max(8, Math.round((fw * item.w) / 2) * 2));
+    const bh = Math.min(fh, Math.max(8, Math.round((fh * (item.h ?? 0.1)) / 2) * 2));
+    const x = Math.max(0, Math.min(fw - bw, Math.round((fw * item.cx - bw / 2) / 2) * 2));
+    const y = Math.max(0, Math.min(fh - bh, Math.round((fh * item.cy - bh / 2) / 2) * 2));
+    const small = Math.max(2, Math.round(bw / Math.max(12, fw / 60) / 2) * 2);
+    const smallH = Math.max(2, Math.round(bh / Math.max(12, fw / 60) / 2) * 2);
+    const how = item.hide === 'black' ? 'drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill' : `scale=${small}:${smallH}:flags=area,scale=${bw}:${bh}:flags=${item.hide === 'pixel' ? 'neighbor' : 'bicubic'}`;
+    const a = item.from ?? null;
+    const b = item.to ?? null;
+    const when = a !== null ? (b !== null ? `:enable='between(t,${a.toFixed(3)},${b.toFixed(3)})'` : `:enable='gte(t,${a.toFixed(3)})'`) : b !== null ? `:enable='lte(t,${b.toFixed(3)})'` : '';
+    return `${inLabel}split=2[${tag}a][${tag}b];[${tag}b]crop=${bw}:${bh}:${x}:${y},${how}[${tag}c];[${tag}a][${tag}c]overlay=x=${x}:y=${y}${when}${outLabel}`;
+  }
   const px = overlayPixelWidth(item, frameWidth);
   const size = item.cover && frameHeight > 0 ? `scale=${even(frameWidth)}:${even(frameHeight)}:force_original_aspect_ratio=increase,crop=${even(frameWidth)}:${even(frameHeight)}` : `scale=w=${px}:h=-2`;
   const from = item.from ?? null;
@@ -654,6 +679,9 @@ export type TrimPlanOptions = {
   firstAudioOnly?: boolean;
   /** Hlasitost výsledku: 1 = beze změny, 0-2 (dvakrát hlasitěji). */
   volume?: number;
+  /** Vyčistit zvuk: ubrat šum a hučení / srovnat tichá a hlasitá místa. */
+  denoise?: boolean;
+  leveling?: boolean;
   /** Roztmívačka na začátku / zatmívačka na konci (obraz i zvuk, FADE_SECONDS). */
   fadeIn?: boolean;
   fadeOut?: boolean;
@@ -904,8 +932,7 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   if (o.overlay) args.push('-i', o.overlay.file);
   const textIndex = o.overlay ? nextInput++ : -1;
   for (const item of overlays) args.push(...overlayInputArgs(item));
-  const overlayBase = nextInput;
-  nextInput += overlays.length;
+  const overlayInput = overlays.map((item) => (item.kind === 'hide' ? -1 : nextInput++));
   if (camera) args.push('-i', camera.file);
   const cameraIndex = camera ? nextInput++ : -1;
   if (pip) args.push('-i', pip.file);
@@ -950,7 +977,8 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   const look = o.look ? fxFilters(o.look, { w: lookW, h: lookSrcH }, o.sourceFps ?? 60, outputSeconds) : { base: [], end: [] };
   const endVideo = [...look.end, ...fades.video];
   // Zvuk: rychlost -> hlasitost -> roztmívačka / zatmívačka (v tomhle pořadí, časy už ve výsledku).
-  const audioFilters = [tempo, volumeFilter(o.volume), ...(o.look ? fxAudioFilters(o.look, outputSeconds) : []), ...fades.audio].filter((f): f is string => !!f);
+  const cleanup = [...(o.denoise ? ['highpass=f=70', 'afftdn=nr=14:nf=-32:tn=1'] : []), ...(o.leveling ? ['dynaudnorm=f=300:g=13:p=0.9:m=6'] : [])];
+  const audioFilters = [tempo, ...cleanup, volumeFilter(o.volume), ...(o.look ? fxAudioFilters(o.look, outputSeconds) : []), ...fades.audio].filter((f): f is string => !!f);
   const audioMix = audio.mix ? (audioFilters.length ? audio.mix.replace(/\[amix\]$/, `,${audioFilters.join(',')}[amix]`) : audio.mix) : null;
   const layered = !!(o.overlay || overlays.length > 0 || camera || pip);
   // Jen bezpečné jméno souboru - do zápisu filtru se nesmí dostat nic, co má ve filtrech význam.
@@ -990,7 +1018,7 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
     }
     overlays.forEach((item, i) => {
       const next = `[vo${i}]`;
-      chains.push(overlayFilter(item, overlayBase + i, label, next, `o${i}`, frameWidth, srcH));
+      chains.push(overlayFilter(item, overlayInput[i], label, next, `o${i}`, frameWidth, srcH));
       label = next;
     });
     if (pip && !pip.swapped) {

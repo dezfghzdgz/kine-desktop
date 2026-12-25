@@ -349,6 +349,12 @@ export type Settings = {
   aiSubsAnim: import('./subtitles').SubAnim;
   /** Styl AI sestřihu (předvolba: profi, TikTok, filmový, meme, klidný) - shared/aiEffects. */
   aiStyle: import('./aiEffects').AiStyle;
+  /** Co z AI sestřihu vzejde: jedno video, nebo několik krátkých na výšku; jak se obraz vejde na výšku. */
+  aiOutput: 'one' | 'shorts';
+  aiShortsFrame: import('./aiShorts').ShortsFrame;
+  /** AI si pamatuje, jak hráč stříhá (shared/aiTaste.ts); vypnuté = neučí se a nic se nepoužije. */
+  aiLearn: boolean;
+  aiTaste: import('./aiTaste').AiTaste | null;
   /** Vlastní knihovna hudby do sestřihů: naposledy vybrané soubory (jen cesta a název, nic se nekopíruje). */
   aiMusicLibrary: { file: string; name: string; durationSeconds: number | null }[];
   /** Rozdělaný AI sestřih (uloží se, když hráči dojde kredit nebo okno zavře) - při dalším otevření se návrh vrátí. */
@@ -482,6 +488,8 @@ export type Clip = {
   markers?: { time: number; label: string }[];
   /** Co hra během klipu sama nahlásila (zabití, gól...) - přesné časy pro AI sestřih. */
   events?: import('./aiEvents').ClipEvent[];
+  /** Co hra během klipu napsala do obrazu (přečte se jednou, při prvním AI sestřihu) - shared/screenText.ts. */
+  screen?: import('./screenText').ScreenRead & { v: number };
   /** V obraze klipu už jsou vypálené titulky (AI sestřih je přes ně nepálí podruhé). */
   subsBurned?: boolean;
   /**

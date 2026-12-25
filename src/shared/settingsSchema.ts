@@ -1,3 +1,4 @@
+import { sanitizeTaste } from './aiTaste';
 import { DEFAULT_SUB_STYLE, sanitizeSubStyle, subAnimOf } from './subtitles';
 import { SPEECH_LANGUAGES } from './speech';
 import { aiInstructionsOf, aiTargetOf } from './aiEdit';
@@ -123,6 +124,10 @@ export const DEFAULT_SETTINGS: Settings = {
   aiSubtitles: true,
   aiSubsAnim: 'pop',
   aiStyle: 'auto',
+  aiOutput: 'one',
+  aiShortsFrame: 'blur',
+  aiLearn: true,
+  aiTaste: null,
   aiMusicLibrary: [],
   aiDraft: null,
   uiMode: 'simple',
@@ -388,6 +393,10 @@ export function sanitizeSettings(input: unknown): Settings {
     aiTargetSeconds: aiTargetOf(raw.aiTargetSeconds ?? d.aiTargetSeconds),
     aiSubtitles: bool(raw.aiSubtitles, d.aiSubtitles),
     aiStyle: aiStyleOf(raw.aiStyle),
+    aiOutput: raw.aiOutput === 'shorts' ? 'shorts' : 'one',
+    aiShortsFrame: raw.aiShortsFrame === 'center' ? 'center' : 'blur',
+    aiLearn: bool(raw.aiLearn, d.aiLearn),
+    aiTaste: sanitizeTaste(raw.aiTaste),
     aiSubsAnim: subAnimOf(raw.aiSubsAnim),
     aiMusicLibrary: musicLibraryOf(raw.aiMusicLibrary),
     aiDraft: aiDraftOf(raw.aiDraft),

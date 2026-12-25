@@ -121,13 +121,17 @@ import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/
 import { decodeAudioMono, decodeGrayFrames, exportSocial, extractFrame, finalMix, renderSfx, makeGif, makeThumbnail, mergeClips, renderCard, renderFreeze, trimClip } from './edit';
 import { dressMontage, hitsOnBeats, montageCuts } from '../shared/aiMontage';
 import { AI_MUSIC_EXTENSIONS, CLOUD_SOUND_TYPES, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitToBeats, musicSummary, sanitizeAiMusic, type AiMusic, type MusicInfo } from '../shared/aiMusic';
-import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
+import { ffmpegHasFilter, ffmpegPath, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
+import { keysFrom } from '../shared/grade';
+import { learnTaste, applyTaste, tasteText } from '../shared/aiTaste';
+import { localShorts, shortsBrief, shortsCount, tidyShorts } from '../shared/aiShorts';
+import { bannersText, goodEvent, readScreen, screenRanges, type ScreenFrame, type ScreenRead } from '../shared/screenText';
 import { EVENTS_KEEP_MS, bigEvent, clipEvents, eventLabel, eventsText, shiftEvents, withEvents, type ClipEvent, type GameMoment } from '../shared/aiEvents';
 import { AiDraftStore } from './aiDrafts';
 import { calmEffects, keepSpeech, speechCost, spokenLines } from '../shared/aiSpeech';
 import { SubtitleStore } from './subtitleStore';
-import { AI_FRAME_SHARP_SIDE, AI_SHARP_BUDGET, AI_SHARP_MAX_CHARS, mergeFrames, sharpFrameTimes, dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, aiReviseBrief, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, planFromAi, applySubFixes, type AiNeed, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
+import { AI_FRAME_SHARP_SIDE, AI_SHARP_BUDGET, AI_SHARP_MAX_CHARS, mergeFrames, sharpFrameTimes, dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, AI_MAX_INSTRUCTIONS, AI_TARGET_MAX, aiReviseBrief, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, planFromAi, applySubFixes, type AiNeed, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, aiEndpoints, aiJudgePrompt, aiModelsFrom, aiModelsHeaders, aiProviderAnswer, aiProviderOf, aiProviderRequest, aiWatchPrompt, sanitizeAiRef, type AiModelInfo, type AiPart, type AiProviderId, type AiRef, type AiThinking } from '../shared/aiProviders';
 import { AI_XFADE, cutSegments, cutTimeOut, lookForRange, shiftCutStart, aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx, soloTransition, xfadeSeconds, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart, SFX_SOURCES, AI_SFX, AI_INSERT_EXTENSIONS, type AiSfx, type AiSceneFx, type AiLook } from '../shared/aiEffects';
@@ -229,6 +233,9 @@ type TrimIpcRequest = {
   volume?: number;
   fadeIn?: boolean;
   fadeOut?: boolean;
+  /** Vyčistit zvuk: ubrat šum / srovnat hlasitost. */
+  denoise?: boolean;
+  leveling?: boolean;
   /** Efekty z karty Efekty (vzhled, najetí, údery v čase klipu). */
   look?: unknown;
   /** Titulky k vypálení (dokument z editoru titulků); null / nic = bez titulků. */
@@ -240,7 +247,7 @@ type TrimIpcRequest = {
    * jako soubor vybraný dialogem (clips:pickOverlayImage). Poloha a šířka jsou
    * zlomky výsledného obrazu, časy v sekundách výsledku (editPlan.OverlayItem).
    */
-  overlays?: { kind: 'text' | 'image' | 'gif'; png?: Uint8Array | ArrayBuffer; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null }[] | null;
+  overlays?: { kind: 'text' | 'image' | 'gif' | 'hide'; /** Skrytí místa: jak a výška (podíl obrazu). */ hide?: 'blur' | 'pixel' | 'black'; h?: number; png?: Uint8Array | ArrayBuffer; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null }[] | null;
 };
 /** Export na sítě z okna (přehrávač): kam, výřez, úsek, vodoznak a závěrečná karta jako PNG (nakreslí okno). */
 type SocialExportIpcRequest = {
@@ -461,6 +468,10 @@ function kineErrorCode(e: KineApiError): string {
   if (e.status === 429 || e.status === 503) return 'ai-busy';
   return String(e.status);
 }
+
+/** Čtení nápisů z obrazu: verze výsledku uloženého u klipu a nejdelší čas na jeden klip. */
+const SCREEN_VERSION = 1;
+const SCREEN_BUDGET_MS = 90_000;
 
 class KineApp {
   settings!: SettingsStore;
@@ -1371,6 +1382,7 @@ class KineApp {
       this.sessionId = randomUUID();
       // Web Kine v okně během hry spí (nehraje video, nežere procesor ani síť).
       this.sleepKineView(true);
+      if (this.settingsWindow && !this.settingsWindow.isDestroyed() && !this.settingsWindow.isFocused()) this.capture.setPreview(null);
       if (s.detection === 'games' && !this.paused) {
         await this.capture.start().catch(() => undefined);
         announce(game);
@@ -2645,7 +2657,10 @@ class KineApp {
     const cached = this.momentsCache.get(clip.id);
     if (cached && cached.size === clip.sizeBytes) return cached.moments;
     // Co nahlásila sama hra, má přednost před tím, co se dá jen uhodnout ze zvuku.
-    const { moments, events } = withEvents(await this.measureMoments(clip), clip.events, clip.durationSeconds);
+    // Hra, která nic nehlásí: přečte se, co sama napsala do obrazu (ELIMINATED, Victory Royale, Hole in one...).
+    const measured = await this.measureMoments(clip);
+    const seen = clip.events?.length ? null : await this.readClipScreen(clip, measured);
+    const { moments, events } = withEvents(measured, clip.events?.length ? clip.events : seen?.events, clip.durationSeconds);
     if (moments) {
       this.momentsCache.set(clip.id, { size: clip.sizeBytes, moments, events });
       if (this.momentsCache.size > 200) this.momentsCache.delete(this.momentsCache.keys().next().value as string);
@@ -2653,6 +2668,45 @@ class KineApp {
     if (events.length > 0) log(`AI sestřih: ${basename(clip.file)} - hra nahlásila ${events.length} událostí`);
     return moments;
   }
+  /**
+   * Nápisy z obrazu klipu (screenWorker.ts, ve vlastním procesu s nízkou prioritou). Výsledek se uloží ke
+   * klipu, takže se každý čte jen jednou. Když to nejde (starý procesor, chyba), sestřih jede dál bez nich.
+   */
+  private async readClipScreen(clip: Clip, measured: AudioMoments | null): Promise<ScreenRead | null> {
+    if (clip.screen?.v === SCREEN_VERSION) return clip.screen;
+    if (this.screenBroken || !(clip.durationSeconds > 0) || !clip.width || !clip.height) return null;
+    const started = Date.now();
+    this.broadcast('ai:progress', { stage: 'screen', index: 1, total: 1 });
+    try {
+      const child = utilityProcess.fork(join(__dirname, 'screenWorker.js'), [], { serviceName: 'Kine screen text', stdio: 'ignore' });
+      const frames = await new Promise<ScreenFrame[]>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout')), SCREEN_BUDGET_MS + 30_000);
+        child.on('message', (m: { frames?: ScreenFrame[]; error?: string }) => {
+          clearTimeout(timer);
+          if (m.frames) resolve(m.frames);
+          else reject(new Error(m.error ?? '?'));
+        });
+        child.once('exit', (code) => {
+          clearTimeout(timer);
+          reject(new Error(`konec ${code}`));
+        });
+        child.postMessage({ ffmpeg: ffmpegPath(), file: clip.file, ocrDir: join(__dirname, '..', 'ocr'), width: clip.width, height: clip.height, ranges: screenRanges(clip.durationSeconds, measured?.peaks ?? []), budgetMs: SCREEN_BUDGET_MS });
+      }).finally(() => child.kill());
+      const read = { v: SCREEN_VERSION, ...readScreen(frames) };
+      this.library.update(clip.id, { screen: read });
+      log(`AI sestřih: nápisy v obraze ${basename(clip.file)} - ${read.events.length} událostí, ${read.banners.length} velkých nápisů (${frames.length} snímků za ${((Date.now() - started) / 1000).toFixed(1)} s)`);
+      return read;
+    } catch (e) {
+      // Bez toho sestřih jede dál; po druhé chybě se to do restartu appky nezkouší (ať nezdržuje).
+      this.screenFailures += 1;
+      if (this.screenFailures >= 2) this.screenBroken = true;
+      log(`AI sestřih: nápisy v obraze se nepřečetly (${(e as Error).message})`);
+      return null;
+    }
+  }
+  private screenFailures = 0;
+  private screenBroken = false;
+
   private async measureMoments(clip: Clip): Promise<AudioMoments | null> {
     try {
       // Údery se hledají ve zvuku HRY, když ho klip má zvlášť - ve smíchané stopě je za úder každá slabika hovoru.
@@ -3585,6 +3639,11 @@ class KineApp {
       this.sleepKineView(true);
       this.capture.setPreview(null);
     });
+    // Hraje se a hráč je v jiném okně: náhled nikdo nesleduje a jen bere výkon. Klik do okna ho zase pustí.
+    win.on('blur', () => {
+      if (this.games.current()) this.capture.setPreview(null);
+    });
+    win.on('focus', () => this.capture.setPreview(this.previewWant));
     win.on('hide', () => {
       this.sleepKineView(true);
       this.capture.setPreview(null);
@@ -4308,8 +4367,12 @@ class KineApp {
       // Řeč se jmény mluvčích a zvuky (smích, křik, střelba) věcně popsané - vtipná hláška z titulků by AI mátla.
       // Přesné okamžiky ze zvuku (údery, ticho) - AI čas jen odhaduje, počítač ho změří.
       const audio = momentsLine(await this.aiMoments(c), c.durationSeconds)?.text;
-      const events = eventsText(this.momentsCache.get(c.id)?.events ?? []);
-      infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc), ...(doc?.summary ? { summary: doc.summary } : {}), ...(audio ? { audio } : {}), ...(events ? { events } : {}), ...(c.events?.length ? { happened: this.momentsCache.get(c.id)?.events ?? c.events } : {}) });
+      const own = (c.events?.length ?? 0) > 0;
+      const screen = own ? null : this.library.get(c.id)?.screen ?? null;
+      const placed = this.momentsCache.get(c.id)?.events ?? c.events ?? [];
+      const events = eventsText(placed, !own);
+      const banners = bannersText(screen?.banners ?? []);
+      infos.push({ id: c.id, title: c.title, game: c.game ?? null, durationSeconds: c.durationSeconds, lines: aiLinesFromDoc(doc), ...(doc?.summary ? { summary: doc.summary } : {}), ...(audio ? { audio } : {}), ...(events ? { events } : {}), ...(banners ? { screen: banners } : {}), ...(placed.some(goodEvent) ? { happened: placed.filter(goodEvent) } : {}) });
     }
     // Klipy, které se časově překrývají (dva stisky krátce po sobě): AI se to řekne, ať chvíli nepoužije dvakrát.
     const notes = overlapNotes(this.aiSpans(infos.map((c) => c.id)));
@@ -4501,7 +4564,9 @@ class KineApp {
     const s = this.settings.get();
     // Hudba (vlastní soubor hráče): rozbor rytmu v počítači dřív, než se cokoli pošle - ať chyba se souborem přijde hned.
     const music = sanitizeAiMusic(o.music);
-    const musicInfo = music ? await this.aiMusicInfo(music, aiTargetOf(s.aiTargetSeconds)) : null;
+    // Několik krátkých videí místo jednoho: hudba (když je) hraje v každém od začátku, na doby se nestříhá.
+    const shorts = s.aiOutput === 'shorts';
+    const musicInfo = music && !shorts ? await this.aiMusicInfo(music, aiTargetOf(s.aiTargetSeconds)) : null;
     const pro = s.aiProvider === 'kinePro';
     const own = s.aiProvider === 'own';
     if ((pro || s.aiProvider === 'kine') && !this.auth.current()) throw new Error('ai-kine-login');
@@ -4517,18 +4582,24 @@ class KineApp {
       if (watcher) this.aiProAbort = null;
     }
     // S hudbou je video dlouhé jako úsek písničky (nejvýš zvolená délka).
-    const target = musicInfo ? Math.max(5, Math.round(musicInfo.durationSeconds)) : aiTargetOf(s.aiTargetSeconds);
+    const count = shortsCount(infos.reduce((n, c) => n + c.durationSeconds, 0), infos.length);
+    const target = shorts ? Math.min(AI_TARGET_MAX, count * 30) : musicInfo ? Math.max(5, Math.round(musicInfo.durationSeconds)) : aiTargetOf(s.aiTargetSeconds);
     const musicText = musicInfo ? musicSummary(musicInfo, musicInfo.durationSeconds) : '';
     // "Upravit s AI": současný plán + co změnit jde AI jako přání (viz aiReviseBrief) - jinak beze změny.
     const rev = o.revise && typeof o.revise === 'object' ? (o.revise as { note?: unknown; cuts?: unknown }) : null;
     const revCuts = rev && Array.isArray(rev.cuts) ? (rev.cuts as { clip: string; start: number; end: number }[]).filter((c) => c && typeof c.clip === 'string' && Number.isFinite(c.start) && Number.isFinite(c.end) && ids.includes(c.clip)).slice(0, 80) : [];
     const revising = !!rev && typeof rev.note === 'string' && rev.note.trim() !== '' && revCuts.length > 0;
-    const instructions = revising ? aiReviseBrief(s.aiInstructions, revCuts, infos.map((c) => c.id), String(rev!.note)) : aiInstructionsOf(s.aiInstructions);
+    const wish = revising ? aiReviseBrief(s.aiInstructions, revCuts, infos.map((c) => c.id), String(rev!.note)) : aiInstructionsOf(s.aiInstructions);
+    const instructions = shorts ? shortsBrief(count, wish) : wish;
+    // Jak hráč stříhá (naučeno z hotových videí) - AI to dostane za přáním, přání má přednost.
+    const taste = s.aiLearn && !revising ? s.aiTaste : null;
+    const habits = tasteText(taste);
+    if (habits) log(`AI sestřih: podle zvyklostí hráče z ${taste!.n} videí`);
     if (revising) log(`AI sestřih: úprava hotového plánu (${revCuts.length} střihů) podle přání hráče`);
     const title = this.aiDefaultTitle(infos);
     const clips = infos.map((c) => ({ id: c.id, title: c.title, durationSeconds: c.durationSeconds }));
     // Po plánu (od kohokoli): střihy přesně na doby, drop zvýraznit, hudbu uložit k plánu.
-    const montage = aiStyleOf(s.aiStyle) === 'montage';
+    const montage = aiStyleOf(s.aiStyle) === 'montage' && !shorts;
     const duration = (id: string) => infos.find((c) => c.id === id)?.durationSeconds ?? 0;
     const peaksOf = new Map(infos.map((c) => [c.id, this.momentsCache.get(c.id)?.moments.peaks ?? []]));
     // Co do videa chybí: řekla AI, nebo to pozná appka sama (montáž bez hudby není montáž).
@@ -4546,9 +4617,13 @@ class KineApp {
     const keepInserts = (plan: AiPlan): AiPlan =>
       !revising ? plan : { ...plan, cuts: plan.cuts.map((c) => { const old = (revCuts as AiPlan['cuts']).find((r) => r.insert && r.clip === c.clip && r.start < c.end && r.end > c.start); return old && !c.insert ? { ...c, insert: old.insert } : c; }) };
     const finish = (raw: AiPlan): AiPlan => {
+      if (shorts) {
+        const tidy = tidyShorts(keepInserts({ ...raw, cuts: dedupeCuts(raw.cuts, this.aiSpans(infos.map((c) => c.id))) }), infos, s.aiShortsFrame);
+        return { ...tidy, ...(music ? { music } : {}), cuts: tidy.cuts.map(({ loose: _l, ...cut }) => snapFxToMoments(snapFxToEvents(cut, this.subs.get(cut.clip)?.events ?? []), peaksOf.get(cut.clip) ?? [])) };
+      }
       const plan = keepInserts(withNeeds(shape(raw), raw));
       // Montáž jen na přání: v jiném stylu (a bez zadání hráče) z ní do videa nic neprosákne.
-      const calm = montage || revising || instructions ? plan.cuts : calmEffects(plan.cuts, aiStyleOf(s.aiStyle));
+      const calm = montage || revising || wish ? plan.cuts : calmEffects(plan.cuts, aiStyleOf(s.aiStyle));
       return { ...plan, cuts: calm.map(({ loose: _loose, ...cut }) => cut) };
     };
     const linesOf = (id: string) => infos.find((c) => c.id === id)?.lines ?? [];
@@ -4594,7 +4669,7 @@ class KineApp {
       }
       this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
       let answer: { plan: unknown } | null = null;
-      const ask = (useFrames: typeof frames, fast = false) => this.kineApi.aiEdit({ ...(fast ? { fast: true } : {}), language: s.lang, targetSeconds: target, instructions, style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, lines: [...[c.events, c.audio].filter((x): x is string => !!x).map((text) => ({ t0: 0, t1: c.durationSeconds, who: 'audio', text })), ...c.lines], frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
+      const ask = (useFrames: typeof frames, fast = false) => this.kineApi.aiEdit({ ...(fast ? { fast: true } : {}), language: s.lang, targetSeconds: target, instructions: [instructions, habits].filter(Boolean).join('\n\n').slice(0, AI_MAX_INSTRUCTIONS), style: aiStyleOf(s.aiStyle), ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, lines: [...[c.events, c.screen, c.audio].filter((x): x is string => !!x).map((text) => ({ t0: 0, t1: c.durationSeconds, who: 'audio', text })), ...c.lines], frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
       for (let attempt = 0; attempt < 2 && !answer; attempt++) {
         try {
           // Druhý pokus (AI nestihla / neodpověděla): s polovinou snímků - kratší zadání stihne dřív.
@@ -4630,9 +4705,11 @@ class KineApp {
           return { plan: { title, description: '', hashtags: [], cuts, source: 'local', music: { ...music, bpm: musicInfo.bpm, drop: musicInfo.drops[0] ?? null } }, clips };
         }
       }
-      return { plan: finish(localPlan(infos, target, title)), clips };
+      if (shorts) return { plan: finish(localShorts(infos, count, title, (id) => peaksOf.get(id) ?? [])), clips };
+      const plain = localPlan(infos, target, title);
+      return { plan: finish({ ...plain, cuts: applyTaste(plain.cuts, taste, duration) }), clips };
     }
-    const plan = await this.aiOwnPlan(infos, ownMain, { target, instructions, watched: !!ownWatch, music: musicText });
+    const plan = await this.aiOwnPlan(infos, ownMain, { target, instructions, watched: !!ownWatch, music: musicText, habits });
     if (!plan.title) plan.title = title;
     return { plan: finish(plan), clips };
   }
@@ -4865,7 +4942,7 @@ class KineApp {
    * když neodpoví nebo nesmyslně, záloha. S druhým názorem napíšou plán dvě AI naráz a hlavní
    * z obou vybere / složí lepší (když rozhodnutí nevyjde, platí plán hlavní AI).
    */
-  private async aiOwnPlan(infos: AiClipInfo[], main: AiRef, o: { target: number; instructions: string; watched: boolean; music?: string }): Promise<AiPlan> {
+  private async aiOwnPlan(infos: AiClipInfo[], main: AiRef, o: { target: number; instructions: string; watched: boolean; music?: string; habits?: string }): Promise<AiPlan> {
     const s = this.settings.get();
     const fallback = this.aiOwnRef('fallback');
     const second = this.aiOwnRef('second');
@@ -4878,8 +4955,8 @@ class KineApp {
       frames = await this.aiFrames(infos, AI_FRAME_BUDGET);
     }
     const style = aiStyleOf(s.aiStyle);
-    const withFrames = aiOwnPrompt(infos, o.target, language, o.instructions, frames, style, o.music ?? '');
-    const textOnly = aiOwnPrompt(infos, o.target, language, o.instructions, [], style, o.music ?? '');
+    const withFrames = aiOwnPrompt(infos, o.target, language, o.instructions, frames, style, o.music ?? '', o.habits ?? '');
+    const textOnly = aiOwnPrompt(infos, o.target, language, o.instructions, [], style, o.music ?? '', o.habits ?? '');
     const promptFor = (ref: AiRef) => (AI_PROVIDERS[ref.provider].images && withFrames.frames > 0 ? withFrames : textOnly);
     const ask = async (ref: AiRef): Promise<AiPlan> => {
       const prompt = promptFor(ref);
@@ -5146,9 +5223,44 @@ class KineApp {
     }
   }
 
+  /** Krátká videa na výšku: každý střih plánu = samostatný klip. */
+  async aiRenderShorts(planRaw: unknown, opts: unknown): Promise<Clip[]> {
+    const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
+    const plan = sanitizeAiPlan(planRaw, known, 'local');
+    if (!plan || !plan.shorts) throw new Error('ai-empty-plan');
+    const source = (planRaw as AiPlan).source;
+    const made: Clip[] = [];
+    const n = plan.cuts.length;
+    for (let i = 0; i < n; i++) {
+      const { cuts, needs: _needs, ...rest } = plan;
+      const title = cuts[i].note.trim().slice(0, 100) || `${plan.title.trim() || (this.library.get(cuts[i].clip)?.title ?? '')} ${i + 1}`.trim();
+      try {
+        made.push(await this.aiRender({ ...rest, source, title, cuts: [cuts[i]] }, { ...(opts && typeof opts === 'object' ? opts : {}), planAi: null, span: { from: (i / n) * 100, to: ((i + 1) / n) * 100 } }));
+      } catch (e) {
+        // Jedno nepovedené video nezahodí ta hotová.
+        if (made.length === 0 && i === n - 1) throw e;
+        log(`AI sestřih: krátké video ${i + 1} z ${n} se nepovedlo (${(e as Error).message})`);
+      }
+    }
+    if (made.length === 0) throw new Error('ai-empty-plan');
+    this.learnAiTaste(opts, planRaw);
+    return made;
+  }
+
+  /** Zapamatovat si, jak hráč návrh upravil (shared/aiTaste.ts). Úprava téhož videa podruhé se nepočítá. */
+  private learnAiTaste(opts: unknown, planRaw: unknown): void {
+    const s = this.settings.get();
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { planAi?: unknown; subtitles?: unknown; again?: unknown };
+    if (!s.aiLearn || o.again === true) return;
+    const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
+    const plan = sanitizeAiPlan(planRaw, known, 'local');
+    if (!plan) return;
+    this.settings.update({ aiTaste: learnTaste(s.aiTaste, o.planAi ? sanitizeAiPlan(o.planAi, known, 'local') : null, plan, { subtitles: o.subtitles !== false }) });
+  }
+
   /** Plán (od AI nebo upravený hráčem) vystříhá a spojí do nového klipu. Všechno v počítači. */
   async aiRender(planRaw: unknown, opts: unknown): Promise<Clip> {
-    const o = (opts && typeof opts === 'object' ? opts : {}) as { subtitles?: unknown; watermark?: unknown; planAi?: unknown; sceneArt?: unknown };
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { subtitles?: unknown; watermark?: unknown; planAi?: unknown; sceneArt?: unknown; span?: { from: number; to: number } };
     const known = this.library.list().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
     const sourceRaw = (planRaw as { source?: unknown } | null)?.source;
     const source = sourceRaw === 'kine' || sourceRaw === 'kinePro' || sourceRaw === 'own' ? sourceRaw : 'local';
@@ -5170,7 +5282,15 @@ class KineApp {
     for (let n = 2; existsSync(out); n++) out = join(dir, `${stem} ${n}.mp4`);
     const tmp = join(app.getPath('temp'), `kine-ai-${randomUUID()}`);
     mkdirSync(tmp, { recursive: true });
-    const progress = (percent: number) => this.broadcast('clips:trimProgress', { id: 'ai', percent: Math.max(0, Math.min(100, Math.round(percent))) });
+    // Víc krátkých videí za sebou: každé má svůj kus ukazatele průběhu.
+    const span = o.span ?? { from: 0, to: 100 };
+    const progress = (percent: number) => this.broadcast('clips:trimProgress', { id: 'ai', percent: Math.round(span.from + (Math.max(0, Math.min(100, percent)) / 100) * (span.to - span.from)) });
+    /** Krátké video na výšku: rozměr obrazu po oříznutí (jako editPlan.trimArgs). */
+    const frameOf = (clip: Clip) => {
+      const w = clip.width || 1920;
+      const h = clip.height || 1080;
+      return plan.shorts ? { w: Math.max(2, Math.floor(Math.min(w, (h * 9) / 16) / 2) * 2), h } : { w, h };
+    };
     // Verze zdarma: malý vodoznak Kine v rohu (obrázek nakreslí okno; kdyby ho neposlalo, vezme se ikona appky).
     let watermark: { file: string; width: number; height: number } | null = null;
     if (!this.hasClipsPlus()) {
@@ -5185,7 +5305,7 @@ class KineApp {
     }
     const watermarkFor = (clip: Clip): OverlayItem[] => {
       if (!watermark) return [];
-      const box = aiWatermarkBox({ width: clip.width ?? 0, height: clip.height ?? 0 }, watermark);
+      const box = aiWatermarkBox({ width: clip.width ? frameOf(clip).w : 0, height: clip.height ?? 0 }, watermark);
       return normalizeOverlays([{ kind: 'image', file: watermark.file, cx: box.cx, cy: box.cy, w: box.w, from: null, to: null }]);
     };
     // Obrázky efektů ve scéně (kroužek, šipka, emoji...) nakreslí okno - tady se jen zkontrolují a uloží.
@@ -5239,7 +5359,7 @@ class KineApp {
           delete cut.ramp;
         }
         const speed = fx.speed ?? 1;
-        const frame = { w: clip.width || 1920, h: clip.height || 1080 };
+        const frame = frameOf(clip);
         // Černá obrazovka s nápisem před střihem (kapitola, "o 3 hodiny později").
         if (fx.card) {
           const target = join(tmp, `cut-${partNo}.mp4`);
@@ -5336,6 +5456,7 @@ class KineApp {
                 videoMbps: s.videoMbps,
                 audio: 'mix',
                 audioTracks: clip.audioTracks,
+                vertical: plan.shorts,
                 speed,
                 segments,
                 look: Object.values(look).some((v) => v !== undefined) ? look : null,
@@ -5513,6 +5634,8 @@ class KineApp {
       volume: Number.isFinite(Number(opts.volume)) ? Math.max(0, Math.min(2, Number(opts.volume))) : 1,
       fadeIn: opts.fadeIn === true,
       fadeOut: opts.fadeOut === true,
+      denoise: opts.denoise === true,
+      leveling: opts.leveling === true,
       overlay: null as { file: string; position: TextPosition } | null,
       overlays: [] as OverlayItem[],
       // Kamera zvlášť a obraz v obraze se do upraveného klipu zapečou (tak, jak leží v přehrávači).
@@ -5526,8 +5649,8 @@ class KineApp {
     if (vertical && opts.mode === 'replace') opts = { ...opts, mode: 'new' };
     if (options.end - options.start < 0.2) throw new Error('too-short');
     // Efekty: stejný motor jako AI sestřih. Údery přijdou v čase klipu - zůstanou jen ty ve výběru.
-    const { hits, zoom, push, filter, bars, blur } = sanitizeCutFx(opts.look);
-    const look = lookForRange({ start: options.start, end: options.end, speed, zoom, push, filter, bars, blur, hits: hits?.filter((x) => x.at >= options.start && x.at < options.end).map((x) => ({ ...x, at: x.at - options.start })) }, options);
+    const { hits, zoom, push, filter, bars, blur, grade, keys } = sanitizeCutFx(opts.look);
+    const look = lookForRange({ start: options.start, end: options.end, speed, zoom, push, filter, bars, blur, grade, keys: keysFrom(keys, options.start), hits: hits?.filter((x) => x.at >= options.start && x.at < options.end).map((x) => ({ ...x, at: x.at - options.start })) }, options);
     if (Object.values(look).some((v) => v !== undefined)) options.look = look;
     const thumbsDir = join(app.getPath('userData'), 'thumbs');
     // Momenty nahrávky se posunou na nový začátek (a přepočtou rychlostí); ty mimo výběr zmizí.
@@ -5561,6 +5684,8 @@ class KineApp {
         writeFileSync(file, png);
         tempFiles.push(file);
         prepared.push({ kind: 'image', file, cx: item.cx, cy: item.cy, w: item.w, from: item.from ?? null, to: item.to ?? null });
+      } else if (item.kind === 'hide') {
+        prepared.push({ kind: 'hide', file: '', hide: item.hide, h: item.h, cx: item.cx, cy: item.cy, w: item.w, from: item.from ?? null, to: item.to ?? null });
       } else if (typeof item.file === 'string' && this.overlayFiles.has(item.file) && existsSync(item.file)) {
         prepared.push({ kind: item.kind === 'gif' ? 'gif' : 'image', file: item.file, cx: item.cx, cy: item.cy, w: item.w, from: item.from ?? null, to: item.to ?? null });
       }
@@ -6623,7 +6748,12 @@ class KineApp {
     // AI sestřih: plán střihů z přepisu (bez AI / vlastní AI), render v počítači.
     ipc.handle('ai:plan', (_e, ids: unknown, opts: unknown) => this.aiPlan(Array.isArray(ids) ? ids.map(String) : [], opts));
     ipc.handle('ai:preview', (_e, ids: unknown) => this.aiPreview(Array.isArray(ids) ? ids.map(String) : []));
-    ipc.handle('ai:render', (_e, plan: unknown, opts: unknown) => this.aiRender(plan, opts));
+    ipc.handle('ai:render', async (_e, plan: unknown, opts: unknown) => {
+      const clip = await this.aiRender(plan, opts);
+      this.learnAiTaste(opts, plan);
+      return clip;
+    });
+    ipc.handle('ai:renderShorts', (_e, plan: unknown, opts: unknown) => this.aiRenderShorts(plan, opts));
     ipc.handle('ai:pickMusic', () => this.aiPickMusic());
     ipc.handle('ai:cloudMusicList', () => this.aiCloudMusicList());
     ipc.handle('ai:cloudMusicUpload', (_e, file: unknown) => this.aiCloudMusicUpload(file));

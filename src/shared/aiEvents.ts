@@ -55,10 +55,10 @@ export function withEvents(moments: AudioMoments | null, events: readonly ClipEv
 }
 
 /** Řádek pro AI; prázdné = hra nic nehlásila. */
-export function eventsText(events: readonly ClipEvent[]): string {
+export function eventsText(events: readonly ClipEvent[], read = false): string {
   if (events.length === 0) return '';
   // Server bere z řádku nejvýš 300 znaků: když je událostí moc, zůstanou ty velké a poslední.
-  const head = '(reported by the game itself, certain: ';
+  const head = read ? '(read from the messages the game showed on screen: ' : '(reported by the game itself, certain: ';
   const tail = '; build the cuts around these moments)';
   const list = [...events].sort((a, b) => Number(!!b.big) - Number(!!a.big) || b.t - a.t);
   const used: ClipEvent[] = [];

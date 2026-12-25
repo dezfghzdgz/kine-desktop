@@ -541,6 +541,45 @@ export async function runTestDriver(kine: {
         return on;
       })()`);
       await shot(win, 'settings-clips-effects');
+      // Barvy, kamera a zpět/znovu (0.41.0): posuvník hned mění náhled, Zpět ho vrátí, Znovu zase přidá.
+      const grade = await win.webContents.executeJavaScript(`(async () => {
+        const q = (sel) => document.querySelector('.player-box.editing ' + sel);
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const [colors, camera] = [...document.querySelectorAll('.player-box.editing .trim-more')];
+        colors.open = true;
+        await wait(50);
+        const more = () => [...document.querySelectorAll('.player-box.editing .trim-more')];
+        const set = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+        const rows = [...colors.querySelectorAll('input[type=range]')];
+        const before = q('.player-video').style.filter;
+        set(rows[0], '40');
+        await wait(700);
+        const on = q('.player-video').style.filter;
+        q('.trim-undo').click(); await wait(150);
+        const undone = q('.player-video').style.filter;
+        q('.trim-redo').click(); await wait(150);
+        const redone = q('.player-video').style.filter;
+        // Zpět / Znovu karty překreslí - vzít je znovu.
+        const cam = more()[1];
+        cam.open = true;
+        await wait(50);
+        set(cam.querySelector('input[type=range]'), '250');
+        await wait(700);
+        cam.scrollIntoView({ block: 'nearest' });
+        return { sliders: rows.length, before, on, undone, redone, keys: cam.querySelectorAll('.chip').length, clip: q('.player-video').style.clipPath, zoom: q('.player-video').style.transform };
+      })()`);
+      await shot(win, 'settings-clips-grade');
+      const gradeOff = await win.webContents.executeJavaScript(`(async () => {
+        const [colors, camera] = [...document.querySelectorAll('.player-box.editing .trim-more')];
+        colors.querySelector('.grade-reset').click();
+        for (const b of [...camera.querySelectorAll('.chip button:last-child')]) b.click();
+        await new Promise((r) => setTimeout(r, 200));
+        const v = document.querySelector('.player-box.editing .player-video');
+        colors.open = false; camera.open = false;
+        return { filter: v.style.filter, transform: v.style.transform };
+      })()`);
+      result.grade = { ...grade, gradeOff };
+      result.gradeOk = grade.sliders === 10 && /url/.test(grade.on) && !/url/.test(grade.before) && !/url/.test(grade.undone) && /url/.test(grade.redone) && grade.keys >= 1 && /scale/.test(grade.zoom) && !/url/.test(gradeOff.filter) && !/scale/.test(gradeOff.transform);
       const clipFxOff = await win.webContents.executeJavaScript(`(async () => {
         const q = (sel) => document.querySelector('.player-box.editing ' + sel);
         q('.trim-effects .seg').click();
@@ -693,6 +732,11 @@ export async function runTestDriver(kine: {
         // Hledání GIFů (Giphy přes Kine, 0.13.0): tlačítko GIF otevře pole hledání, vlastní soubor a "Powered by GIPHY";
         // bez přihlášení (e2e) napíše stav - nic nespadne; zavření zase schová.
         await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.trim-add-gif'); if (b) b.click(); return !!b; })()`);
+        // Pole hledání musí být čitelné (dřív bílé písmo na bílém poli).
+        const field = await win.webContents.executeJavaScript(`(() => { const s = getComputedStyle(document.querySelector('.gif-query')); return { color: s.color, bg: s.backgroundColor }; })()`);
+        const lum = (c: string) => (c.match(/[\d.]+/g) ?? []).slice(0, 3).reduce((a, x) => a + Number(x), 0) / 3;
+        result.searchField = field;
+        result.searchFieldOk = lum(field.color) - lum(field.bg) > 120;
         let gifStatus = '';
         for (let i = 0; i < 25 && !gifStatus; i++) {
           await sleep(200);
@@ -1665,6 +1709,40 @@ export async function runTestDriver(kine: {
         const aiSelectionCleared = await win.webContents.executeJavaScript(`document.querySelectorAll('.clip.selected').length === 0 && !document.querySelector('.selection-bar .sel-ai')`);
         // Verze zdarma (zkouška běží bez účtu): okno předem řekne, že ve videu bude vodoznak.
         result.aiEditOk = result.aiEditOk && aiSelectionCleared && aiPlan.watermark === true;
+        // 0.41.0: nápisy v obraze (vlastní proces) a krátká videa na výšku - ruční střih, barvy, výroba.
+        const js = (code: string) => win.webContents.executeJavaScript(code);
+        const read = await (kine as any).readClipScreen({ ...kine.library.get(clip1.id), screen: undefined }, null);
+        const readAgain = kine.library.get(clip1.id)?.screen?.v;
+        const before = new Set(kine.library.list().map((c) => c.id));
+        for (const id of [clip1.id, clip2.id]) {
+          await js(`(() => { const p = document.querySelector('.clip[data-id="${id}"] .pick'); if (p) p.click(); return !!p; })()`);
+          await sleep(250);
+        }
+        await js(`(() => { const b = document.querySelector('.selection-bar .sel-ai-more'); if (b) b.click(); return !!b; })()`);
+        await sleep(500);
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-output-shorts'); if (b) b.click(); return !!b; })()`);
+        await sleep(300);
+        const shortsUi = await js(`(() => { const d = document.querySelector('.ai-dialog'); return { on: !!d?.querySelector('.ai-output-shorts.active'), frame: d?.querySelector('.ai-shorts-frame')?.value ?? '', learn: !!d?.querySelector('.ai-learn:checked') }; })()`);
+        await shot(win, 'settings-ai-shorts-options');
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-manual'); if (b) b.click(); return !!b; })()`);
+        await sleep(900);
+        const manual = await js(`(() => { const d = document.querySelector('.ai-dialog'); return { cuts: d?.querySelectorAll('.ai-cut').length ?? 0, button: d?.querySelector('.ai-render')?.textContent ?? '', total: d?.querySelector('.ai-total')?.textContent ?? '' }; })()`);
+        const inspector = await js(`(async () => { const c = document.querySelector('.ai-dialog .ai-tl .ai-tl-cut, .ai-dialog .ai-cut'); c?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); c?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); c?.click(); await new Promise((r) => setTimeout(r, 300)); const m = document.querySelector('.ai-dialog .ai-inspector .trim-more-palette'); if (!m) return null; m.open = true; const s = m.querySelectorAll('input[type=range]')[2]; s.value = '60'; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true })); await new Promise((r) => setTimeout(r, 300)); return { filter: document.querySelector('.ai-dialog .ai-preview-stage video')?.style.filter ?? '', dot: !!document.querySelector('.ai-dialog .ai-inspector'), title: !!document.querySelector('.ai-dialog .ai-short-title') }; })()`);
+        await sleep(300);
+        await shot(win, 'settings-ai-shorts-plan');
+        await js(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
+        for (let i = 0; i < 240 && !(await js(`!!document.querySelector('.ai-dialog .ai-done, .ai-dialog .ai-error:not(:empty)')`)); i++) await sleep(500);
+        const shortsList = await js(`document.querySelectorAll('.ai-dialog .ai-short-open').length`);
+        await shot(win, 'settings-ai-shorts-done');
+        const shortsMade = kine.library.list().filter((c) => !before.has(c.id)).map((c) => ({ w: c.width, h: c.height, s: c.durationSeconds, thumb: !!c.thumb }));
+        await js(`(() => { const b = [...document.querySelectorAll('.ai-dialog .ai-actions button')][0]; if (b) b.click(); return !!b; })()`);
+        await sleep(300);
+        result.shorts = { read, readAgain, shortsUi, manual, inspector, shortsList, shortsMade, taste: (kine as any).settings.get().aiTaste?.n ?? 0 };
+        result.screenReadOk = !!read && Array.isArray(read.events) && read.v === readAgain;
+        result.shortsOk = shortsUi.on && shortsUi.frame === 'blur' && shortsUi.learn && manual.cuts === 2 && /2/.test(manual.button) && !!inspector && /url/.test(inspector.filter) && inspector.title && shortsList === 2 && shortsMade.length === 2 &&
+          shortsMade.every((m) => (m.h ?? 0) > (m.w ?? 0) && m.s > 1 && m.thumb) && !(await js(`!!document.querySelector('.ai-dialog')`));
+        (kine as any).settings.update({ aiOutput: 'one', aiTaste: null });
+        for (const c of kine.library.list().filter((x) => !before.has(x.id))) { (kine as any).library.remove(c.id); (kine as any).library.purge(c.id); }
         // Po vyrobení videa se uložený návrh zahodí (práce je hotová).
         result.aiDraftOk = result.aiDraftOk && (kine as any).aiDrafts.list().length === 0;
       }
@@ -3777,7 +3855,7 @@ export async function runTestDriver(kine: {
         result.kineProOk =
           picked === 2 && sawWatching && !!planned && planned.cuts === 2 && /picked by Kine AI Pro/.test(planned.text ?? '') &&
           watches.length === 3 && okWatch(watches[0]) && okWatch(watches[1]) &&
-          !!sent && sent.clips === 2 && sent.frames === 0 && sent.instructions === 'jen nejlepsi momenty e2e' && sent.scene && sent.said && !sent.game &&
+          !!sent && sent.clips === 2 && sent.frames === 0 && sent.instructions.startsWith('jen nejlepsi momenty e2e') && sent.scene && sent.said && !sent.game &&
           !!docInfo && docInfo.engine === 4 && (docInfo.me || (!!process.env.KINE_TEST_SPEECH_MODELS && docInfo.said)) && !docInfo.game && docInfo.scenes === 1 &&
           after.aiProvider === 'kinePro' && after.aiProviderChosen === false &&
           opts.provider === 'kinePro' && opts.instructions === 'jen nejlepsi momenty e2e' && /3 of 60/.test(opts.pro) && opts.what && /Google Gemini/.test(opts.privacy) && opts.go &&
@@ -4058,7 +4136,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'viewMotionOk', 'gridReuseOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'clipFxOk', 'clipFxRenderOk', 'clipEventsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiDraftOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'viewMotionOk', 'gridReuseOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'clipFxOk', 'gradeOk', 'searchFieldOk', 'screenReadOk', 'shortsOk', 'clipFxRenderOk', 'clipEventsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiDraftOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

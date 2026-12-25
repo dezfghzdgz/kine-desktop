@@ -83,7 +83,9 @@ const kine = {
       audio?: 'mix' | 'none' | 'game' | 'mic' | 'chat' | 'game+mic' | 'game+chat' | 'mic+chat';
       speed?: number;
       look?: unknown;
-      overlays?: { kind: 'text' | 'image' | 'gif'; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null }[] | null;
+      denoise?: boolean;
+      leveling?: boolean;
+      overlays?: { kind: 'text' | 'image' | 'gif' | 'hide'; hide?: 'blur' | 'pixel' | 'black'; h?: number; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null }[] | null;
       text?: { png: Uint8Array; position: 'top' | 'center' | 'bottom' } | null;
       subtitles?: SubtitleDoc | null;
     }
@@ -107,7 +109,8 @@ const kine = {
   // AI sestřih: plán střihů z přepisu a jeho vyrenderování (průběh renderu jako onTrimProgress s id "ai").
   aiPlan: (ids: string[], opts: { skipSpeech?: boolean; music?: AiMusic | null; revise?: { note: string; cuts: unknown[] } }): Promise<{ plan: AiPlan; clips: { id: string; title: string; durationSeconds: number }[] }> => ipcRenderer.invoke('ai:plan', ids, opts),
   aiPreview: (ids: string[]): Promise<string> => ipcRenderer.invoke('ai:preview', ids),
-  aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array> }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
+  aiRender: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array>; again?: boolean }): Promise<Clip> => ipcRenderer.invoke('ai:render', plan, opts),
+  aiRenderShorts: (plan: AiPlan, opts: { subtitles: boolean; watermark?: Uint8Array | null; planAi?: AiPlan | null; sceneArt?: Record<string, Uint8Array>; again?: boolean }): Promise<Clip[]> => ipcRenderer.invoke('ai:renderShorts', plan, opts),
   aiPickMusic: (): Promise<{ file: string; name: string; durationSeconds: number | null } | null> => ipcRenderer.invoke('ai:pickMusic'),
   aiCloudMusicList: (): Promise<{ sounds: { id: string; name: string; sizeBytes: number; durationSeconds: number | null }[]; plus: boolean; loggedIn: boolean }> => ipcRenderer.invoke('ai:cloudMusicList'),
   aiCloudMusicUpload: (file: string): Promise<{ id: string; name: string; sizeBytes: number; durationSeconds: number | null }> => ipcRenderer.invoke('ai:cloudMusicUpload', file),

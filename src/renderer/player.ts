@@ -5,6 +5,7 @@ import { chapterTime, MARKER_LEAD_SECONDS } from '../shared/upload';
 import { clear, errorText, fileUrl, formatBytes, h, glide, glideRect } from './ui';
 import { followImage, playerAmbient, type PlayerAmbient } from './ambient';
 import { icon } from './icons';
+import { GradePreview, cameraControls, cameraCss, gradeControls } from './gradePanel';
 import { formatDuration } from '../shared/clipNaming';
 import { AI_FILTERS, AI_HIT_KINDS, AI_HITS_MAX, fxPreview, hitMotionAt, sanitizeCutFx, type AiCutFx } from '../shared/aiEffects';
 import { createSubsPane, type SubsApi } from './subtitlesPane';
@@ -47,6 +48,8 @@ export type TrimRequest = {
   volume?: number;
   fadeIn?: boolean;
   fadeOut?: boolean;
+  denoise?: boolean;
+  leveling?: boolean;
   /** Efekty (vzhled, najetí, údery v čase klipu); null = žádné. */
   look?: AiCutFx | null;
   /** Text přes video: PNG v rozměru výsledku (jen oblast textu) a kde leží. */
@@ -56,7 +59,7 @@ export type TrimRequest = {
   /** Titulky k vypálení do obrazu (dokument ze záložky Titulky); null = nevypalovat. */
   subtitles?: import('../shared/subtitles').SubtitleDoc | null;
 };
-export type OverlayRequest = { kind: 'text' | 'image' | 'gif'; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null };
+export type OverlayRequest = { kind: 'text' | 'image' | 'gif' | 'hide'; hide?: HideStyle; h?: number; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null };
 type TextPosition = 'top' | 'center' | 'bottom';
 type EditTab = 'format' | 'effects' | 'sound' | 'overlays' | 'subs';
 
@@ -66,9 +69,12 @@ type EditTab = 'format' | 'effects' | 'sound' | 'overlays' | 'subs';
  * stejné v náhledu i ve výsledku; výška podle poměru stran. `from` / `to`
  * = od kdy do kdy je vidět (s výsledku), null = celou dobu.
  */
+type HideStyle = 'blur' | 'pixel' | 'black';
 type OverlayItemUi = {
   id: string;
-  kind: 'text' | 'image' | 'gif';
+  kind: 'text' | 'image' | 'gif' | 'hide';
+  /** Skrytí místa v obraze (přezdívka, chat). */
+  hide?: HideStyle;
   text: string;
   textStyle: TextStyle;
   textSize: TextSize;
@@ -365,6 +371,9 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   let editVolume = 1;
   let fadeIn = false;
   let fadeOut = false;
+  /** Čištění zvuku: ubrat šum / srovnat hlasitost (slyšet až ve výsledku). */
+  let denoise = false;
+  let leveling = false;
   /** Která karta úprav je vidět (formát a rychlost / zvuk / překryvy). */
   let editTab: EditTab = 'format';
   /** Efekty z karty Efekty; `hits.at` = vteřina klipu (při uložení se přepočte na výběr). */
@@ -1309,6 +1318,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   const addTextBtn = h('button', { class: 'small quiet trim-add-text', onclick: () => addOverlay('text') }, icon('pencil', 13), t('trimAddText')) as HTMLButtonElement;
   const addImageBtn = h('button', { class: 'small quiet trim-add-image', onclick: () => void addImageOverlay('image') }, icon('image', 13), t('trimAddImage')) as HTMLButtonElement;
   const addGifBtn = h('button', { class: 'small quiet trim-add-gif', onclick: () => (edit?.gifSearch ? toggleGifPicker() : void addImageOverlay('gif')) }, icon('sparkle', 13), 'GIF') as HTMLButtonElement;
+  const addHideBtn = h('button', { class: 'small quiet trim-add-hide', title: t('trimHideHint'), onclick: () => addHide() }, icon('shield', 13), t('trimHide')) as HTMLButtonElement;
   const overlayChips = h('div', { class: 'row trim-ov-chips', style: 'gap:6px' });
   const overlayEditor = h('div', { class: 'trim-ov-editor hidden' });
   const overlayHint = h('p', { class: 'hint trim-ov-hint' }, t('trimOverlayHint'));
@@ -1400,7 +1410,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   const overlaysRow = h(
     'div',
     { class: 'trim-section trim-pane trim-overlays hidden' },
-    h('div', { class: 'row', style: 'gap:6px' }, addTextBtn, edit?.pickImage ? addImageBtn : null, edit?.pickImage || edit?.gifSearch ? addGifBtn : null, h('span', { class: 'faint trim-ov-count' })),
+    h('div', { class: 'row', style: 'gap:6px' }, addTextBtn, edit?.pickImage ? addImageBtn : null, edit?.pickImage || edit?.gifSearch ? addGifBtn : null, addHideBtn, h('span', { class: 'faint trim-ov-count' })),
     gifPicker,
     overlayChips,
     overlayEditor,
@@ -1418,17 +1428,25 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     speedRow,
     cameraRow
   );
+  const denoiseBox = h('input', { type: 'checkbox', class: 'trim-denoise', onchange: (e: Event) => { denoise = (e.target as HTMLInputElement).checked; refreshButtons(); } }) as HTMLInputElement;
+  const levelingBox = h('input', { type: 'checkbox', class: 'trim-leveling', onchange: (e: Event) => { leveling = (e.target as HTMLInputElement).checked; refreshButtons(); } }) as HTMLInputElement;
+  const cleanRow = h('div', { class: 'row trim-clean', style: 'gap:14px;flex-wrap:wrap', title: t('trimCleanHint') }, h('label', { class: 'check', style: 'align-items:center' }, denoiseBox, t('trimDenoise')), h('label', { class: 'check', style: 'align-items:center' }, levelingBox, t('trimLeveling')));
   // Zvuk: co v klipu zůstane, hlasitost, roztmívačka a zatmívačka.
-  const soundPane = h('div', { class: 'trim-section trim-pane trim-sound hidden' }, h('div', { class: 'row', style: 'gap:16px;align-items:center' }, audioLabel, muteLabel), volumeRow, fadeRow, h('p', { class: 'hint trim-sound-hint' }, t('trimSoundHint')));
+  const soundPane = h('div', { class: 'trim-section trim-pane trim-sound hidden' }, h('div', { class: 'row', style: 'gap:16px;align-items:center' }, audioLabel, muteLabel), volumeRow, fadeRow, cleanRow, h('p', { class: 'hint trim-sound-hint' }, t('trimSoundHint')));
   // Efekty: vzhled barev, najetí, filmové pruhy a údery přesně v místě, kde stojí ukazatel.
   const fxPane = h('div', { class: 'trim-section trim-pane trim-effects hidden' });
   const fxFlash = h('div', { class: 'player-fx-flash', 'aria-hidden': 'true' });
   const fxBars = h('div', { class: 'player-fx-bars hidden', 'aria-hidden': 'true' }, h('i'), h('i'));
-  video.after(fxBars, fxFlash);
+  const gradeView = new GradePreview();
+  video.after(gradeView.vignette, fxBars, fxFlash);
+  /** Posuvníky kamery (karta Efekty) - sledují ukazatel. */
+  let camera: ReturnType<typeof cameraControls> | null = null;
+  let colorsOpen = false;
+  let cameraOpen = false;
   const hasFx = () => Object.keys(sanitizeCutFx(clipFx)).length > 0;
-  function setClipFx(patch: Partial<AiCutFx>) {
+  function setClipFx(patch: Partial<AiCutFx>, redraw = true) {
     clipFx = sanitizeCutFx({ ...clipFx, ...patch });
-    drawFxPane();
+    if (redraw) drawFxPane();
     previewFx();
     refreshButtons();
   }
@@ -1442,10 +1460,17 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       return h('label', { class: 'check', style: 'align-items:center' }, input, label);
     };
     const hits = clipFx.hits ?? [];
+    const section = (label: string, ic: 'palette' | 'expand', on: boolean, open: boolean, toggle: (open: boolean) => void, ...body: HTMLElement[]) => {
+      const el = h('details', { class: `trim-more trim-more-${ic}`, open: open || undefined }, h('summary', {}, icon(ic, 13), label, on ? h('i', { class: 'trim-more-dot' }) : null), ...body) as HTMLDetailsElement;
+      el.addEventListener('toggle', () => toggle(el.open));
+      return el;
+    };
     fxPane.append(
       h('span', { class: 'faint trim-label' }, t('aiFxFilter')),
       h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' }, seg(!clipFx.filter, t('aiFxOff'), () => setClipFx({ filter: undefined })), ...AI_FILTERS.map((f) => seg(clipFx.filter === f, t(`aiFilter_${f}` as Key), () => setClipFx({ filter: f }), `trim-filter-${f}`))),
       h('div', { class: 'row', style: 'gap:14px;flex-wrap:wrap' }, check('push', t('aiFxPush')), check('bars', t('aiFxBars')), check('blur', t('aiFxBlur'))),
+      section(t('gradeTitle'), 'palette', !!clipFx.grade, colorsOpen, (o) => (colorsOpen = o), gradeControls(t, clipFx.grade, (g) => setClipFx({ grade: g ?? undefined }, false))),
+      section(t('cameraTitle'), 'expand', !!clipFx.keys, cameraOpen, (o) => (cameraOpen = o), h('p', { class: 'hint', style: 'margin:0' }, t('cameraHint')), (camera = cameraControls(t, clipFx.keys, () => video.currentTime || 0, (at) => { video.pause(); video.currentTime = at; }, (keys) => { video.pause(); setClipFx({ keys: keys ?? undefined }, false); }, formatTime)).el),
       h('span', { class: 'faint trim-label' }, t('trimHitsHere')),
       h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' }, ...AI_HIT_KINDS.map((kind) => h('button', { class: `small quiet trim-hit-${kind}`, disabled: hits.length >= AI_HITS_MAX, onclick: () => setClipFx({ hits: [...hits, { at: Math.round(clamp(video.currentTime || 0, start, end) * 100) / 100, kind }] }) }, `+ ${t(`aiHit_${kind}` as Key)}`))),
       ...(hits.length > 0
@@ -1460,14 +1485,32 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     if (!on) {
       video.style.filter = '';
       video.style.transform = '';
+      video.style.clipPath = '';
+      gradeView.css(null);
       fxFlash.style.opacity = '0';
       return;
     }
     const at = video.currentTime || 0;
     const m = hitMotionAt({ hits: clipFx.hits }, at);
     const push = clipFx.push && clipFx.zoom && end > start ? 1 + (clipFx.zoom - 1) * clamp((at - start) / (end - start), 0, 1) : 1;
-    video.style.filter = fxPreview({ filter: clipFx.filter }).filter;
-    video.style.transform = video.paused ? '' : `translate(${(-m.x * 100).toFixed(2)}%, ${(-m.y * 100).toFixed(2)}%) scale(${(m.zoom * push).toFixed(4)})`;
+    // Stejné pořadí jako ve výsledku: nejdřív ladění barev, pak filtr.
+    video.style.filter = [gradeView.css(clipFx.grade), fxPreview({ filter: clipFx.filter }).filter].filter(Boolean).join(' ');
+    camera?.refresh();
+    const box = videoBox();
+    const fit = Math.min(box.width / (video.videoWidth || 16), box.height / (video.videoHeight || 9));
+    const pic = { w: (video.videoWidth || 16) * fit, h: (video.videoHeight || 9) * fit };
+    const cam = cameraCss(clipFx.keys, at, pic);
+    const hit = video.paused ? '' : `translate(${(-m.x * pic.w).toFixed(2)}px, ${(-m.y * pic.h).toFixed(2)}px) scale(${(m.zoom * push).toFixed(4)})`;
+    video.style.transform = `${cam} ${hit}`.trim();
+    // Přiblížený obraz nesmí přetéct přes ovládání a karty: ořízne se přesně na původní plochu obrazu.
+    if (video.style.transform) {
+      const k = new DOMMatrix(video.style.transform);
+      const inset = (full: number, size: number, shift: number, side: 1 | -1) => (full / 2 - (size / 2 - side * shift) / k.a).toFixed(1);
+      video.style.clipPath = `inset(${inset(box.height, pic.h, k.f, -1)}px ${inset(box.width, pic.w, k.e, 1)}px ${inset(box.height, pic.h, k.f, 1)}px ${inset(box.width, pic.w, k.e, -1)}px)`;
+    } else video.style.clipPath = '';
+    // Tmavé okraje leží na obrazu, ne na celé scéně.
+    const st = stage.getBoundingClientRect();
+    Object.assign(gradeView.vignette.style, { left: `${box.left - st.left + (box.width - pic.w) / 2}px`, top: `${box.top - st.top + (box.height - pic.h) / 2}px`, width: `${pic.w}px`, height: `${pic.h}px`, right: 'auto', bottom: 'auto' });
     fxFlash.style.opacity = video.paused ? '0' : Math.min(0.9, m.flash).toFixed(3);
   }
   // Karty úprav: jedna věc na očích místo tří rámečků pod sebou; tečka = na kartě je něco změněno.
@@ -1497,10 +1540,12 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   function refreshTabDots() {
     tabDots.format.classList.toggle('hidden', !vertical && !gif && speed === 1);
     tabDots.effects.classList.toggle('hidden', !hasFx());
-    tabDots.sound.classList.toggle('hidden', !mute && audioChoice === 'mix' && Math.abs(editVolume - 1) < 0.005 && !fadeIn && !fadeOut);
+    tabDots.sound.classList.toggle('hidden', !mute && audioChoice === 'mix' && Math.abs(editVolume - 1) < 0.005 && !fadeIn && !fadeOut && !denoise && !leveling);
     tabDots.overlays.classList.toggle('hidden', !hasOverlays());
     tabDots.subs.classList.toggle('hidden', !subsPane?.hasLines());
   }
+  const undoBtn = h('button', { class: 'small quiet trim-undo', title: t('aiTlUndo'), 'aria-label': t('aiTlUndo'), disabled: true, onclick: () => travelHistory(true) }, icon('undo', 13)) as HTMLButtonElement;
+  const redoBtn = h('button', { class: 'small quiet trim-redo', title: t('aiTlRedo'), 'aria-label': t('aiTlRedo'), disabled: true, onclick: () => travelHistory(false) }, icon('undo', 13)) as HTMLButtonElement;
   const stepBtn = (dir: -1 | 1) =>
     h(
       'button',
@@ -1534,6 +1579,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       h('button', { class: 'small quiet trim-set-start', title: t('trimHint'), onclick: () => setStart(video.currentTime) }, t('trimSetStart')),
       h('button', { class: 'small quiet trim-set-end', title: t('trimHint'), onclick: () => setEnd(video.currentTime) }, t('trimSetEnd')),
       h('span', { class: 'trim-steps' }, stepBtn(-1), stepBtn(1)),
+      h('span', { class: 'trim-steps trim-history' }, undoBtn, redoBtn),
       edit?.thumbnail ? h('button', { class: 'small quiet thumb-frame', title: t('thumbFrameHint'), onclick: () => void useFrameAsThumb() }, icon('image', 14), t('thumbFrame')) : null,
       h('span', { class: 'grow' }),
       h('span', { class: 'faint trim-keys' }, t('trimKeysHint')),
@@ -1777,7 +1823,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     shadeRight.classList.toggle('hidden', !on);
     cropWin.classList.toggle('hidden', !on || vertical === 'blur');
     if (!on) return;
-    const box = video.getBoundingClientRect();
+    const box = videoBox();
     const stageBox = stage.getBoundingClientRect();
     const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
     const dw = video.videoWidth * scale;
@@ -2188,9 +2234,15 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
 
   // ---- překryvy -----------------------------------------------------------------------
   /** Kde ve scéně leží výsledný obraz (po výřezu na výšku): levý horní roh a měřítko px výsledku -> px okna. */
+  /** Rozměr obrazu na scéně bez transformace (náhled kamery video zvětšuje, geometrie ale platí pro celý obraz). */
+  function videoBox(): { left: number; top: number; width: number; height: number } {
+    if (video.offsetParent !== stage) return video.getBoundingClientRect();
+    const s = stage.getBoundingClientRect();
+    return { left: s.left + stage.clientLeft + video.offsetLeft, top: s.top + stage.clientTop + video.offsetTop, width: video.offsetWidth, height: video.offsetHeight };
+  }
   function frameGeometry(): { left: number; top: number; scale: number; out: { w: number; h: number } } | null {
     if (video.videoWidth <= 0 || video.videoHeight <= 0) return null;
-    const box = video.getBoundingClientRect();
+    const box = videoBox();
     const stageBox = stage.getBoundingClientRect();
     const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
     const dw = video.videoWidth * scale;
@@ -2212,7 +2264,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     if (e.button !== 0 || !vertical || vertical === 'blur') return;
     e.preventDefault();
     e.stopPropagation();
-    const box = video.getBoundingClientRect();
+    const box = videoBox();
     const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
     const free = (video.videoWidth - Math.min(video.videoWidth, (video.videoHeight * 9) / 16)) * scale;
     if (free <= 1) return;
@@ -2300,6 +2352,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       const body = h('div', { class: 'ov-body' });
       if (o.kind === 'text') {
         if (o.canvas) body.append(o.canvas);
+      } else if (o.kind === 'hide') {
+        body.classList.add('ov-hide', o.hide ?? 'blur');
       } else if (o.url) {
         body.append(h('img', { src: o.url, alt: '', draggable: 'false' }));
       }
@@ -2312,7 +2366,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   }
   /** Tažení = posun (střed ve zlomcích výsledku), roh = změna šířky. Drží se uvnitř obrazu. */
   function attachOverlayDrag(el: HTMLElement, handle: HTMLElement, o: OverlayItemUi) {
-    let drag: { mode: 'move' | 'size'; x: number; y: number; cx: number; cy: number; w: number } | null = null;
+    let drag: { mode: 'move' | 'size'; x: number; y: number; cx: number; cy: number; w: number; ratio: number } | null = null;
     const onMove = (e: PointerEvent) => {
       if (!drag) return;
       const g = frameGeometry();
@@ -2325,6 +2379,11 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
         o.userPlaced = true;
       } else {
         o.w = clamp(drag.w + dx * 2, 0.04, 1);
+        // Skryté místo se roztahuje i na výšku zvlášť.
+        if (o.kind === 'hide') {
+          const height = clamp((drag.w * g.out.w) / drag.ratio / g.out.h + dy * 2, 0.03, 1);
+          o.ratio = (o.w * g.out.w) / (height * g.out.h);
+        }
         o.userSized = true;
         syncOverlayEditor();
       }
@@ -2340,7 +2399,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       e.preventDefault();
       e.stopPropagation();
       selectOverlay(o.id);
-      drag = { mode, x: e.clientX, y: e.clientY, cx: o.cx, cy: o.cy, w: o.w };
+      drag = { mode, x: e.clientX, y: e.clientY, cx: o.cx, cy: o.cy, w: o.w, ratio: o.ratio };
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     };
@@ -2348,6 +2407,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     handle.addEventListener('pointerdown', (e) => begin(e, 'size'));
   }
   function overlayLabel(o: OverlayItemUi): string {
+    if (o.kind === 'hide') return t('trimHide');
     if (o.kind === 'text') return o.text.trim() ? o.text.trim().slice(0, 18) : t('trimAddText');
     return o.name.length > 18 ? `${o.name.slice(0, 16)}…` : o.name;
   }
@@ -2359,12 +2419,13 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     addTextBtn.disabled = full;
     addImageBtn.disabled = full;
     addGifBtn.disabled = full;
+    addHideBtn.disabled = full;
     for (const o of overlays) {
       overlayChips.append(
         h(
           'button',
           { class: `small quiet seg ov-chip ${o.id === selectedOverlay ? 'active' : ''}`, onclick: () => selectOverlay(o.id === selectedOverlay ? null : o.id) },
-          icon(o.kind === 'text' ? 'pencil' : o.kind === 'gif' ? 'sparkle' : 'image', 12),
+          icon(o.kind === 'text' ? 'pencil' : o.kind === 'hide' ? 'shield' : o.kind === 'gif' ? 'sparkle' : 'image', 12),
           overlayLabel(o),
           h('span', { class: 'ov-chip-x', title: t('trimOverlayRemove'), onclick: (e: Event) => { e.stopPropagation(); removeOverlay(o.id); } }, icon('close', 11))
         )
@@ -2400,6 +2461,17 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     refreshButtons();
     const input = overlayEditor.querySelector<HTMLInputElement>('input.trim-text');
     input?.focus();
+  }
+  /** Skrýt místo v obraze (přezdívka, chat, adresa): rozmazané, kostičkované nebo černé. */
+  function addHide() {
+    if (overlays.length >= OVERLAY_MAX) return;
+    const o: OverlayItemUi = { id: newOverlayId(), kind: 'hide', hide: 'blur', text: '', textStyle: 'outline', textSize: 'm', file: null, url: null, name: '', cx: 0.5, cy: 0.5, w: 0.25, from: null, to: null, ratio: 3, canvas: null, userSized: true, userPlaced: true };
+    overlays.push(o);
+    selectedOverlay = o.id;
+    renderOverlayLayer();
+    renderOverlayChips();
+    syncOverlayEditor(true);
+    refreshButtons();
   }
   /** Obrázek / GIF ze souboru (dialog hlavního procesu); poměr stran se zjistí načtením. */
   async function addImageOverlay(kind: 'image' | 'gif', prepicked?: { file: string; kind: 'image' | 'gif'; name: string; url: string } | null) {
@@ -2448,6 +2520,10 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     }
     clear(overlayEditor);
     const rows: HTMLElement[] = [];
+    if (o.kind === 'hide')
+      rows.push(
+        h('div', { class: 'row trim-hide-style', style: 'gap:6px' }, ...(['blur', 'pixel', 'black'] as const).map((v) => h('button', { class: `small quiet seg ${(o.hide ?? 'blur') === v ? 'active' : ''}`, onclick: () => { o.hide = v; renderOverlayLayer(); syncOverlayEditor(true); } }, t(`trimHide_${v}` as Key))))
+      );
     if (o.kind === 'text') {
       const textInput = h('input', {
         type: 'text',
@@ -2526,6 +2602,9 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
         const blob = await new Promise<Blob | null>((resolve) => image.toBlob(resolve, 'image/png'));
         if (!blob) continue;
         out.push({ kind: 'text', png: new Uint8Array(await blob.arrayBuffer()), cx: o.cx, cy: o.cy, w: o.w, from: o.from, to: o.to });
+      } else if (o.kind === 'hide') {
+        const g = outputSize(video.videoWidth || clip.width || 1920, video.videoHeight || clip.height || 1080, !!vertical);
+        out.push({ kind: 'hide', hide: o.hide ?? 'blur', h: Math.min(1, (o.w * g.w) / o.ratio / g.h), cx: o.cx, cy: o.cy, w: o.w, from: o.from, to: o.to });
       } else if (o.file) {
         out.push({ kind: o.kind, file: o.file, cx: o.cx, cy: o.cy, w: o.w, from: o.from, to: o.to });
       }
@@ -2737,12 +2816,15 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       fadeOut = false;
       fadeInBox.checked = false;
       fadeOutBox.checked = false;
+      denoise = leveling = denoiseBox.checked = levelingBox.checked = false;
+      startHistory();
       clipFx = {};
       drawFxPane();
       setEditTab('format');
       subsPane?.setClip(clip);
       buildLanes();
     } else {
+      stopHistory();
       clipFx = {};
       laneRun++;
       stopFilm();
@@ -2761,11 +2843,90 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     }
     layout();
   }
+  // ---- zpět / znovu (Ctrl+Z, Ctrl+Y) ----------------------------------------------------
+  // Stav úprav se hlídá po čtvrt vteřině; tažení posuvníku je jeden krok (uloží se, až se hodnota ustálí).
+  type EditState = { start: number; end: number; mute: boolean; audioChoice: AudioChoice; vertical: CropAnchor | null; cropPos: number | null; speed: number; editVolume: number; fadeIn: boolean; fadeOut: boolean; denoise: boolean; leveling: boolean; clipFx: AiCutFx; trackGains: typeof trackGains; overlays: OverlayItemUi[] };
+  let past: string[] = [];
+  let future: string[] = [];
+  let present = '';
+  let pending = '';
+  let historyTimer: ReturnType<typeof setInterval> | null = null;
+  const editState = () => JSON.stringify({ start, end, mute, audioChoice, vertical, cropPos, speed, editVolume, fadeIn, fadeOut, denoise, leveling, clipFx, trackGains, overlays: overlays.map((o) => ({ ...o, canvas: null })) } satisfies EditState);
+  function drawHistory() {
+    undoBtn.disabled = past.length === 0;
+    redoBtn.disabled = future.length === 0;
+  }
+  function commitHistory() {
+    const now = editState();
+    if (now === present) return;
+    past.push(present);
+    if (past.length > 100) past.shift();
+    future = [];
+    present = now;
+    drawHistory();
+  }
+  function startHistory() {
+    stopHistory();
+    past = [];
+    future = [];
+    // Výchozí stav až po dokončení otevření úprav.
+    setTimeout(() => {
+      present = pending = editState();
+      drawHistory();
+    }, 0);
+    historyTimer = setInterval(() => {
+      if (saving || gif || !present) return;
+      const now = editState();
+      if (now !== present && now === pending) commitHistory();
+      pending = now;
+    }, 250);
+  }
+  function stopHistory() {
+    if (historyTimer) clearInterval(historyTimer);
+    historyTimer = null;
+    present = '';
+  }
+  function travelHistory(back: boolean) {
+    if (!editing || saving || gif || !present) return;
+    commitHistory();
+    const next = (back ? past : future).pop();
+    if (next === undefined) return;
+    (back ? future : past).push(present);
+    present = pending = next;
+    const s = JSON.parse(next) as EditState;
+    setVertical(s.vertical);
+    cropPos = s.cropPos;
+    start = s.start;
+    end = s.end;
+    setSpeed(s.speed);
+    setEditVolume(s.editVolume);
+    mute = muteBox.checked = s.mute;
+    audioChoice = s.audioChoice;
+    audioSelect.value = s.audioChoice;
+    fadeIn = fadeInBox.checked = s.fadeIn;
+    fadeOut = fadeOutBox.checked = s.fadeOut;
+    denoise = denoiseBox.checked = s.denoise;
+    leveling = levelingBox.checked = s.leveling;
+    trackGains = s.trackGains;
+    clipFx = s.clipFx;
+    overlays = s.overlays;
+    if (!overlays.some((o) => o.id === selectedOverlay)) selectedOverlay = null;
+    renderOverlayLayer();
+    renderOverlayChips();
+    syncOverlayEditor(true);
+    void redrawTextOverlays();
+    drawFxPane();
+    refreshLanes();
+    applyPreviewAudio();
+    layout();
+    refreshButtons();
+    drawHistory();
+  }
   function nothingToDo(): boolean {
     // S kamerou zvlášť je i "nic nezměněno" práce: uložení ji zapeče do obrazu.
     const soundSame = mute || (Math.abs(editVolume - 1) < 0.005);
     if (subsPane?.burnDoc()) return false;
-    return start <= 0.05 && end >= duration - 0.05 && !mute && audioChoice === 'mix' && soundSame && !fadeIn && !fadeOut && Object.keys(trackGains).length === 0 && !vertical && !gif && speed === 1 && !hasFx() && !hasOverlays() && !clip.camera && !clip.pip;
+    return start <= 0.05 && end >= duration - 0.05 && !mute && audioChoice === 'mix' && soundSame && !fadeIn && !fadeOut && !denoise && !leveling && Object.keys(trackGains).length === 0 && !vertical && !gif && speed === 1 && !hasFx() && !hasOverlays() && !clip.camera && !clip.pip;
   }
   /** GIF: úsek musí být nejvýš GIF_MAX_SECONDS. */
   function gifTooLong(): boolean {
@@ -2911,7 +3072,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       // Překryvy: text jako PNG (stejný obrázek jako v náhledu), obrázky a GIFy jako soubor; ffmpeg je položí na obraz.
       const overlayList = await overlayRequests();
       await subsPane?.flush();
-      const result = await edit.run(original, { subtitles: gif ? null : subsPane?.burnDoc() ?? null, start, end, mute, mode, vertical: vertical ?? undefined, cropPos: vertical && vertical !== 'blur' ? cropPos : null, audio: audioChoice, trackGains: Object.keys(trackGains).length > 0 ? { ...trackGains } : null, speed, volume: editVolume, fadeIn, fadeOut, look: hasFx() ? { ...sanitizeCutFx(clipFx) } : null, overlays: overlayList });
+      const result = await edit.run(original, { subtitles: gif ? null : subsPane?.burnDoc() ?? null, start, end, mute, mode, vertical: vertical ?? undefined, cropPos: vertical && vertical !== 'blur' ? cropPos : null, audio: audioChoice, trackGains: Object.keys(trackGains).length > 0 ? { ...trackGains } : null, speed, volume: editVolume, fadeIn, fadeOut, denoise, leveling, look: hasFx() ? { ...sanitizeCutFx(clipFx) } : null, overlays: overlayList });
       clip = result;
       renderMarkers();
       titleEl.textContent = clip.title;
@@ -2953,6 +3114,11 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
     if (target && target.tagName === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) return;
     if (broken) return;
+    if ((e.ctrlKey || e.metaKey) && editing && /^[zy]$/i.test(e.key)) {
+      e.preventDefault();
+      travelHistory(e.key.toLowerCase() === 'z' && !e.shiftKey);
+      return;
+    }
     // Klávesy obsluhuje přehrávač vždycky sám - i když má fokus video (to by šipkami měnilo hlasitost).
     const hasNeighbors = (options.neighbors?.(clip.id)?.total ?? 0) > 1;
     if (e.key === ' ' || e.key === 'k' || e.key === 'K') {
@@ -2997,6 +3163,8 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     if (closed) return;
     closed = true;
     document.removeEventListener('keydown', onKey, true);
+    stopHistory();
+    gradeView.destroy();
     document.removeEventListener('fullscreenchange', onFullscreenChange);
     if ((window as any).__kinePlayerStageFullscreen === stageFullscreenHook) delete (window as any).__kinePlayerStageFullscreen;
     if (idleTimer) clearTimeout(idleTimer);

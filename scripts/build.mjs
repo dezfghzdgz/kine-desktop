@@ -54,6 +54,19 @@ await build({
   external: ['electron'],
 });
 
+// Čtení nápisů z obrazu (AI sestřih) ve vlastním procesu; Tesseract (WebAssembly) a data angličtiny leží v dist/ocr.
+await build({
+  ...common,
+  entryPoints: ['src/main/screenWorker.ts'],
+  outfile: 'dist/main/screenWorker.js',
+  platform: 'node',
+  format: 'cjs',
+  external: ['electron'],
+});
+mkdirSync('dist/ocr', { recursive: true });
+cpSync('node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js', 'dist/ocr/tesseract-core-simd-lstm.wasm.js');
+cpSync('node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz', 'dist/ocr/eng.traineddata.gz');
+
 await build({
   ...common,
   entryPoints: ['src/preload/preload.ts'],
@@ -131,6 +144,10 @@ await build({
     cameraOpen: 'src/renderer/cameraOpen.ts',
     gamesParse: 'src/main/gamesParse.ts',
     gamePaths: 'src/main/gamePaths.ts',
+    screenText: 'src/shared/screenText.ts',
+    grade: 'src/shared/grade.ts',
+    aiTaste: 'src/shared/aiTaste.ts',
+    aiShorts: 'src/shared/aiShorts.ts',
     gameEventsParse: 'src/main/gameEventsParse.ts',
     editPlan: 'src/main/editPlan.ts',
     updaterParse: 'src/main/updaterParse.ts',

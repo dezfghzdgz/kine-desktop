@@ -10,6 +10,7 @@ import { clear, clipMeta, errorText, fileUrl, formatBytes, formatDate, formatDur
 import { flipPlay, flipSnapshot } from './flip';
 import { closePlayer, openPlayer, openPlayerId, type Neighbors, type PlayerHandle } from './player';
 import { openAiEdit } from './aiEditDialog';
+import type { AiDraft, AiDraftInfo } from '../shared/aiEdit';
 import { SPEECH_LANGUAGES } from '../shared/speech';
 import { attachBackdrop, followImage, hasFollowImage } from './ambient';
 import { icon, type IconName } from './icons';
@@ -95,6 +96,8 @@ const filters: { game: string; date: DateFilter; query: string; favorites: boole
 let focusSearch = false;
 /** Výběr více klipů (zaškrtávátka na kartách) - sestřih, nahrání, smazání naráz. */
 const selected = new Set<string>();
+/** Rozpracované AI střihy (ukládá je hlavní proces, src/main/aiDrafts.ts). */
+let aiDrafts: AiDraftInfo[] = [];
 let merging: { percent: number } | null = null;
 let mergeNote: { text: string; kind: 'ok' | 'error' } | null = null;
 let mergeNoteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -201,6 +204,13 @@ async function init() {
     if (!(sameOther && patchClipCards(filters.trash ? trashBefore : clipsBefore, filters.trash ? trashClips : clips))) scheduleRender();
     void refreshGameNames();
   });
+  const takeDrafts = (list: AiDraftInfo[]) => {
+    const count = aiDrafts.length;
+    aiDrafts = list;
+    if (list.length !== count) scheduleRender();
+  };
+  void kine.aiDrafts().then(takeDrafts, () => undefined);
+  kine.onAiDrafts(takeDrafts);
   kine.onAuthWaiting((w) => {
     authWaiting = w;
     scheduleRender();
@@ -5678,9 +5688,31 @@ function kineAiPanel(): HTMLElement {
  * hráč vybere až v okně (předvybrané je poslední hraní).
  */
 function openAiEditFor(ids: string[], options: boolean, project?: Clip) {
-  openAiEdit({
+  // Ke stejným klipům (nebo hotovému videu) už rozpracovaný střih je: naváže se na něj.
+  const same = options ? undefined : aiDrafts.find((d) => (project ? d.project === project.id : !d.project && ids.length > 0 && d.ids.length === ids.length && d.ids.every((id) => ids.includes(id))));
+  if (same) openAiDraft(same.id, () => showAiEdit(ids, options, project));
+  else showAiEdit(ids, options, project);
+}
+function openAiDraft(id: string, otherwise: () => void) {
+  void kine.aiDraftGet(id).catch(() => null).then((draft) => {
+    if (!draft) return otherwise();
+    showAiEdit(draft.ids, false, draft.project ? clips.find((c) => c.id === draft.project) : undefined, draft);
+  });
+}
+function showAiEdit(ids: string[], options: boolean, project?: Clip, draft?: AiDraft) {
+  const close = openAiEdit({
     t,
     ids,
+    draft,
+    drafts: {
+      list: () => aiDrafts,
+      open: (id) => {
+        close();
+        openAiDraft(id, () => showAiEdit([], false));
+      },
+      save: (d) => kine.aiDraftSave(d),
+      remove: (id) => kine.aiDraftRemove(id),
+    },
     clips: () => clips,
     options: options && ids.length > 0,
     project,
@@ -6173,6 +6205,7 @@ function renderClipsView() {
       filters.trash
         ? null
         : h('button', { class: 'small clips-ai', title: t('aiEditHint'), onclick: () => openAiEditFor([...selected].filter((id) => clips.some((c) => c.id === id)), false) }, icon('sparkle', 15), t('aiEdit')),
+      filters.trash || aiDrafts.length === 0 ? null : h('button', { class: 'small quiet clips-drafts', style: 'align-self:flex-end', title: t('aiDraftSaved'), onclick: () => showAiEdit([], false) }, icon('scissors', 14), `${t('aiDrafts')} (${aiDrafts.length})`),
       importButton(),
       favoritesBtn,
       trashBtn,

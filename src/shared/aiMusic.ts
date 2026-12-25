@@ -337,7 +337,9 @@ export function fitToBeats<C extends { clip: string; start: number; end: number;
   cuts: readonly C[],
   beats: readonly number[],
   length: number,
-  clipDuration: (id: string) => number
+  clipDuration: (id: string) => number,
+  /** Jak moc vadí skončit v téhle vteřině klipu (uprostřed řeči) - počítá se jako vteřiny navíc. */
+  avoid: (clip: string, at: number) => number = () => 0
 ): C[] {
   const out: C[] = [];
   const grid = beats.filter((b) => b > 0 && b < length - 0.05);
@@ -355,7 +357,12 @@ export function fitToBeats<C extends { clip: string; start: number; end: number;
     let endAt: number;
     if (t + want >= length - 0.05 || (options.length === 0 && t + maxOut >= length)) endAt = Math.min(length, t + maxOut);
     else if (options.length === 0) endAt = t + Math.min(want, maxOut);
-    else endAt = options.reduce((best, b) => (Math.abs(b - (t + want)) < Math.abs(best - (t + want)) ? b : best), options[0]);
+    else {
+      // Uťalo by se to do řeči: radši nechat domluvit než skončit dřív.
+      const talking = avoid(cut.clip, cut.end) > 0;
+      const cost = (b: number) => Math.abs(b - (t + want)) + (talking && b < t + want ? 0.5 : 0) + avoid(cut.clip, ramp ? endForOutput({ ...ramp, end: cut.end }, b - t, clipDuration(cut.clip)) : cut.start + (b - t - hold) * speed);
+      endAt = options.map((b) => ({ b, c: cost(b) })).reduce((best, x) => (x.c < best.c ? x : best)).b;
+    }
     const outLen = Math.max(0.3, endAt - t);
     const end = ramp ? endForOutput({ ...ramp, end: cut.end }, outLen, clipDuration(cut.clip)) : round2(Math.min(clipDuration(cut.clip), cut.start + (outLen - hold) * speed));
     out.push({ ...cut, end });

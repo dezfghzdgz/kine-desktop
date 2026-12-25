@@ -175,6 +175,8 @@ await build({
     speech: 'src/shared/speech.ts',
     speechEngine: 'src/main/speech.ts',
     subtitleStore: 'src/main/subtitleStore.ts',
+    aiDrafts: 'src/main/aiDrafts.ts',
+    aiSpeech: 'src/shared/aiSpeech.ts',
     aiEdit: 'src/shared/aiEdit.ts',
     kinePro: 'src/shared/kinePro.ts',
     aiProviders: 'src/shared/aiProviders.ts',

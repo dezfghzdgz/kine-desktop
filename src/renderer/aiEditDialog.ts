@@ -19,6 +19,7 @@ import type { Clip, Settings } from '../shared/types';
 import type { Key } from '../shared/i18n';
 import type { SpeechStatus } from '../shared/speech';
 import { AI_FEEDBACK_REASONS, AI_MAX_CLIPS, AI_MAX_INSTRUCTIONS, AI_REVISE_MAX_NOTE, AI_MIN_PLAN_CUT_SECONDS, AI_TARGETS, AI_TARGET_MAX, AI_TARGET_MIN, aiTargetOf, planSeconds, applySubFixes, type AiNeed, sanitizeAiPlan, type AiCut, type AiFeedback, type AiFeedbackReason, type AiPlan } from '../shared/aiEdit';
+import type { AiDraft, AiDraftInfo } from '../shared/aiEdit';
 import { SUB_MAX_TEXT, activeLines, displayText, type SubtitleDoc } from '../shared/subtitles';
 import { clear, errorText, fileUrl, formatDate, formatDuration, h } from './ui';
 import { icon, type IconName } from './icons';
@@ -105,14 +106,17 @@ export function openAiEdit(deps: {
   onMade?: (clip: Clip) => void;
   /** Hráč chce hotové video rovnou otevřít. */
   onDone: (clip: Clip) => void;
+  /** Rozpracovaný střih, na který se navazuje (plán už z úložiště), a co s rozpracovanými jde dělat. */
+  draft?: AiDraft;
+  drafts?: { list: () => AiDraftInfo[]; open: (id: string) => void; save: (draft: Omit<AiDraft, 'at'>) => Promise<unknown>; remove: (id: string) => Promise<unknown> };
   /** Otevřít k úpravě už hotový AI sestřih (plán uložený u klipu) - střihy, titulky i efekty. */
   project?: Clip;
   /** Okno se zavřelo (jakkoli) - výběr klipů v knihovně už není potřeba. */
   onClose?: () => void;
-}): void {
+}): () => void {
   if (background) {
     background();
-    return;
+    return () => undefined;
   }
   const { t, api } = deps;
   let ids = [...deps.ids];
@@ -255,7 +259,8 @@ export function openAiEdit(deps: {
     if (state === 'working') void api.cancelSpeech();
     // Hotový sestřih: hodnocení (i žádné) a vzorek odejdou při zavření - jen se zapnutým sdílením dat.
     if (state === 'done') sendFeedback();
-    else if (result && !made) saveDraft(); // rozdělaný návrh přežije zavření okna
+    saveDraft(); // rozpracovaný střih přežije zavření okna (jen když se od uložení něco změnilo)
+    window.clearInterval(autosave);
     overlay.remove();
     if (background === restore) background = null;
     window.clearInterval(pillTimer);
@@ -368,14 +373,24 @@ export function openAiEdit(deps: {
   }
 
   // ---- uložení rozdělaného AI sestřihu (jako rozečtený chat): když dojde kredit nebo se okno zavře, návrh zůstane ----
-  const sameIdSet = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((x) => b.includes(x));
+  let draftId = deps.draft?.id ?? crypto.randomUUID();
+  /** Naposledy uložená podoba plánu - ukládá se, jen když se změnil (hotové video beze změny rozpracované není). */
+  let savedPlan = '';
   function saveDraft(pending = false): void {
-    if (deps.project) return; // úpravu hotového videa (projekt u klipu) neukládáme sem
-    if (result) deps.saveSettings({ aiDraft: { ids: [...ids], plan: result.plan, planAi, at: Date.now() } });
-    else if (pending && ids.length) deps.saveSettings({ aiDraft: { ids: [...ids], plan: null, planAi: null, at: Date.now() } });
+    if (state === 'done' || !deps.drafts) return;
+    const now = result ? JSON.stringify(result.plan) : '';
+    if (result ? now === savedPlan : !pending || ids.length === 0) return;
+    savedPlan = now;
+    void deps.drafts.save({ id: draftId, ids: [...ids], plan: result?.plan ?? null, planAi, project: replaced?.id ?? null }).catch(() => undefined);
   }
+  /** Průběžné ukládání při úpravách - ani pád appky nebo vypnutí počítače práci nezahodí. */
+  const autosave = window.setInterval(() => {
+    if (state === 'plan') saveDraft();
+  }, 2500);
   function clearDraft(): void {
-    if (deps.settings().aiDraft) deps.saveSettings({ aiDraft: null });
+    savedPlan = result ? JSON.stringify(result.plan) : '';
+    void deps.drafts?.remove(draftId).catch(() => undefined);
+    draftId = crypto.randomUUID();
   }
 
   async function makePlan(skipSpeech = false, revise?: { note: string; cuts: AiCut[] }): Promise<void> {
@@ -716,6 +731,43 @@ export function openAiEdit(deps: {
   // ---- části okna ------------------------------------------------------------------------------
 
   /** Z čeho stříhat: seznam klipů s náhledy; předvybrané je poslední hraní. */
+  /** Rozpracované střihy (ukládají se samy): náhled, délka, kdy naposledy; klik = pokračovat. */
+  function draftsView(): HTMLElement[] {
+    const drafts = (deps.drafts?.list() ?? []).filter((d) => d.ids.some((id) => clipOf(id)));
+    if (drafts.length === 0 || !deps.drafts) return [];
+    const store = deps.drafts;
+    const row = h('div', { class: 'ai-drafts-row' });
+    for (const d of drafts) {
+      const clip = clipOf(d.clip) ?? d.ids.map(clipOf).find((c) => c);
+      let sure = false;
+      const del = h('button', { class: 'small quiet ai-draft-del', title: t('aiDraftDelete'), 'aria-label': t('aiDraftDelete') }, icon('trash', 12)) as HTMLButtonElement;
+      const card = h('div', { class: 'ai-draft-card', 'data-draft': d.id },
+        h('button', { class: 'ai-draft-open', title: t('aiDraftContinue'), onclick: () => store.open(d.id) },
+          clip?.thumb ? h('img', { class: 'ai-draft-thumb', src: fileUrl(clip.thumb), alt: '', loading: 'lazy', decoding: 'async' }) : h('span', { class: 'ai-draft-thumb' }),
+          h('span', { class: 'ai-draft-title' }, d.title || clip?.title || t('aiEdit')),
+          h('span', { class: 'faint ai-pick-meta' }, d.cuts > 0 ? t('aiDraftMeta', { count: d.cuts, duration: formatDuration(d.seconds) }) : t('aiDraftPending')),
+          h('span', { class: 'faint ai-pick-meta' }, formatDate(new Date(d.at).toISOString(), deps.settings().lang))
+        ),
+        del
+      );
+      // Smazat až na druhé kliknutí - zpátky to vrátit nejde.
+      del.addEventListener('click', () => {
+        if (!sure) {
+          sure = true;
+          del.textContent = t('aiDraftDeleteSure');
+          window.setTimeout(() => { sure = false; if (del.isConnected) { clear(del); del.append(icon('trash', 12)); } }, 3000);
+          return;
+        }
+        void store.remove(d.id);
+        card.remove();
+        if (row.childElementCount === 0) section.remove();
+      });
+      row.append(card);
+    }
+    const section = h('div', { class: 'ai-drafts' }, h('div', { class: 'ai-pick-top' }, h('b', {}, t('aiDrafts')), h('span', { class: 'faint' }, t('aiDraftSaved'))), row);
+    return [section];
+  }
+
   function pickView(): HTMLElement[] {
     const all = library()
       .filter((c) => c.durationSeconds > 0)
@@ -764,6 +816,7 @@ export function openAiEdit(deps: {
     if (chosen.size === 0) for (const c of lastSessionClips(all)) chosen.add(c.id);
     const today = new Date().toDateString();
     const out: HTMLElement[] = [
+      ...draftsView(),
       h('div', { class: 'ai-pick-top' },
         h('b', {}, t('aiPickTitle')),
         h('span', { class: 'grow' }),
@@ -1548,6 +1601,7 @@ export function openAiEdit(deps: {
       }
     };
     const timeline = createTimeline({
+      speech: (id) => (docs.get(id)?.lines ?? []).filter((l) => !l.fx && l.text.trim() !== ''),
       t,
       plan: () => r.plan,
       clip: (id) => { const c = clipOf(id); return { title: titles.get(id)?.title ?? '', durationSeconds: titles.get(id)?.durationSeconds ?? c?.durationSeconds ?? 0, thumb: c?.thumb ? fileUrl(c.thumb) : null }; },
@@ -1798,7 +1852,7 @@ export function openAiEdit(deps: {
       drawCuts();
     });
     return [
-      ...(resumed ? [h('div', { class: 'row ai-draft-banner', style: 'gap:8px;align-items:center' }, icon('sparkle', 14), h('span', { class: 'grow' }, t('aiDraftResumed')), h('button', { class: 'small quiet ai-draft-fresh', onclick: () => { clearDraft(); resumed = false; result = null; planAi = null; stopPreview?.(); state = 'options'; render(); } }, t('aiDraftFresh')))] : []),
+      ...(resumed ? [h('div', { class: 'row ai-draft-banner', style: 'gap:8px;align-items:center' }, icon('sparkle', 14), h('span', { class: 'grow' }, t('aiDraftResumed')), h('button', { class: 'small quiet ai-draft-fresh', onclick: () => { saveDraft(); draftId = crypto.randomUUID(); resumed = false; replaced = null; result = null; planAi = null; stopPreview?.(); state = 'options'; render(); } }, t('aiDraftFresh')))] : []),
       h('div', { class: 'row ai-plan-bar', style: 'gap:10px;align-items:end;flex-wrap:wrap' },
         h('label', { class: 'ai-field ai-title-field' }, h('span', { class: 'faint' }, t('aiTitle')), title),
         total,
@@ -1825,7 +1879,7 @@ export function openAiEdit(deps: {
       ...(error ? [h('div', { class: 'hint ai-error', style: 'color:var(--danger)' }, error)] : []),
       h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' },
         h('button', { class: 'small quiet ai-settings', onclick: () => { stopPreview?.(); state = 'options'; render(); } }, icon('sliders', 12), t('aiSettings')),
-        h('button', { class: 'small quiet', onclick: close }, t('cancel')),
+        h('button', { class: 'small quiet ai-save-close', title: t('aiDraftSaved'), onclick: close }, t(deps.drafts ? 'aiSaveClose' : 'cancel')),
         h('button', { class: 'small primary ai-render', onclick: () => void renderVideo() }, icon('film', 14), t(replaced ? 'aiRenderAgain' : 'aiRender'))
       ),
     ];
@@ -1910,16 +1964,19 @@ export function openAiEdit(deps: {
       );
   }
 
-  // Úprava hotového AI sestřihu: plán uložený u videa (bez klipů, které mezitím zmizely z knihovny).
-  const project = deps.project?.aiProject;
-  if (project && deps.project) {
+  // Rozpracovaný střih, nebo úprava hotového videa (plán uložený u něj) - bez klipů, které mezitím zmizely z knihovny.
+  const draft = deps.draft;
+  const project = draft?.plan ? { plan: draft.plan, planAi: draft.planAi } : draft ? null : deps.project?.aiProject;
+  if (project) {
     const known = library().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
     const plan = sanitizeAiPlan(project.plan, known, project.plan.source);
     if (plan) {
       ids = [...new Set(plan.cuts.map((c) => c.clip))];
       result = { plan, clips: ids.map((id) => ({ id, title: clipOf(id)?.title ?? '', durationSeconds: clipOf(id)?.durationSeconds ?? 0 })) };
       planAi = project.planAi ? sanitizeAiPlan(project.planAi, known, project.planAi.source) : null;
-      replaced = deps.project;
+      replaced = deps.project ?? null;
+      savedPlan = JSON.stringify(plan);
+      resumed = !!draft;
       music = plan.music ?? null;
       state = 'plan';
       if (plan.cuts.length < project.plan.cuts.length) error = t('aiProjectPartial');
@@ -1930,23 +1987,11 @@ export function openAiEdit(deps: {
       error = t('aiProjectMissing');
     }
   }
-  // Obnova rozdělaného AI sestřihu: stejný výběr klipů jako uložený návrh -> vrátíme ho (bez nového dotazu na AI).
-  const draft = deps.settings().aiDraft;
-  if (!deps.project && !deps.options && draft && ids.length > 0 && sameIdSet(draft.ids, ids) && draft.ids.every((id) => clipOf(id))) {
-    const known = library().map((c) => ({ id: c.id, durationSeconds: c.durationSeconds }));
-    const plan = draft.plan ? sanitizeAiPlan(draft.plan, known, draft.plan.source) : null;
-    if (plan) {
-      result = { plan, clips: ids.map((id) => ({ id, title: clipOf(id)?.title ?? '', durationSeconds: clipOf(id)?.durationSeconds ?? 0 })) };
-      planAi = draft.planAi ? sanitizeAiPlan(draft.planAi, known, draft.planAi.source) : null;
-      music = plan.music ?? music;
-      resumed = true;
-      state = 'plan';
-      void loadDocs().then(() => { if (!closed && state === 'plan') render(); });
-    } else if (!draft.plan) {
-      // Výběr byl uložený, ale návrh ještě nevznikl (došel kredit) - ukaž nastavení s nabídkou zkusit znovu.
-      resumed = true;
-      state = 'options';
-    }
+  if (draft && !draft.plan) {
+    // Výběr byl uložený, ale návrh ještě nevznikl (došel kredit) - nastavení s nabídkou zkusit znovu.
+    ids = draft.ids.filter((id) => clipOf(id));
+    resumed = true;
+    state = 'options';
   }
   document.body.append(overlay);
   render();
@@ -1958,4 +2003,5 @@ export function openAiEdit(deps: {
   });
   // S výběrem a bez tří teček se rovnou navrhuje; bez výběru okno nejdřív ukáže klipy.
   if (state === 'working') start();
+  return close;
 }

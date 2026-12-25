@@ -889,6 +889,16 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.39.0
+
+- **Rozpracované střihy** (`aiDrafts.ts`, userData/ai-drafts): ukládají se samy při úpravách i při zavření okna,
+  může jich být víc (nejvýš 40) a otevírají se z lišty klipů nebo z okna AI sestřihu. Dřív byl jen jeden
+  a vrátil se, jen když hráč vybral přesně tytéž klipy. Ukládá se i rozpracovaná úprava hotového videa.
+- **Nestříhá se do řeči** (`aiSpeech.ts`): kraje střihů od AI se srovnají podle přepisu - nechá se domluvit
+  (nejvýš 5 s), nebo se skončí před další větou. Nedůležitou řeč může AI označit ("loose") a tam se
+  střihnout smí. Do rytmu hudby se vybírají doby, které nikoho neutnou. Na časové ose je vidět, kde se mluví.
+- **Montáž jen na přání:** v jiném stylu se montážní efekty z plánu vyhodí (`calmEffects`).
+
 ## Novinky 0.38.0
 
 (0.37.2 se nikdy nevydala - její mřížka klipů uměla ukázat starý stav; všechno je tady opravené.)

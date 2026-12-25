@@ -11,7 +11,7 @@
  */
 import { MOMENTS_PROMPT } from './aiMoments';
 import type { SubEventKind, SubtitleDoc } from './subtitles';
-import { AI_EXTRAS_PROMPT, AI_FX_PROMPT, AI_STYLE_PROMPTS, cutOutputSeconds, sanitizeCutFx, type AiCutFx, type AiStyle } from './aiEffects';
+import { AI_EXTRAS_PROMPT, AI_SPEECH_PROMPT, AI_FX_PROMPT, AI_STYLE_PROMPTS, cutOutputSeconds, sanitizeCutFx, type AiCutFx, type AiStyle } from './aiEffects';
 import { sanitizeAiMusic, type AiMusic } from './aiMusic';
 
 /**
@@ -26,10 +26,14 @@ export type AiLine = { t0: number; t1: number; who: string; text: string; kind?:
 /** `audio` = přesné časy úderů a tichých míst změřené ze zvuku (aiMoments.momentsLine). */
 export type AiClipInfo = { id: string; title: string; game: string | null; durationSeconds: number; lines: AiLine[]; summary?: string; audio?: string };
 /** Střih: úsek klipu a volitelně efekty (shared/aiEffects - rychlost, přiblížení, filtr, přechod, otřes, nápis). */
-export type AiCut = { clip: string; start: number; end: number; note: string } & AiCutFx;
+export type AiCut = { clip: string; start: number; end: number; note: string; /** AI: řeč v tomhle střihu není důležitá - smí se do ní střihnout. */ loose?: true } & AiCutFx;
 export type AiProvider = 'local' | 'kine' | 'kinePro' | 'own';
 /** `music` = hudba pod sestřihem (vlastní soubor hráče, 0.26.0). */
 export type AiPlan = { title: string; description: string; hashtags: string[]; cuts: AiCut[]; source: AiProvider; music?: AiMusic | null; needs?: AiNeed[]; subs?: AiSubFix[] };
+/** Rozpracovaný střih uložený v počítači (src/main/aiDrafts.ts); `project` = hotové video, které se upravuje. */
+export type AiDraft = { id: string; ids: string[]; plan: AiPlan | null; planAi: AiPlan | null; project: string | null; at: number };
+/** Totéž bez plánu - pro seznam; `clip` = klip, jehož náhled se ukáže. */
+export type AiDraftInfo = { id: string; ids: string[]; project: string | null; at: number; title: string; cuts: number; seconds: number; clip: string };
 /** Co AI (nebo appka) hráči řekne, že do videa chybí. `cut` = střih, kam to patří (0 = první); hudba střih nemá. */
 export type AiNeed = { kind: 'music' | 'image' | 'video'; what: string; why: string; cut: number; at: number; dur: number; draw?: string };
 /** Oprava špatně slyšeného řádku titulků. `from` = text, který se opravoval - změní-li ho mezitím hráč, oprava neplatí. */
@@ -163,7 +167,7 @@ export function sanitizeAiPlan(value: unknown, clips: readonly Pick<AiClipInfo, 
     end = Math.max(0, Math.min(dur, end));
     if (end - start < AI_MIN_PLAN_CUT_SECONDS) continue;
     // Setiny: střihy na doby hudby potřebují přesnost (desetina by se po 20 střizích rozjela o vteřiny).
-    cuts.push({ clip: clip.id, start: round2(start), end: round2(end), note: String(r.note ?? '').replace(/\s+/g, ' ').trim().slice(0, 160), ...sanitizeCutFx(raw) });
+    cuts.push({ clip: clip.id, start: round2(start), end: round2(end), note: String(r.note ?? '').replace(/\s+/g, ' ').trim().slice(0, 160), ...((raw as { loose?: unknown }).loose === true ? { loose: true as const } : {}), ...sanitizeCutFx(raw) });
     if (cuts.length >= AI_MAX_CUTS) break;
   }
   if (cuts.length === 0) return null;
@@ -331,11 +335,12 @@ export function aiPrompt(clips: readonly AiClipInfo[], targetSeconds: number, la
     'You are making ONE video out of all the clips, not editing each clip separately: decide what the whole video is (its opening hook, its build-up, its peak and its ending), then give every cut a role in it. The clips are listed in the order they were recorded; clips recorded shortly after each other can show the SAME moment twice (the transcript repeats) - use such a moment only once, unless the creator asks for a replay.',
     AI_FX_PROMPT,
     MOMENTS_PROMPT,
+    AI_SPEECH_PROMPT,
     // 0.32.0: stříhat jako člověk (efekt jen s důvodem) a zadání hráče jako hlavní vstup - stejně jako Kine AI na serveru.
     'Edit like a skilled human editor, not like a template. Every effect needs a reason in the footage; when in doubt, leave it out - a clean cut is a good cut. Do NOT treat each clip as its own short: no caption or title per clip. Use on-screen text at most once or twice in the whole video, and emoji or stickers only when the creator asks for them or the style is meme. Use a sound effect only on an event you can point to in the transcript or the frames, exactly at its time, and at most about one per 8 seconds of video.',
     'If the creator gives a brief, it is the most important input: it overrides the style preset and your own taste. Do everything it asks that the available effects allow, the way it describes; if it says not to use something (text, emoji, sound effects, zooms, music...), do not use it anywhere. If something it asks is impossible with the available effects, do the closest thing.',
     AI_EXTRAS_PROMPT,
-    'Answer with JSON only, no other text: {"story": string (2-4 sentences: what happens in the clips), "title": string (max 70 chars), "description": string (1-3 sentences), "hashtags": string[] (3-8, without #), "cuts": [{"clip": number (1-based clip number), "start": seconds, "end": seconds, "note": string (why, max 12 words), optional effects: "speed", "zoom", "focus", "push", "filter", "transition", "card", "shake", "text", "textStyle", "sfx", "sfxAt", "scene", "freeze", "hits", "ramp", "blur", "bars", "pulse", "detail"}], optional "needs", optional "subs"}',
+    'Answer with JSON only, no other text: {"story": string (2-4 sentences: what happens in the clips), "title": string (max 70 chars), "description": string (1-3 sentences), "hashtags": string[] (3-8, without #), "cuts": [{"clip": number (1-based clip number), "start": seconds, "end": seconds, "note": string (why, max 12 words), optional "loose": true, optional effects: "speed", "zoom", "focus", "push", "filter", "transition", "card", "shake", "text", "textStyle", "sfx", "sfxAt", "scene", "freeze", "hits", "ramp", "blur", "bars", "pulse", "detail"}], optional "needs", optional "subs"}',
   ].join('\n');
   const budget = Math.max(400, Math.floor(AI_MAX_TRANSCRIPT_CHARS / Math.max(1, clips.length)));
   const parts: string[] = [`Target length: about ${targetSeconds} seconds. Clips: ${clips.length}.`];

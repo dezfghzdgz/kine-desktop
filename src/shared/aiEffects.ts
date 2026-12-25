@@ -353,11 +353,16 @@ export const AI_FX_PROMPT = [
   '"ramp": {"at": seconds from the start of the cut, "slow": 0.3-0.8} - a speed ramp: the picture rushes to that instant, slows down on it and speeds up again (do not combine with "speed" or "freeze"); "blur": true adds motion blur to fast pictures; "bars": true adds cinema bars; "pulse": true makes the picture bump softly on every music beat (only with music);',
   '"detail": {"x": 0-1, "y": 0-1, "w": 0.1-0.6, "at": seconds, "dur": 0.6-2} - an enlarged crop of a small thing on screen (a name in the kill feed, who is talking, a score) over the blurred picture; x,y = its centre - only if you saw it in the frames;',
   '"textStyle": "impact" - big red slanted caption at the bottom instead of the title at the top, for a funny spoken line.',
+  '"hits", "ramp", "pulse", "bars", "blur", "impact" and the "teal" / "neon" filters are tools of the MONTAGE style. In every other style leave them out unless the brief asks for them; at most one or two "punch" hits and one "ramp" in the whole video.',
 ].join(' ');
 
 /** O co si AI může říct (chybí jí to ke zadání) a oprava špatně slyšených titulků. Stejný text je na serveru. */
 export const AI_EXTRAS_PROMPT =
   'You may add "needs" to the JSON: things you are missing that the creator could give you, at most 3, only when they would clearly improve THIS video or the brief asks for them: [{"kind": "music" | "image" | "video", "what": short description in the language of the title of what exactly to look for (e.g. a reaction picture of a shocked face), "why": max 12 words, "cut": number of the cut it belongs to (1-based), "at": seconds from the start of that cut, "dur": 0.5-3, "draw": for an image, an English prompt an image generator could use}]. The plan must work without them. You may also add "subs": corrections of subtitle lines inside your cuts that speech recognition clearly got wrong: [{"clip": number, "t": start time of the line in the clip, "text": the corrected line in the spoken language, or "" to hide a line that is nonsense}]. Correct a line only when the context makes the right words clear; hide it when they cannot be understood; leave good lines alone.';
+
+/** Kdy smí AI stříhat do řeči. Stejný text je na serveru (KINE_AI_SPEECH_PROMPT). */
+export const AI_SPEECH_PROMPT =
+  'Speech: the transcript lines are what people say, with exact times. Decide for every cut whether the talking in it matters. If it does (a joke, a call-out, a reaction, an explanation, an argument, an answer to a question), let the person FINISH: start before the first word of the thought and end after its last word plus the short reply or reaction to it - a thought often runs over several lines in a row, a line without a full stop usually continues in the next one. If a talk is long, shorten it by leaving out whole sentences or by ending at the end of a sentence, never in the middle of one. If the talking does not matter (background chatter, someone mumbling while the action is the point, a voice from the game), you may cut through it; mark such a cut with "loose": true. When several people talk at once, follow the one the moment is about. The app moves cut edges out of sentences unless the cut is "loose".';
 
 /** Styl "montáž": herní edit na hudbu. Stejný text je na serveru Kine (lib/kineAi.ts). */
 export const AI_MONTAGE_PROMPT =

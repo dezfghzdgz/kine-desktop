@@ -77,6 +77,8 @@ export function createTimeline(o: {
   clip: (id: string) => { title: string; durationSeconds: number; thumb: string | null };
   chipLabel: (cut: AiCut, chip: FxChip) => { icon: IconName; text: string };
   transitionLabel: (cut: AiCut) => string;
+  /** Řádky řeči klipu (vteřiny klipu) - pod střihem je vidět, kde se mluví. */
+  speech?: (clip: string) => readonly { t0: number; t1: number }[];
   /** Doby a drop hudby (čas videa); null = bez hudby nebo ještě nerozebraná. */
   music: () => { name: string; beats: number[]; drop: number | null } | null;
   /** Před změnou (pro Zpět) / po ní. */
@@ -159,6 +161,18 @@ export function createTimeline(o: {
         h('span', { class: 'tl2-n' }, String(i + 1)),
         h('span', { class: `tl2-len ${w < 62 ? 'hidden' : ''}` }, `${(Math.round(cutOutputSeconds(cut) * 10) / 10).toFixed(1)} s`)
       );
+      const length = cut.end - cut.start;
+      const total = cutOutputSeconds(cut) || 1;
+      const lead = cut.card?.dur ?? 0;
+      for (const l of o.speech?.(cut.clip) ?? []) {
+        const a = Math.max(0, l.t0 - cut.start);
+        const b = Math.min(length, l.t1 - cut.start);
+        if (b - a < 0.05) continue;
+        // Řádek, do kterého kraj střihu zasahuje, je zvýrazněný - tam věta nedozní.
+        const broken = l.t0 < cut.start - 0.12 || l.t1 > cut.end + 0.12;
+        const x = lead + cutTimeOut(cut, a);
+        block.append(h('u', { class: `tl2-talk ${broken ? 'broken' : ''}`, title: t('aiTlSpeech'), style: `left:${(x / total) * 100}%;width:${((lead + cutTimeOut(cut, b) - x) / total) * 100}%` }));
+      }
       const edge = (side: 'l' | 'r') => {
         const grip = h('b', { class: `tl2-grip ${side}`, title: t('aiTlTrim') });
         grip.addEventListener('pointerdown', (e: PointerEvent) => {

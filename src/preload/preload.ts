@@ -6,7 +6,7 @@ import type { SpeechStatus } from '../shared/speech';
 
 /** Průběh AI sestřihu: přepis řeči, snímky, Kine AI Pro sleduje klip (po částech), ladění časů titulků, AI vybírá. */
 type AiProgress = { stage: 'speech' | 'frames' | 'watch' | 'timing' | 'ai'; index: number; total: number; part?: number; parts?: number };
-import type { AiPlan, AiFeedback, KineAiState } from '../shared/aiEdit';
+import type { AiDraft, AiDraftInfo, AiPlan, AiFeedback, KineAiState } from '../shared/aiEdit';
 import type { AiMusic } from '../shared/aiMusic';
 
 /** Úhel pro okno Víc úhlů (jako angleEditor.AngleInfo). */
@@ -113,6 +113,11 @@ const kine = {
   aiCloudMusicUpload: (file: string): Promise<{ id: string; name: string; sizeBytes: number; durationSeconds: number | null }> => ipcRenderer.invoke('ai:cloudMusicUpload', file),
   aiCloudMusicUse: (id: string): Promise<{ file: string; name: string; durationSeconds: number | null }> => ipcRenderer.invoke('ai:cloudMusicUse', id),
   aiCloudMusicDelete: (id: string): Promise<void> => ipcRenderer.invoke('ai:cloudMusicDelete', id),
+  aiDrafts: (): Promise<AiDraftInfo[]> => ipcRenderer.invoke('ai:drafts'),
+  aiDraftGet: (id: string): Promise<AiDraft | null> => ipcRenderer.invoke('ai:draftGet', id),
+  aiDraftSave: (draft: Omit<AiDraft, 'at'>): Promise<boolean> => ipcRenderer.invoke('ai:draftSave', draft),
+  aiDraftRemove: (id: string): Promise<void> => ipcRenderer.invoke('ai:draftRemove', id),
+  onAiDrafts: (cb: (list: AiDraftInfo[]) => void) => on<AiDraftInfo[]>('ai:draftsChanged', cb),
   aiMusicInfo: (music: AiMusic): Promise<{ beats: number[]; drop: number | null; bpm: number | null } | null> => ipcRenderer.invoke('ai:musicInfo', music),
   aiSfxFile: (kind: string): Promise<string | null> => ipcRenderer.invoke('ai:sfxFile', kind),
   aiPickInsert: (kind: string): Promise<{ file: string; name: string } | null> => ipcRenderer.invoke('ai:pickInsert', kind),

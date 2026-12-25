@@ -1985,3 +1985,15 @@ html[data-calm="1"] .view-enter, html[data-calm="1"] .view-enter .section-chip {
 .player-fx-bars i:last-child { bottom: 0; }
 .trim-effects { display: flex; flex-direction: column; gap: 10px; }
 .trim-hits .chip { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Kde se ve střihu mluví (časová osa AI sestřihu); oranžově věta, kterou kraj střihu utíná. */
+.tl2-talk { position: absolute; bottom: 0; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.6); pointer-events: none; text-decoration: none; }
+.tl2-talk.broken { background: #ffab3d; }
+/* Rozpracované AI střihy. */
+.ai-drafts { display: flex; flex-direction: column; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08)); flex: none; }
+.ai-drafts-row { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 4px; }
+.ai-draft-card { position: relative; flex: 0 0 176px; }
+.ai-draft-open { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; padding: 8px; text-align: left; overflow: hidden; }
+.ai-draft-thumb { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; background: rgba(255, 255, 255, 0.05); }
+.ai-draft-title { width: 100%; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-draft-del { position: absolute; top: 14px; right: 14px; background: rgba(0, 0, 0, 0.65); }

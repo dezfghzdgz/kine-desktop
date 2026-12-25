@@ -123,6 +123,8 @@ import { dressMontage, hitsOnBeats, montageCuts } from '../shared/aiMontage';
 import { AI_MUSIC_EXTENSIONS, CLOUD_SOUND_TYPES, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitToBeats, musicSummary, sanitizeAiMusic, type AiMusic, type MusicInfo } from '../shared/aiMusic';
 import { ffmpegHasFilter, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { SpeechEngine } from './speech';
+import { AiDraftStore } from './aiDrafts';
+import { calmEffects, keepSpeech, speechCost, spokenLines } from '../shared/aiSpeech';
 import { SubtitleStore } from './subtitleStore';
 import { AI_FRAME_SHARP_SIDE, AI_SHARP_BUDGET, AI_SHARP_MAX_CHARS, mergeFrames, sharpFrameTimes, dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, aiReviseBrief, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, planFromAi, applySubFixes, type AiNeed, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
@@ -471,6 +473,7 @@ class KineApp {
   voice!: VoiceCommands;
   speech!: SpeechEngine;
   subs!: SubtitleStore;
+  private aiDrafts!: AiDraftStore;
   /** Živé vysílání z appky na Kine (tlačítko Vysílat). */
   live!: LiveController;
   private kineApi!: KineApi;
@@ -840,6 +843,17 @@ class KineApp {
       wasmDir: voiceWasmDir(),
     });
 
+    this.aiDrafts = new AiDraftStore(join(app.getPath('userData'), 'ai-drafts'), log);
+    // Do 0.38 byl rozpracovaný střih jen jeden, v nastavení - převést mezi ostatní.
+    const oldDraft = this.settings.get().aiDraft;
+    if (oldDraft) {
+      try {
+        this.aiDrafts.save({ id: randomUUID(), ids: oldDraft.ids, plan: oldDraft.plan, planAi: oldDraft.planAi, project: null });
+      } catch (e) {
+        log(`rozpracovaný střih z nastavení se nepřevedl: ${(e as Error).message}`);
+      }
+      this.settings.update({ aiDraft: null });
+    }
     this.subs = new SubtitleStore(join(app.getPath('userData'), 'subtitles'), join(app.getPath('userData'), 'voices.json'), log);
     // Titulky klipů, které už v knihovně nejsou ani v koši, uklidit (malé soubory, ale ať se nehromadí).
     try {
@@ -4489,7 +4503,7 @@ class KineApp {
     const withNeeds = (plan: AiPlan, before: AiPlan): AiPlan => {
       const asked = (before.needs ?? []).flatMap((n): AiNeed[] => {
         const src = before.cuts[n.cut];
-        const cut = n.kind === 'music' ? 0 : plan.cuts.findIndex((c) => src && c.clip === src.clip && Math.abs(c.start - src.start) < 0.6);
+        const cut = n.kind === 'music' ? 0 : plan.cuts.findIndex((c) => src && c.clip === src.clip && Math.min(c.end, src.end) - Math.max(c.start, src.start) > Math.min(c.end - c.start, src.end - src.start) / 2);
         return cut < 0 || (n.kind === 'music' && music) ? [] : [{ ...n, cut }];
       });
       if (montage && !music && !asked.some((n) => n.kind === 'music')) asked.unshift({ kind: 'music', what: '', why: '', cut: 0, at: 0, dur: 1 });
@@ -4499,17 +4513,32 @@ class KineApp {
     // Vložky hráče AI nevidí (posílá se jen plán): po úpravě slovy se vrátí ke stejným střihům.
     const keepInserts = (plan: AiPlan): AiPlan =>
       !revising ? plan : { ...plan, cuts: plan.cuts.map((c) => { const old = (revCuts as AiPlan['cuts']).find((r) => r.insert && r.clip === c.clip && r.start < c.end && r.end > c.start); return old && !c.insert ? { ...c, insert: old.insert } : c; }) };
-    const finish = (raw: AiPlan): AiPlan => keepInserts(withNeeds(shape(raw), raw));
+    const finish = (raw: AiPlan): AiPlan => {
+      const plan = keepInserts(withNeeds(shape(raw), raw));
+      // Montáž jen na přání: v jiném stylu (a bez zadání hráče) z ní do videa nic neprosákne.
+      const calm = montage || revising || instructions ? plan.cuts : calmEffects(plan.cuts, aiStyleOf(s.aiStyle));
+      return { ...plan, cuts: calm.map(({ loose: _loose, ...cut }) => cut) };
+    };
+    const linesOf = (id: string) => infos.find((c) => c.id === id)?.lines ?? [];
     const shape = (raw: AiPlan): AiPlan => {
       // Stejná chvíle ze dvou klipů jen jednou; časy efektů přichycené na skutečný zvuk (smích, výstřel...).
       const deduped = dedupeCuts(raw.cuts, this.aiSpans(infos.map((c) => c.id)));
       if (deduped.length < raw.cuts.length) log(`AI sestřih: ${raw.cuts.length - deduped.length} střihů se stejnou chvílí z jiného klipu vynecháno`);
-      const plan: AiPlan = { ...raw, cuts: deduped.map((cut) => snapFxToMoments(snapFxToEvents(cut, this.subs.get(cut.clip)?.events ?? []), this.momentsCache.get(cut.clip)?.moments.peaks ?? [])) };
-      const moved = plan.cuts.filter((cut, k) => JSON.stringify(cut) !== JSON.stringify(deduped[k])).length;
+      // Nestříhat do řeči (montáž řídí hudba). Kraj zkrácený kvůli stejné chvíli se ven neposune a co hráč
+      // v hotovém plánu nechal být, zůstane.
+      const near = (a: number, b: number) => Math.abs(a - b) < 0.06;
+      const spoken = montage ? deduped : keepSpeech(deduped, linesOf, duration, (cut, side) => {
+        if (revising && revCuts.some((c) => c.clip === cut.clip && near(c[side], cut[side]))) return 'fixed';
+        return raw.cuts.some((c) => c.clip === cut.clip && near(c[side], cut[side])) ? 'free' : 'inward';
+      });
+      const waited = spoken.filter((c, k) => c.start !== deduped[k].start || c.end !== deduped[k].end).length;
+      if (waited > 0) log(`AI sestřih: ${waited} střihů posunuto, ať se nestříhá do řeči`);
+      const plan: AiPlan = { ...raw, cuts: spoken.map((cut) => snapFxToMoments(snapFxToEvents(cut, this.subs.get(cut.clip)?.events ?? []), this.momentsCache.get(cut.clip)?.moments.peaks ?? [])) };
+      const moved = plan.cuts.filter((cut, k) => JSON.stringify(cut) !== JSON.stringify(spoken[k])).length;
       if (moved > 0) log(`AI sestřih: časy efektů u ${moved} střihů přichycené na skutečný zvuk`);
       if (!music || !musicInfo) return montage && !revising ? { ...plan, cuts: dressMontage(plan.cuts, peaksOf, null, duration) } : plan;
       const length = musicInfo.durationSeconds;
-      const fitted = accentDrop(fitToBeats(plan.cuts, musicInfo.beats, length, duration), musicInfo.drops[0]);
+      const fitted = accentDrop(fitToBeats(plan.cuts, musicInfo.beats, length, duration, montage ? undefined : (id, at) => speechCost(spokenLines(linesOf(id)), at) / 4), musicInfo.drops[0]);
       let cuts = fitted.length > 0 ? fitted : plan.cuts;
       // Montáž: zásahy na doby a zbytek řemesla (rampy, přechody, vzhled) dodá počítač. Úprava slovy se nepřebíjí.
       if (montage && !revising) cuts = dressMontage(hitsOnBeats(cuts, musicInfo.beats, duration), peaksOf, musicInfo, duration);
@@ -6565,6 +6594,17 @@ class KineApp {
     ipc.handle('ai:cloudMusicUpload', (_e, file: unknown) => this.aiCloudMusicUpload(file));
     ipc.handle('ai:cloudMusicUse', (_e, id: unknown) => this.aiCloudMusicUse(id));
     ipc.handle('ai:cloudMusicDelete', (_e, id: unknown) => this.aiCloudMusicDelete(id));
+    ipc.handle('ai:drafts', () => this.aiDrafts.list());
+    ipc.handle('ai:draftGet', (_e, id: unknown) => this.aiDrafts.get(id));
+    ipc.handle('ai:draftSave', (_e, draft: unknown) => {
+      const ok = this.aiDrafts.save(draft);
+      this.broadcast('ai:draftsChanged', this.aiDrafts.list());
+      return ok;
+    });
+    ipc.handle('ai:draftRemove', (_e, id: unknown) => {
+      this.aiDrafts.remove(id);
+      this.broadcast('ai:draftsChanged', this.aiDrafts.list());
+    });
     ipc.handle('ai:musicInfo', (_e, music: unknown) => this.aiMusicBeats(music));
     ipc.handle('ai:sfxFile', (_e, kind: unknown) => this.aiSfxFile(kind));
     ipc.handle('ai:pickInsert', (_e, kind: unknown) => this.aiPickInsert(kind));

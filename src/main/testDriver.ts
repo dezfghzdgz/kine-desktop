@@ -1618,7 +1618,25 @@ export async function runTestDriver(kine: {
         // návrh se vrátí hned, bez nového dotazu na AI (žádné další utrácení kreditu).
         await win.webContents.executeJavaScript(`(() => { const b = [...document.querySelectorAll('.ai-dialog .ai-head button')].pop(); if (b) b.click(); return !!b; })()`);
         await sleep(300);
-        const aiDraftHasPlan = (kine.settings.get().aiDraft?.plan?.cuts?.length ?? 0) === 2;
+        const aiDraftHasPlan = (kine as any).aiDrafts.list()[0]?.cuts === 2;
+        // Rozpracovaný střih je vidět v liště klipů; otevře se odtud, jde zavřít a otevřít znovu i s úpravou.
+        const draftJs = (code: string) => win.webContents.executeJavaScript(code);
+        await sleep(300);
+        const draftCycle: any[] = [];
+        for (let round = 0; round < 2; round++) {
+          await draftJs(`(() => { const b = document.querySelector('.clips-drafts'); if (b) b.click(); return !!b; })()`);
+          await sleep(500);
+          if (round === 0) await shot(win, 'settings-ai-drafts');
+          const cards = await draftJs(`document.querySelectorAll('.ai-dialog .ai-draft-card').length`);
+          await draftJs(`(() => { const b = document.querySelector('.ai-dialog .ai-draft-open'); if (b) b.click(); return !!b; })()`);
+          await sleep(900);
+          const cuts = await draftJs(`document.querySelectorAll('.ai-dialog .ai-cut').length`);
+          const title = await draftJs(`(() => { const i = document.querySelector('.ai-dialog .ai-title'); if (!i) return null; const was = i.value; i.value = was + ' X'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); return was; })()`);
+          await draftJs(`(() => { const b = document.querySelector('.ai-dialog .ai-save-close'); if (b) b.click(); return !!b; })()`);
+          await sleep(400);
+          draftCycle.push({ cards, cuts, title, closed: await draftJs(`!document.querySelector('.ai-dialog')`), stored: (kine as any).aiDrafts.list().length });
+        }
+        const draftCycleOk = draftCycle.every((d) => d.cards === 1 && d.cuts === 2 && d.closed && d.stored === 1) && draftCycle[1].title === `${draftCycle[0].title} X`;
         for (const id of [clip1.id, clip2.id]) {
           await win.webContents.executeJavaScript(`(() => { const p = document.querySelector('.clip[data-id="${id}"] .pick'); if (p) p.click(); return !!p; })()`);
           await sleep(200);
@@ -1626,8 +1644,8 @@ export async function runTestDriver(kine: {
         const aiReopen = await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.selection-bar .sel-ai'); if (b) b.click(); return !!b; })()`);
         await sleep(700);
         const aiResume = await win.webContents.executeJavaScript(`(() => { const d = document.querySelector('.ai-dialog'); return !!d && !!d.querySelector('.ai-draft-banner') && d.querySelectorAll('.ai-cut').length === 2 && !!d.querySelector('.ai-render'); })()`);
-        result.aiDraft = { aiDraftHasPlan, aiReopen, aiResume };
-        result.aiDraftOk = aiDraftHasPlan && aiReopen && aiResume;
+        result.aiDraft = { aiDraftHasPlan, draftCycle, aiReopen, aiResume };
+        result.aiDraftOk = aiDraftHasPlan && draftCycleOk && aiReopen && aiResume;
         await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
         let made: any = null;
         for (let i = 0; i < 120 && !made; i++) {
@@ -1644,7 +1662,7 @@ export async function runTestDriver(kine: {
         // Verze zdarma (zkouška běží bez účtu): okno předem řekne, že ve videu bude vodoznak.
         result.aiEditOk = result.aiEditOk && aiSelectionCleared && aiPlan.watermark === true;
         // Po vyrobení videa se uložený návrh zahodí (práce je hotová).
-        result.aiDraftOk = result.aiDraftOk && !kine.settings.get().aiDraft;
+        result.aiDraftOk = result.aiDraftOk && (kine as any).aiDrafts.list().length === 0;
       }
 
       // 0.22.0 - AI sestřih bez výběru: tlačítko je v liště klipů pořád -> okno se zeptá, z čeho stříhat ->

@@ -345,6 +345,8 @@ export type Settings = {
   /** AI sestřih: cílová délka (vteřiny) a jestli do něj vypálit titulky. */
   aiTargetSeconds: number;
   aiSubtitles: boolean;
+  /** Jak titulky v AI sestřihu naskakují. */
+  aiSubsAnim: import('./subtitles').SubAnim;
   /** Styl AI sestřihu (předvolba: profi, TikTok, filmový, meme, klidný) - shared/aiEffects. */
   aiStyle: import('./aiEffects').AiStyle;
   /** Vlastní knihovna hudby do sestřihů: naposledy vybrané soubory (jen cesta a název, nic se nekopíruje). */

@@ -889,6 +889,28 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.38.0
+
+(0.37.2 se nikdy nevydala - její mřížka klipů uměla ukázat starý stav; všechno je tady opravené.)
+
+- **Přepnutí Jednoduchý/Pro bez překreslení okna.** Mění se jen `data-ui` na dokumentu; řádky a karty
+  přejedou na nová místa (`flip.ts`), nové se vynoří. Knihovna s 520 klipy: zablokování okna po kliknutí
+  229-363 ms -> 21-46 ms.
+- **Střižna AI sestřihu** (`aiTimeline.ts`, `aiEditDialog.ts`): po návrhu časová osa se střihy, efekty a
+  dobami hudby; přidat, posunout, smazat, rozdělit (S), zkrátit tažením, Zpět / Znovu, nebo napsat AI,
+  co změnit. Náhled hraje efekty i zvuky.
+- **Nové efekty** (`aiEffects.ts`): údery na přesný okamžik (přiblížení, záblesk, otřes, rozpad barev, velký
+  úder), rampa rychlosti, pohybové rozmazání, filmové pruhy, tep v rytmu, výřez detailu, vložený obrázek /
+  video, velký titulek, vzhledy teal a neon.
+- **Styl Montáž** (`aiMontage.ts`): herní edit na hudbu. Funguje i bez AI - momenty jsou špičky zvuku krát
+  pohyb v obraze, střihy sedí na doby a nejlepší moment na drop.
+- **"Tohle mi chybí"**: AI řekne, co by pomohlo (hudba, obrázek, video); hráč ho dodá, nebo ho nechá vytvořit.
+- **Titulky:** AI opraví špatně slyšené řádky (jen v sestřihu), animace vyskočení / po slovech.
+- **Zvuky** riser, glitch, bass, buzzer a scratch jsou udělané znovu.
+- **Úprava klipu:** karta Efekty (vzhled, najetí, pruhy, rozmazání, údery v místě ukazatele) s náhledem;
+  Zvuk, Překryvy a rychlost jsou i v Jednoduchém režimu.
+- Kine AI navrhuje nové efekty až s webem 0181 (`lib/kineAi.ts`); se starším webem appka funguje jako dřív.
+
 ## Novinky 0.37.1
 
 - **Přepínání Jednoduchý/Pro už se neseká.** Po kliknutí na režim se okno překreslilo dvakrát hned po

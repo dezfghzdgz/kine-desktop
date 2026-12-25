@@ -368,8 +368,7 @@ kbd {
 .trim-actions .primary { order: 2; min-width: 170px; }
 /* Jednoduchý režim: v přehrávači jen to hlavní (přehrát, nahrát, ustřihnout, uložit). */
 html[data-ui='simple'] .player-head .player-share, html[data-ui='simple'] .player-head .player-angles, html[data-ui='simple'] .player-head .player-open, html[data-ui='simple'] .player-layers { display: none; }
-html[data-ui='simple'] .trim .trim-steps, html[data-ui='simple'] .trim .thumb-frame, html[data-ui='simple'] .trim .trim-keys, html[data-ui='simple'] .trim .trim-speed, html[data-ui='simple'] .trim .trim-replace { display: none; }
-html[data-ui='simple'] .trim .trim-tab[data-tab='sound'], html[data-ui='simple'] .trim .trim-tab[data-tab='overlays'] { display: none; }
+html[data-ui='simple'] .trim .trim-steps, html[data-ui='simple'] .trim .thumb-frame, html[data-ui='simple'] .trim .trim-keys, html[data-ui='simple'] .trim .trim-replace { display: none; }
 /* Jednoduchý režim: míň položek v menu a u klipů. */
 html[data-ui='simple'] .side .tab[data-tab='upload']:not(.active), html[data-ui='simple'] .side .side-record, html[data-ui='simple'] .clips-import, html[data-ui='simple'] label:has(> .clips-sort) { display: none; }
 /* Jednoduchý režim (html[data-ui="simple"]): míň položek v menu, na klipech a v Živě. V Pro je vidět všechno. */
@@ -1906,3 +1905,83 @@ html[data-calm="1"] button.btn-progress.endless { background-size: 100% 100%, au
 @keyframes chip-in { from { opacity: 0; transform: translateY(6px) scale(0.96); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .view-enter, .view-enter .section-chip { animation: none; } }
 html[data-calm="1"] .view-enter, html[data-calm="1"] .view-enter .section-chip { animation: none; }
+
+/* ---- AI sestřih: časová osa (aiTimeline.ts) ---- */
+.ai-dialog.ai-wide { width: min(1240px, 100%); max-height: 94vh; }
+.ai-dialog.ai-wide > * { flex: none; }
+.ai-title-field { flex: 1 1 260px; }
+.ai-plan-bar > b, .ai-plan-bar > .faint { padding-bottom: 9px; }
+/* Obraz vlevo, nastavení vybraného bločku vpravo (stejně vysoké, dlouhé se posouvá) - na úzkém okně pod sebou. */
+.ai-editor { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr); gap: 12px; }
+.ai-editor .ai-preview-stage { width: 100%; align-self: start; }
+.ai-editor .ai-inspector { min-height: 0; height: 0; min-height: 100%; overflow-y: auto; scrollbar-gutter: stable; }
+@media (max-width: 860px) { .ai-editor { grid-template-columns: minmax(0, 1fr); } .ai-editor .ai-inspector { height: auto; max-height: 260px; min-height: 0; } }
+.ai-inspector .ai-fx-edit { margin: 0; padding: 0; border: 0; background: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 10px; align-items: end; }
+.ai-inspector .ai-fx-field, .ai-inspector .ai-fx-field select, .ai-inspector .ai-fx-field input[type='text'] { width: 100%; min-width: 0; }
+.ai-inspector .ai-fx-more, .ai-inspector .ai-fx-card-field, .ai-inspector .ai-fx-field:has(input[type='text']), .ai-inspector .ai-fx-field:has(input[type='range']) { grid-column: 1 / -1; }
+.ai-inspector .ai-fx-card-field input[type='number'], .ai-inspector .ai-fx-more input[type='number'] { width: 74px; flex: none; }
+.ai-inspector input[type='range'] { flex: 1; }
+.tl2 { border: 1px solid var(--border); border-radius: 12px; background: var(--panel); overflow: hidden; user-select: none; touch-action: none; }
+.tl2-scroll { overflow-x: auto; overflow-y: hidden; padding: 0 1px 4px; }
+.tl2-lane { position: relative; min-width: 100%; }
+.tl2-ruler { position: relative; height: 22px; cursor: ew-resize; border-bottom: 1px solid var(--border); }
+.tl2-ruler span { position: absolute; top: 3px; padding-left: 4px; border-left: 1px solid var(--border); font-size: 10.5px; color: var(--text-faint); font-variant-numeric: tabular-nums; pointer-events: none; white-space: nowrap; }
+.tl2-track { position: relative; margin-top: 6px; }
+.tl2-video { height: 58px; }
+.tl2-cut { position: absolute; top: 0; bottom: 0; border-radius: 8px; overflow: hidden; cursor: grab; background: #1c1c22 center / auto 100% repeat-x; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12); transition: transform 160ms cubic-bezier(0.2, 0.9, 0.3, 1); }
+.tl2-cut::before { content: ''; position: absolute; inset: 0; background: linear-gradient(rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.55)); }
+.tl2-cut.selected { box-shadow: inset 0 0 0 2px var(--brand); }
+.tl2-cut.dragging { z-index: 3; cursor: grabbing; opacity: 0.85; transition: none; }
+.tl2-cut:focus-visible, .tl2-chip:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+.tl2-n, .tl2-len { position: absolute; bottom: 4px; font-size: 11px; font-weight: 600; color: #fff; text-shadow: 0 1px 2px #000; pointer-events: none; white-space: nowrap; }
+.tl2-n { left: 10px; }
+.tl2-len { right: 10px; font-weight: 500; opacity: 0.85; font-variant-numeric: tabular-nums; }
+.tl2-trans { position: absolute; left: 9px; top: 3px; font-style: normal; font-size: 13px; color: #fff; text-shadow: 0 1px 2px #000; pointer-events: none; }
+.tl2-grip { position: absolute; top: 0; bottom: 0; width: 7px; cursor: ew-resize; background: rgba(255, 255, 255, 0.16); opacity: 0; transition: opacity 120ms; }
+.tl2-grip.l { left: 0; }
+.tl2-grip.r { right: 0; }
+.tl2-cut:hover .tl2-grip, .tl2-cut.selected .tl2-grip { opacity: 1; }
+.tl2-chip { position: absolute; height: 21px; border-radius: 6px; display: flex; align-items: center; gap: 4px; padding: 0 6px; overflow: hidden; cursor: grab; font-size: 11.5px; color: #fff; background: #3b3b45; white-space: nowrap; }
+.tl2-chip em { font-style: normal; overflow: hidden; text-overflow: ellipsis; }
+.tl2-chip.hit { background: #a3302f; }
+.tl2-chip.ramp { background: #7a4fb8; }
+.tl2-chip.sfx { background: #1f7a4d; }
+.tl2-chip.insert, .tl2-chip.detail { background: #2563a8; }
+.tl2-chip.text, .tl2-chip.scene { background: #8a6212; }
+.tl2-chip.selected { box-shadow: 0 0 0 2px var(--text); }
+.tl2-music { height: 24px; border-radius: 6px; background: rgba(var(--brand-rgb), 0.1); overflow: hidden; }
+.tl2-music i { position: absolute; bottom: 0; width: 1px; height: 8px; background: rgba(var(--brand-rgb), 0.6); }
+.tl2-music i.bar { height: 15px; background: var(--brand); }
+.tl2-music strong { position: absolute; top: 0; bottom: 0; padding-left: 4px; border-left: 2px solid var(--text); font-size: 10px; line-height: 14px; color: var(--text); z-index: 1; }
+.tl2-music span { position: sticky; left: 6px; font-size: 11px; line-height: 14px; color: var(--text-dim, var(--text)); pointer-events: none; }
+.tl2-head { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: #fff; pointer-events: none; z-index: 4; box-shadow: 0 0 4px rgba(0, 0, 0, 0.6); }
+.tl2-head::before { content: ''; position: absolute; top: 0; left: -4px; border: 5px solid transparent; border-top-color: #fff; }
+.ai-tl-add { width: auto; min-height: 30px; padding: 2px 26px 2px 10px; }
+.ai-inspector { padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; }
+.ai-inspector-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-width: 0; }
+.ai-inspector-head b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-list > summary { cursor: pointer; padding: 4px 0; color: var(--text-faint); }
+.ai-needs { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px; background: rgba(var(--brand-rgb), 0.08); border: 1px solid rgba(var(--brand-rgb), 0.3); }
+.ai-need { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ai-need .grow { min-width: 200px; }
+.ai-preview-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+.ai-preview-bars i { position: absolute; left: 0; right: 0; height: 11.5%; background: #000; pointer-events: none; }
+.ai-preview-bars i:first-child { top: 0; }
+.ai-preview-bars i:last-child { bottom: 0; }
+.ai-preview-insert { position: absolute; inset: 0; pointer-events: none; }
+.ai-preview-insert > * { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ai-preview-insert.pop { inset: 18% 27%; }
+.ai-preview-insert.pop > * { object-fit: contain; }
+.ai-preview-title.impact { top: auto; bottom: 14%; color: #ff2b2b; font-style: italic; text-transform: uppercase; transform: rotate(-3deg); }
+.ai-preview-stage.busy { opacity: 0.5; }
+@media (prefers-reduced-motion: reduce) { .tl2-cut { transition: none; } }
+.tl2:focus { outline: none; }
+.ai-dialog input[type='range'] { accent-color: var(--brand); }
+
+/* Karta Efekty v editoru klipu + náhled přes video. */
+.player-fx-flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+.player-fx-bars i { position: absolute; left: 0; right: 0; height: 11.5%; background: #000; pointer-events: none; }
+.player-fx-bars i:first-child { top: 0; }
+.player-fx-bars i:last-child { bottom: 0; }
+.trim-effects { display: flex; flex-direction: column; gap: 10px; }
+.trim-hits .chip { display: inline-flex; align-items: center; gap: 4px; }

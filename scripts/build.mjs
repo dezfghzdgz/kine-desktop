@@ -180,6 +180,7 @@ await build({
     aiProviders: 'src/shared/aiProviders.ts',
     aiEffects: 'src/shared/aiEffects.ts',
     aiMusic: 'src/shared/aiMusic.ts',
+    aiMontage: 'src/shared/aiMontage.ts',
     aiMoments: 'src/shared/aiMoments.ts',
   },
   outdir: 'dist/esm',

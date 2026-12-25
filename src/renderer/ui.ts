@@ -96,7 +96,7 @@ export { formatDuration, formatBytes };
 // ---- drobné pohyby (0.36.2) ------------------------------------------------------------------------
 
 /** Omezené animace v systému, nebo Klidný režim ve Vzhledu. */
-const calmMotion = () => document.documentElement.dataset.calm === '1' || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const calmMotion = () => document.documentElement.dataset.calm === '1' || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Jak dlouho se drží tlačítko na mazání nadobro (ms). Stejně dlouho jako na webu (components/HoldButton.tsx). */
 export const HOLD_MS = 900;

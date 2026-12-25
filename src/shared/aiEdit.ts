@@ -11,7 +11,7 @@
  */
 import { MOMENTS_PROMPT } from './aiMoments';
 import type { SubEventKind, SubtitleDoc } from './subtitles';
-import { AI_FX_PROMPT, AI_STYLE_PROMPTS, cutOutputSeconds, sanitizeCutFx, type AiCutFx, type AiStyle } from './aiEffects';
+import { AI_EXTRAS_PROMPT, AI_FX_PROMPT, AI_STYLE_PROMPTS, cutOutputSeconds, sanitizeCutFx, type AiCutFx, type AiStyle } from './aiEffects';
 import { sanitizeAiMusic, type AiMusic } from './aiMusic';
 
 /**
@@ -29,7 +29,59 @@ export type AiClipInfo = { id: string; title: string; game: string | null; durat
 export type AiCut = { clip: string; start: number; end: number; note: string } & AiCutFx;
 export type AiProvider = 'local' | 'kine' | 'kinePro' | 'own';
 /** `music` = hudba pod sestřihem (vlastní soubor hráče, 0.26.0). */
-export type AiPlan = { title: string; description: string; hashtags: string[]; cuts: AiCut[]; source: AiProvider; music?: AiMusic | null };
+export type AiPlan = { title: string; description: string; hashtags: string[]; cuts: AiCut[]; source: AiProvider; music?: AiMusic | null; needs?: AiNeed[]; subs?: AiSubFix[] };
+/** Co AI (nebo appka) hráči řekne, že do videa chybí. `cut` = střih, kam to patří (0 = první); hudba střih nemá. */
+export type AiNeed = { kind: 'music' | 'image' | 'video'; what: string; why: string; cut: number; at: number; dur: number; draw?: string };
+/** Oprava špatně slyšeného řádku titulků. `from` = text, který se opravoval - změní-li ho mezitím hráč, oprava neplatí. */
+export type AiSubFix = { clip: string; t: number; from: string; text: string };
+export const AI_NEEDS_MAX = 4;
+
+const plain = (v: unknown, max: number) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+/** Co chybí: jen známé druhy, krátké texty, střih v plánu. `oneBased` = čísla střihů od AI (od 1). */
+export function sanitizeNeeds(value: unknown, cuts: number, oneBased = false): AiNeed[] {
+  const out: AiNeed[] = [];
+  for (const raw of Array.isArray(value) ? value.slice(0, 12) : []) {
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    if (r.kind !== 'music' && r.kind !== 'image' && r.kind !== 'video') continue;
+    const what = plain(r.what, 160);
+    if (!what && r.kind !== 'music') continue;
+    const n = (v: unknown, d: number, lo: number, hi: number) => round2(Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : d)));
+    const cut = r.kind === 'music' ? 0 : Math.round(n(r.cut, oneBased ? 1 : 0, 0, 999)) - (oneBased ? 1 : 0);
+    if (cut < 0 || cut >= cuts) continue;
+    if (r.kind === 'music' && out.some((x) => x.kind === 'music')) continue;
+    const draw = plain(r.draw, 160);
+    out.push({ kind: r.kind, what, why: plain(r.why, 120), cut, at: n(r.at, 0, 0, 600), dur: n(r.dur, 1.2, 0.3, 6), ...(draw && r.kind === 'image' ? { draw } : {}) });
+    if (out.length >= AI_NEEDS_MAX) break;
+  }
+  return out;
+}
+
+/** Opravy titulků z odpovědi AI na skutečné řádky (podle klipu a času); co nesedí na žádný řádek, vypadne. */
+export function matchSubFixes(value: unknown, clipIds: readonly string[], lines: (clip: string) => readonly { t0: number; text: string; fx?: boolean }[]): AiSubFix[] {
+  const out: AiSubFix[] = [];
+  for (const raw of Array.isArray(value) ? value.slice(0, 200) : []) {
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const clip = typeof r.clip === 'string' && clipIds.includes(r.clip) ? r.clip : clipIds[Number(r.clip) - 1];
+    const t = Number(r.t);
+    if (!clip || !Number.isFinite(t) || typeof r.text !== 'string') continue;
+    const near = lines(clip).filter((l) => !l.fx && Math.abs(l.t0 - t) <= 0.4).sort((a, b) => Math.abs(a.t0 - t) - Math.abs(b.t0 - t))[0];
+    const text = plain(r.text, 300);
+    if (!near || near.text === text || out.some((x) => x.clip === clip && x.t === near.t0)) continue;
+    out.push({ clip, t: near.t0, from: near.text, text });
+  }
+  return out;
+}
+
+/** Titulky klipu s opravami z plánu (kopie; skryté řádky pryč). Řádek, který hráč mezitím změnil, zůstane jeho. */
+export function applySubFixes<D extends { lines: { t0: number; text: string }[] }>(doc: D, clip: string, fixes: readonly AiSubFix[] | undefined): D {
+  const mine = (fixes ?? []).filter((f) => f.clip === clip);
+  if (mine.length === 0) return doc;
+  const lines = doc.lines.flatMap((l) => {
+    const f = mine.find((x) => Math.abs(x.t - l.t0) < 0.02 && x.from === l.text);
+    return !f ? [l] : f.text ? [{ ...l, text: f.text }] : [];
+  });
+  return { ...doc, lines };
+}
 
 export const AI_MAX_CLIPS = 30;
 export const AI_MAX_CUTS = 40;
@@ -129,7 +181,31 @@ export function sanitizeAiPlan(value: unknown, clips: readonly Pick<AiClipInfo, 
       const music = sanitizeAiMusic((v as { music?: unknown }).music);
       return music ? { music } : {};
     })(),
+    ...(() => {
+      // Plán z okna / uložený (AI odpovědi projdou zvlášť přes sanitizeNeeds a matchSubFixes).
+      const x = value as { needs?: unknown; subs?: unknown };
+      const needs = sanitizeNeeds(x.needs, cuts.length);
+      const subs = (Array.isArray(x.subs) ? x.subs : []).filter((f): f is AiSubFix => !!f && typeof f === 'object' && byId.has((f as AiSubFix).clip) && Number.isFinite((f as AiSubFix).t) && typeof (f as AiSubFix).from === 'string' && typeof (f as AiSubFix).text === 'string').slice(0, 200).map((f) => ({ clip: f.clip, t: f.t, from: f.from.slice(0, 400), text: plain(f.text, 300) }));
+      return { ...(needs.length > 0 ? { needs } : {}), ...(subs.length > 0 ? { subs } : {}) };
+    })(),
   };
+}
+
+/**
+ * Odpověď AI -> plán: jako sanitizeAiPlan, navíc co AI chybí (čísla střihů od 1) a opravy titulků.
+ * Vložky (soubory v počítači) smí přidat jen hráč - z odpovědi AI se vždycky zahodí.
+ */
+export function planFromAi(value: unknown, clips: readonly Pick<AiClipInfo, 'id' | 'durationSeconds'>[], source: AiProvider, lines: (clip: string) => readonly { t0: number; text: string; fx?: boolean }[] = () => []): AiPlan | null {
+  const plan = sanitizeAiPlan(value, clips, source);
+  if (!plan) return null;
+  for (const cut of plan.cuts) delete cut.insert;
+  const raw = value as { needs?: unknown; subs?: unknown };
+  const needs = sanitizeNeeds(raw.needs, plan.cuts.length, true);
+  const subs = matchSubFixes(raw.subs, clips.map((c) => c.id), lines);
+  delete plan.needs;
+  delete plan.subs;
+  delete plan.music;
+  return { ...plan, ...(needs.length > 0 ? { needs } : {}), ...(subs.length > 0 ? { subs } : {}) };
 }
 
 /**
@@ -258,7 +334,8 @@ export function aiPrompt(clips: readonly AiClipInfo[], targetSeconds: number, la
     // 0.32.0: stříhat jako člověk (efekt jen s důvodem) a zadání hráče jako hlavní vstup - stejně jako Kine AI na serveru.
     'Edit like a skilled human editor, not like a template. Every effect needs a reason in the footage; when in doubt, leave it out - a clean cut is a good cut. Do NOT treat each clip as its own short: no caption or title per clip. Use on-screen text at most once or twice in the whole video, and emoji or stickers only when the creator asks for them or the style is meme. Use a sound effect only on an event you can point to in the transcript or the frames, exactly at its time, and at most about one per 8 seconds of video.',
     'If the creator gives a brief, it is the most important input: it overrides the style preset and your own taste. Do everything it asks that the available effects allow, the way it describes; if it says not to use something (text, emoji, sound effects, zooms, music...), do not use it anywhere. If something it asks is impossible with the available effects, do the closest thing.',
-    'Answer with JSON only, no other text: {"story": string (2-4 sentences: what happens in the clips), "title": string (max 70 chars), "description": string (1-3 sentences), "hashtags": string[] (3-8, without #), "cuts": [{"clip": number (1-based clip number), "start": seconds, "end": seconds, "note": string (why, max 12 words), optional effects: "speed", "zoom", "focus", "push", "filter", "transition", "card", "shake", "text"}]}',
+    AI_EXTRAS_PROMPT,
+    'Answer with JSON only, no other text: {"story": string (2-4 sentences: what happens in the clips), "title": string (max 70 chars), "description": string (1-3 sentences), "hashtags": string[] (3-8, without #), "cuts": [{"clip": number (1-based clip number), "start": seconds, "end": seconds, "note": string (why, max 12 words), optional effects: "speed", "zoom", "focus", "push", "filter", "transition", "card", "shake", "text", "textStyle", "sfx", "sfxAt", "scene", "freeze", "hits", "ramp", "blur", "bars", "pulse", "detail"}], optional "needs", optional "subs"}',
   ].join('\n');
   const budget = Math.max(400, Math.floor(AI_MAX_TRANSCRIPT_CHARS / Math.max(1, clips.length)));
   const parts: string[] = [`Target length: about ${targetSeconds} seconds. Clips: ${clips.length}.`];
@@ -355,6 +432,10 @@ export function aiReviseBrief(brief: string, cuts: readonly ({ clip: string; sta
     if (fx.freeze) bits.push(`freeze@${fx.freeze.at}`);
     if (fx.scene?.length) bits.push(`scene ${fx.scene.map((sc) => `${sc.kind}@${sc.at}`).join('+')}`);
     if (fx.card) bits.push('card');
+    if (fx.ramp) bits.push(`ramp@${fx.ramp.at}`);
+    if (fx.hits?.length) bits.push(`hits ${fx.hits.map((x) => `${x.kind}@${x.at}`).join('+')}`);
+    for (const k of ['blur', 'bars', 'pulse'] as const) if (fx[k]) bits.push(k);
+    if (fx.detail) bits.push(`detail@${fx.detail.at}`);
     if (cut.text) bits.push(`text "${String(cut.text).replace(/["\s]+/g, ' ').trim().slice(0, 40)}"`);
     return `${i + 1}) clip ${clipIds.indexOf(cut.clip) + 1} ${round2(cut.start)}-${round2(cut.end)}${bits.length ? ` [${bits.join(', ')}]` : ''}`;
   });

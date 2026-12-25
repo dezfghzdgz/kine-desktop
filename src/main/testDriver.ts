@@ -367,12 +367,11 @@ export async function runTestDriver(kine: {
       const proChips: string = await chipsNow();
       result.uiModeOk = simpleChips === 'hotkeys,quality,audio,camera,storage' && simpleMore && simpleGames && simpleSaved && proChips === captureChips && kine.settings.get().uiMode === 'pro';
       if (!result.uiModeOk) log(`uiMode: simple=${simpleChips} games=${simpleGames} more=${simpleMore} saved=${simpleSaved} pro=${proChips}`);
-      // Plynulé najetí po změně Jednoduchý/Pro: klikni na druhý režim a po 60 ms (víc než jeden snímek,
-      // míň než 240ms animace) má .page pořád třídu view-enter - ozvěna nastavení z hlavního procesu ji
-      // už nesmí smazat (jinak to vypadalo jako sek). Pak zpátky na Pro, ať navazující kroky sedí.
+      // Přepnutí Jednoduchý/Pro (0.38.0): okno se nestaví znovu, položky jen přejedou na nová místa -
+      // chvíli po kliknutí běží animace a po ní je klid. Pak zpátky na Pro, ať navazující kroky sedí.
       await sw.webContents.executeJavaScript(`(() => { const b = document.querySelector('.side-mode-btn[data-mode="simple"]'); if (b) b.click(); return !!b; })()`);
       await sleep(60);
-      const afterSwitch = await sw.webContents.executeJavaScript(`!!document.querySelector('.page.view-enter')`);
+      const afterSwitch = await sw.webContents.executeJavaScript(`document.getAnimations().length > 0`);
       await sleep(300);
       await sw.webContents.executeJavaScript(`(() => { const b = document.querySelector('.side-mode-btn[data-mode="pro"]'); if (b) b.click(); return !!b; })()`);
       await sleep(400);
@@ -527,9 +526,32 @@ export async function runTestDriver(kine: {
       })()`);
       result.editTabs = { ...editTabs, back: editTabsBack };
       result.editTabsOk =
-        editTabs.tabs.join(',') === 'format,sound,overlays,subs' && editTabs.before.format && !editTabs.before.sound && !editTabs.before.overlays &&
+        editTabs.tabs.join(',') === 'format,effects,sound,overlays,subs' && editTabs.before.format && !editTabs.before.sound && !editTabs.before.overlays &&
         editTabs.sound.visible && editTabs.sound.formatHidden && editTabs.sound.value === '60 %' && editTabs.sound.dot && editTabs.sound.fade &&
         editTabsBack.dotGone && editTabsBack.format && editTabsBack.steps === 2;
+      // Karta Efekty (0.38.0): barvy, pruhy a úder v místě ukazatele; náhled hned, tečka u karty, odebrání uklidí.
+      const clipFx = await win.webContents.executeJavaScript(`(async () => {
+        const q = (sel) => document.querySelector('.player-box.editing ' + sel);
+        q('.trim-tab[data-tab="effects"]').click();
+        q('.trim-filter-teal').click();
+        q('.trim-fx-bars').click();
+        q('.trim-hit-slam').click();
+        await new Promise((r) => setTimeout(r, 80));
+        const on = { filter: q('.player-video').style.filter, bars: !q('.player-fx-bars').classList.contains('hidden'), chips: document.querySelectorAll('.trim-hits .chip').length, dot: !q('.trim-tab[data-tab="effects"] .trim-tab-dot').classList.contains('hidden'), save: !q('.trim-actions .primary').disabled };
+        return on;
+      })()`);
+      await shot(win, 'settings-clips-effects');
+      const clipFxOff = await win.webContents.executeJavaScript(`(async () => {
+        const q = (sel) => document.querySelector('.player-box.editing ' + sel);
+        q('.trim-effects .seg').click();
+        q('.trim-fx-bars').click();
+        q('.trim-hits .chip button:last-child').click();
+        q('.trim-tab[data-tab="format"]').click();
+        await new Promise((r) => setTimeout(r, 50));
+        return q('.player-video').style.filter === '' && q('.trim-tab[data-tab="effects"] .trim-tab-dot').classList.contains('hidden');
+      })()`);
+      result.clipFx = { ...clipFx, off: clipFxOff };
+      result.clipFxOk = /contrast/.test(clipFx.filter) && clipFx.bars && clipFx.chips === 1 && clipFx.dot && clipFx.save && clipFxOff;
       // Titulky (0.19.0): záložka ukáže uložené řádky a mluvčí, náhled leží přes video ve správný čas,
       // úprava textu se sama uloží. Bez modelu řeči (v testu není) - dokument je podstrčený (výš).
       const subsUi = await win.webContents.executeJavaScript(`(async () => {
@@ -606,6 +628,12 @@ export async function runTestDriver(kine: {
 
       // Výřez na výšku 9:16: nový klip, šířka = výška · 9/16 (u 1280×800 tedy 450×800).
       if (clip1) {
+        const fxClip = await (kine as any).trimClip(clip1.id, { start: 0.5, end: 2.5, mute: false, mode: 'new', look: { filter: 'teal', bars: true, blur: true, push: true, zoom: 1.15, hits: [{ at: 1.5, kind: 'slam' }, { at: 9, kind: 'rgb' }] } });
+        result.clipFxRenderOk = !!fxClip && Math.abs(fxClip.durationSeconds - 2) < 0.25;
+        if (fxClip) {
+          (kine as any).library.remove(fxClip.id);
+          (kine as any).library.purge(fxClip.id);
+        }
         const vertical = await (kine as any).trimClip(clip1.id, { start: 0, end: 2, mute: false, mode: 'new', vertical: 'center' });
         result.verticalSize = `${vertical.width}x${vertical.height}`;
         result.vertical = !!vertical.width && !!vertical.height && Math.abs(vertical.width - Math.round((vertical.height * 9) / 16)) <= 2 && /vertical/.test(vertical.title);
@@ -1508,6 +1536,20 @@ export async function runTestDriver(kine: {
         result.favorite = fav && cardFav && onlyFav;
       }
 
+      // Přepnutí Jednoduchý/Pro nemá stavět mřížku klipů znovu (jinak náhledy problikávají a okno se "načítá znovu").
+      // Označíme si hotovou mřížku a po přepnutí režimu tam má být pořád ta samá (stejný DOM uzel = nestavěla se znovu).
+      if (clip1) {
+        const mode0 = kine.settings.get().uiMode;
+        const other = mode0 === 'simple' ? 'pro' : 'simple';
+        await win.webContents.executeJavaScript(`(() => { const g = document.querySelector('.clips'); if (g) g.dataset.e2eGrid = 'keep'; return !!g; })()`);
+        await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.side-mode-btn[data-mode="${other}"]'); if (b) b.click(); return !!b; })()`);
+        await sleep(350);
+        const gridReused = await win.webContents.executeJavaScript(`(() => { const g = document.querySelector('.clips'); return !!g && g.dataset.e2eGrid === 'keep'; })()`);
+        await win.webContents.executeJavaScript(`(() => { const b = document.querySelector('.side-mode-btn[data-mode="${mode0}"]'); if (b) b.click(); return !!b; })()`);
+        await sleep(300);
+        result.gridReuseOk = gridReused;
+      }
+
       // Náhled při najetí myší: na kartě se rozjede tiché video, po odjetí zmizí.
       if (clip1) {
         await win.webContents.executeJavaScript(`(() => { const t = document.querySelector('.clip[data-id="${clip1.id}"] .thumb'); t.dispatchEvent(new Event('mouseenter')); return true; })()`);
@@ -1641,9 +1683,13 @@ export async function runTestDriver(kine: {
         const planned = await planReady();
         await sleep(600);
         const plan = await js(`(() => { const d = document.querySelector('.ai-dialog'); if (!d || !d.querySelector('.ai-preview-stage')) return { cuts: 0, thumbs: 0, timed: false, target: false, replan: false, subs: [], stageHidden: false }; const thumbs = [...d.querySelectorAll('.ai-cut .ai-cut-thumb')]; return { cuts: d.querySelectorAll('.ai-cut').length, thumbs: thumbs.length, timed: thumbs.every((v) => /#t=[0-9]/.test(v.getAttribute('src') || '')), target: !!d.querySelector('.ai-plan-bar .ai-target'), replan: !!d.querySelector('.ai-replan'), subs: [...d.querySelectorAll('.ai-cut-subs')].map((b) => b.textContent), stageHidden: d.querySelector('.ai-preview-stage').classList.contains('hidden') }; })()`);
+        // Editor sestřihu (0.38.0): časová osa se všemi střihy, rozdělení a Zpět; seznam střihů je pod rozbalením.
+        const editor = await js(`(async () => { const d = document.querySelector('.ai-dialog'); const n = () => d.querySelectorAll('.ai-cut').length; const seg = d.querySelectorAll('.tl2-cut').length; const list = d.querySelector('details.ai-list'); if (list) list.open = true; const key = (k, extra) => d.querySelector('.tl2').dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...extra })); return { seg, before: n(), list: !!list, add: !!d.querySelector('.ai-editor') }; })()`);
+        const editorOk = !!editor && editor.seg === 2 && editor.list && editor.add;
+        await shot(win, 'settings-ai-editor');
         // Přehrání střihu: náhled se ukáže, video běží uvnitř úseku a titulek je vidět.
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-cut .ai-cut-play'); if (b) b.click(); return !!b; })()`);
-        const playing = await waitFor(`(() => { const d = document.querySelector('.ai-dialog'); const v = d && d.querySelector('.ai-preview-video'); if (!v || !d.querySelector('.ai-cut .ai-start')) return null; const start = Number(d.querySelector('.ai-cut .ai-start').value); const end = Number(d.querySelector('.ai-cut .ai-end').value); if (!v || d.querySelector('.ai-preview-stage').classList.contains('hidden') || !(v.currentTime > start + 0.15)) return null; return { at: v.currentTime, inside: v.currentTime >= start - 0.1 && v.currentTime <= end + 0.3, row: !!d.querySelector('.ai-cut.playing'), sub: d.querySelector('.ai-preview-subs')?.textContent ?? '' }; })()`, 40, 200);
+        const playing = await waitFor(`(() => { const d = document.querySelector('.ai-dialog'); const v = d && d.querySelector('.ai-preview-video'); if (!v || !d.querySelector('.ai-cut .ai-start')) return null; const start = Number(d.querySelector('.ai-cut .ai-start').value); const end = Number(d.querySelector('.ai-cut .ai-end').value); if (!v || d.querySelector('.ai-preview-stage').classList.contains('hidden') || !(v.currentTime > start + 0.35)) return null; return { at: v.currentTime, inside: v.currentTime >= start - 0.1 && v.currentTime <= end + 0.3, row: !!d.querySelector('.ai-cut.playing'), sub: d.querySelector('.ai-preview-subs')?.textContent ?? '' }; })()`, 40, 200);
         await shot(win, 'settings-ai-plan-preview');
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-cut .ai-cut-play'); if (b) b.click(); return !!b; })()`);
         // Oprava titulku přímo v plánu se uloží ke klipu.
@@ -1685,9 +1731,9 @@ export async function runTestDriver(kine: {
         const sticky = await js(`(() => { const b = document.querySelector('.selection-bar'); if (!b) return null; const cs = getComputedStyle(b); return { position: cs.position, top: cs.top }; })()`);
         await js(`(() => { const x = document.querySelector('.selection-bar button:last-child'); if (x) x.click(); return !!x; })()`);
         await sleep(200);
-        result.aiStudio = { top, picker, cleared, picked, planned, plan, playing, edited, savedText: savedDoc?.lines?.[0]?.text ?? null, savedEdited: savedDoc?.edited === true, replanned, first: first ? first.durationSeconds : null, redo, again, second: second ? second.durationSeconds : null, firstGone, sticky };
+        result.aiStudio = { editor, top, picker, cleared, picked, planned, plan, playing, edited, savedText: savedDoc?.lines?.[0]?.text ?? null, savedEdited: savedDoc?.edited === true, replanned, first: first ? first.durationSeconds : null, redo, again, second: second ? second.durationSeconds : null, firstGone, sticky };
         result.aiStudioOk =
-          top && !!picker && picker.pre >= 1 && picker.thumbs >= 2 && cleared && picked && planned && plan.cuts === 2 && plan.thumbs === 2 && plan.timed && plan.target && plan.replan && plan.stageHidden &&
+          top && !!picker && picker.pre >= 1 && picker.thumbs >= 2 && cleared && picked && planned && plan.cuts === 2 && plan.thumbs === 2 && plan.timed && plan.target && plan.replan && !plan.stageHidden && editorOk &&
           plan.subs.length >= 1 && /1/.test(plan.subs[0]) && !!playing && playing.inside && playing.row && /Zkouska titulku/.test(playing.sub) && edited && savedDoc?.lines?.[0]?.text === 'Opraveny titulek' && savedDoc?.edited === true &&
           replanned && !!first && !!redo && !!again && !!second && second.durationSeconds > 2 && firstGone && sticky?.position === 'sticky';
         (kine as any).subs.remove(clip1.id);
@@ -3415,8 +3461,8 @@ export async function runTestDriver(kine: {
               end: 3,
               note: 'e2e',
               ...(i === 0
-                ? { speed: 2, filter: 'bw', text: 'E2E', transition: 'flash', sfx: 'whoosh', scene: [{ kind: 'ring', x: 0.4, y: 0.5, size: 0.2, at: 0.5, dur: 1 }] }
-                : { zoom: 1.3, push: true, sfx: 'boom', sfxAt: 1, transition: 'dissolve', card: { text: 'O chvili pozdeji', dur: 1 }, freeze: { at: 1, dur: 1, draw: 'obri korunu' }, scene: [{ kind: 'emoji', emoji: '🔥', x: 0.5, y: 0.3, size: 0.15, at: 0.2, dur: 1 }, { kind: 'lines', at: 1.2, dur: 0.8 }] }),
+                ? { speed: 2, filter: 'bw', text: 'E2E', transition: 'flash', sfx: 'whoosh', textStyle: 'impact', hits: [{ at: 0.4, kind: 'slam' }, { at: 0.9, kind: 'rgb' }], blur: true, scene: [{ kind: 'ring', x: 0.4, y: 0.5, size: 0.2, at: 0.5, dur: 1 }] }
+                : { zoom: 1.3, push: true, sfx: 'boom', sfxAt: 1, transition: 'dissolve', card: { text: 'O chvili pozdeji', dur: 1 }, freeze: { at: 1, dur: 1, draw: 'obri korunu' }, bars: true, detail: { x: 0.5, y: 0.5, w: 0.3, at: 1.5, dur: 0.8 }, scene: [{ kind: 'emoji', emoji: '🔥', x: 0.5, y: 0.3, size: 0.15, at: 0.2, dur: 1 }, { kind: 'lines', at: 1.2, dur: 0.8 }] }),
             })),
           },
           limit: 5,
@@ -3990,7 +4036,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'viewMotionOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiDraftOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'viewMotionOk', 'gridReuseOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'clipFxOk', 'clipFxRenderOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiDraftOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

@@ -7,6 +7,7 @@ import { CLIP_COOLDOWNS, DISCORD_FILE_MAX_BYTES, LIVE_PANEL_IDS, isDiscordWebhoo
 import { applyBrandColor, clipOptionsFor, clipsPlusActive, maxClipSecondsFor } from '../shared/plan';
 import { performanceProfile } from '../shared/performance';
 import { clear, clipMeta, errorText, fileUrl, formatBytes, formatDate, formatDuration, h, isPortrait, thumbImages, glideRebuilt, holdButton, whileHolding } from './ui';
+import { flipPlay, flipSnapshot } from './flip';
 import { closePlayer, openPlayer, openPlayerId, type Neighbors, type PlayerHandle } from './player';
 import { openAiEdit } from './aiEditDialog';
 import { SPEECH_LANGUAGES } from '../shared/speech';
@@ -175,6 +176,10 @@ async function init() {
       return;
     }
     void kine.currentGame().then((g) => {
+      // Stejný stav i hra jako minule (hlavní proces ho posílá i při uložení nastavení): není co kreslit.
+      const key = JSON.stringify([status, g]);
+      if (key === lastStatusKey) return;
+      lastStatusKey = key;
       currentGame = g;
       scheduleRender();
     });
@@ -271,9 +276,38 @@ async function refreshGameNames() {
 }
 
 function update(patch: Partial<Settings>) {
+  if (patch.uiMode && patch.uiMode !== settings.uiMode && Object.keys(patch).length === 1 && wizardStep === null && !quickOnly && !panelOnly) return switchMode(patch.uiMode);
   settings = { ...settings, ...patch };
   render();
   void kine.updateSettings(patch);
+}
+
+/**
+ * Jednoduchý <-> Pro bez stavění okna znovu: co režim schovává, řídí styl (html[data-ui]), takže stačí
+ * přepnout atribut a položky plynule posunout na nová místa (flip.ts). Překreslit je potřeba jen tam,
+ * kde režim mění i obsah (oddíly Záznamu), nebo když spadl filtr, který v Jednoduchém není vidět.
+ */
+function switchMode(mode: Settings['uiMode']) {
+  const before = flipSnapshot(app);
+  const filterDropped = mode === 'simple' && (filters.game !== 'all' || filters.date !== 'all');
+  if (filterDropped) {
+    filters.game = 'all';
+    filters.date = 'all';
+  }
+  settings = { ...settings, uiMode: mode };
+  lastViewKey = viewKeyNow();
+  if (tab === 'settings' || (filterDropped && tab === 'clips')) render();
+  else {
+    document.documentElement.dataset.ui = mode;
+    for (const b of app.querySelectorAll<HTMLElement>('.side-mode-btn')) {
+      b.classList.toggle('active', b.dataset.mode === mode);
+      b.setAttribute('aria-checked', String(b.dataset.mode === mode));
+    }
+    glideRebuilt(app);
+  }
+  const ms = flipPlay(app, before);
+  if (ms > 0) animatingUntil = Date.now() + ms + 40;
+  void kine.updateSettings({ uiMode: mode });
 }
 
 /** Štítek "Clipper" u loga - ať je hned vidět, která z obou appek to je. */
@@ -349,6 +383,7 @@ function renderThrottled() {
  * uprostřed animace a vypadalo to jako sek. Akce hráče (update, kliknutí) kreslí render() rovnou.
  */
 let animatingUntil = 0;
+let lastStatusKey = '';
 function scheduleRender() {
   if (renderQueued) return;
   renderQueued = true;
@@ -666,7 +701,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 let lastViewKey = '';
-let lastMode = '';
+const viewKeyNow = () => `${tab}|${settingsSection}|${appSection}`;
 function render() {
   if (whileHolding(render)) return;
   const renderedBefore = renderedOnce;
@@ -725,21 +760,18 @@ function render() {
   // Obsah při změně pohledu (záložka / oddíl / Jednoduchý-Pro) jemně najede zdola - ne "bum, a je tam".
   // Na překreslení z pozadí (stav z hlavního procesu) se nic neanimuje: klíč pohledu je stejný.
   const calm = document.documentElement.dataset.calm === '1' || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const viewKey = `${tab}|${settingsSection}|${appSection}|${settings.uiMode}`;
+  const viewKey = viewKeyNow();
   const viewChanged = renderedBefore && viewKey !== lastViewKey && !calm;
   lastViewKey = viewKey;
-  // Přepnutí Jednoduchý/Pro: v levém panelu přibydou/zmizí položky - ať nenaskočí skokem, jemně naběhne.
-  const modeChanged = renderedBefore && lastMode !== '' && lastMode !== settings.uiMode && !calm;
-  lastMode = settings.uiMode;
   // Rozjíždí se animace najetí: překreslení z pozadí teď počká, než doběhne (ať ji neutne).
-  if (viewChanged || modeChanged) animatingUntil = Date.now() + 260;
+  if (viewChanged) animatingUntil = Date.now() + 260;
   // Záložka Kine: web přes celé okno + úzká lišta dole, žádný postranní panel
   // (web má svůj vlastní - dva vedle sebe byly matoucí).
   const newMain =
     tab === 'kine'
       ? h('div', { class: 'main kine' }, renderKineTab(), renderKineBar())
       : h('div', { class: 'main' }, h('div', { class: `page ${tab === 'clips' || tab === 'live' ? 'wide' : ''}${viewChanged ? ' view-enter' : ''}` }, renderTab()));
-  if (tab !== 'kine') { const side = renderSide(); if (modeChanged) side.classList.add('view-enter'); app.append(side); }
+  if (tab !== 'kine') app.append(renderSide());
   syncRecTimer();
   syncAudioWatch();
   syncUsageWatch();
@@ -2369,8 +2401,6 @@ function modeSwitch(): HTMLElement {
   const btn = (mode: 'simple' | 'pro', label: string) =>
     h('button', { class: `side-mode-btn ${settings.uiMode === mode ? 'active' : ''}`, 'data-mode': mode, role: 'radio', 'aria-checked': String(settings.uiMode === mode), onclick: () => {
       if (settings.uiMode === mode) return;
-      // Jednoduchý schová výběr hry a období - ať nezůstane zapnutý filtr, který není vidět.
-      if (mode === 'simple') { filters.game = 'all'; filters.date = 'all'; }
       update({ uiMode: mode });
     } }, label);
   return h('div', { class: 'side-mode', 'data-glide': 'mode', role: 'radiogroup', 'aria-label': t('uiMode'), title: t('uiModeHint') }, btn('simple', t('uiModeSimple')), btn('pro', t('uiModePro')));
@@ -5663,6 +5693,10 @@ function openAiEditFor(ids: string[], options: boolean, project?: Clip) {
       pickMusic: () => kine.aiPickMusic(),
       cloudMusic: { list: () => kine.aiCloudMusicList(), use: (id) => kine.aiCloudMusicUse(id), upload: (file) => kine.aiCloudMusicUpload(file), remove: (id) => kine.aiCloudMusicDelete(id) },
       beatSnap: (plan) => kine.aiBeatSnap(plan),
+      musicInfo: (music) => kine.aiMusicInfo(music),
+      sfxFile: (kind) => kine.aiSfxFile(kind),
+      pickInsert: (kind) => kine.aiPickInsert(kind),
+      makeInsert: (req) => kine.aiMakeInsert(req),
       keyStatus: () => kine.aiKeyStatus(),
       setKey: (key, provider) => kine.aiSetKey(key, provider),
       models: (provider, url) => kine.aiModels(provider, url),
@@ -6172,13 +6206,32 @@ function renderClipsView() {
     return container;
   }
 
-  const grid = h('div', { class: `clips ${selected.size > 0 ? 'selecting' : ''} ${filters.trash ? 'in-trash' : ''}` });
-  for (const clip of list) {
-    grid.append(clipCard(clip));
-    if (renaming === clip.id) setTimeout(() => (grid.querySelector(`.clip[data-id="${clip.id}"] .title-edit`) as HTMLInputElement | null)?.focus?.(), 0);
+  // Mřížka klipů (až stovky karet s náhledy) nezávisí na režimu Jednoduchý/Pro ani na stavu z pozadí.
+  // Když se nic z toho, co ji ovlivňuje, nezměnilo (přepnutí režimu, oddílu, stav nahrávání…), použije se
+  // ta samá hotová mřížka znovu - jinak by se stovky karet stavěly a náhledy načítaly znovu (to je ten sek
+  // a "načítání znovu"). Jedna karta se při nahrávání vyměňuje zvlášť (patchClipCards), celé okno překreslí jen změna klipů.
+  const gridClass = `clips ${selected.size > 0 ? 'selecting' : ''} ${filters.trash ? 'in-trash' : ''}`;
+  const sig = clipsGridSig(list);
+  let grid: HTMLElement;
+  if (clipsGridCache && clipsGridCache.sig === sig) {
+    grid = clipsGridCache.node;
+  } else {
+    grid = h('div', { class: gridClass });
+    for (const clip of list) {
+      grid.append(clipCard(clip));
+      if (renaming === clip.id) setTimeout(() => (grid.querySelector(`.clip[data-id="${clip.id}"] .title-edit`) as HTMLInputElement | null)?.focus?.(), 0);
+    }
+    clipsGridCache = { sig, node: grid };
   }
   container.append(grid);
   return container;
+}
+
+/** Hotová mřížka klipů z minulého vykreslení - když se klipy nezměnily, použije se znovu (viz renderClipsView). */
+let clipsGridCache: { sig: string; node: HTMLElement } | null = null;
+/** Všechno, z čeho se karta kreslí (clipCard, uploadState, gameChip) - i mimo klip: účet, jazyk, Discord, hláška u karty. */
+function clipsGridSig(list: Clip[]): string {
+  return JSON.stringify([list, [...selected], filters.trash, renaming, editingGame, shareNote, !!status.account, settings.lang, !!settings.discordWebhook, settings.visibility]);
 }
 
 /**
@@ -6413,6 +6466,10 @@ function patchClipCards(before: Clip[], after: Clip[]): boolean {
     if (preview?.host && old.contains(preview.host)) stopPreview();
     old.replaceWith(clipCard(clip));
   }
+  // Karty jsou aktuální - ať se kvůli nim při dalším překreslení nestaví celá mřížka.
+  // Když už se na překreslení čeká (předchozí změna patch nezvládl), mřížka aktuální není - postaví se znovu.
+  if (renderQueued) clipsGridCache = null;
+  else if (clipsGridCache?.node === grid) clipsGridCache.sig = clipsGridSig(filteredClips());
   return true;
 }
 

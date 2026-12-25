@@ -1,4 +1,4 @@
-import { DEFAULT_SUB_STYLE, sanitizeSubStyle } from './subtitles';
+import { DEFAULT_SUB_STYLE, sanitizeSubStyle, subAnimOf } from './subtitles';
 import { SPEECH_LANGUAGES } from './speech';
 import { aiInstructionsOf, aiTargetOf } from './aiEdit';
 import { aiProviderOf, sanitizeAiRef } from './aiProviders';
@@ -121,6 +121,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiOwnFallback: null,
   aiTargetSeconds: 60,
   aiSubtitles: true,
+  aiSubsAnim: 'pop',
   aiStyle: 'auto',
   aiMusicLibrary: [],
   aiDraft: null,
@@ -387,6 +388,7 @@ export function sanitizeSettings(input: unknown): Settings {
     aiTargetSeconds: aiTargetOf(raw.aiTargetSeconds ?? d.aiTargetSeconds),
     aiSubtitles: bool(raw.aiSubtitles, d.aiSubtitles),
     aiStyle: aiStyleOf(raw.aiStyle),
+    aiSubsAnim: subAnimOf(raw.aiSubsAnim),
     aiMusicLibrary: musicLibraryOf(raw.aiMusicLibrary),
     aiDraft: aiDraftOf(raw.aiDraft),
     // Kdo appku používal už před režimy (prošel průvodcem), zůstává v Pro - nic mu nezmizí.

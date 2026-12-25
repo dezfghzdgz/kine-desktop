@@ -69,7 +69,7 @@ test('nápis střihu, náhled v okně a styly sestřihu', () => {
   assert.deepEqual(fxTitle({ text: 'GG' }, 0.4), { t0: 0.1, t1: 0.6, text: 'GG' });
   assert.deepEqual(fxPreview({}), { filter: '', transform: '', origin: '50% 50%', rate: 1 });
   assert.deepEqual(fxPreview({ zoom: 1.3, focus: 'right', filter: 'bw', speed: 0.5 }), { filter: 'grayscale(1) contrast(1.12)', transform: 'scale(1.3)', origin: '88% 50%', rate: 0.5 });
-  assert.deepEqual([...AI_STYLES], ['auto', 'pro', 'tiktok', 'cinematic', 'meme', 'calm']);
+  assert.deepEqual([...AI_STYLES], ['auto', 'pro', 'montage', 'tiktok', 'cinematic', 'meme', 'calm']);
   assert.equal(AI_STYLE_PROMPTS.auto, '');
   for (const s of AI_STYLES.slice(1)) assert.match(AI_STYLE_PROMPTS[s], /^Style: /);
   assert.equal(aiStyleOf('pro'), 'pro');

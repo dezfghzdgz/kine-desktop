@@ -29,6 +29,27 @@ export type SubSpeaker = {
   voice?: string | null;
 };
 
+export const SUB_ANIMS = ['none', 'pop', 'words'] as const;
+export type SubAnim = (typeof SUB_ANIMS)[number];
+export const subAnimOf = (v: unknown): SubAnim => ((SUB_ANIMS as readonly string[]).includes(String(v)) ? (v as SubAnim) : 'pop');
+/** Řádek po kouscích (1-3 slova) s časem podle délky textu - titulky po slovech jako v krátkých videích. */
+export function wordChunks(text: string, t0: number, t1: number, maxChars = 14): { t0: number; t1: number; text: string }[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  const groups: string[] = [];
+  for (const w of words) {
+    const last = groups[groups.length - 1];
+    if (last !== undefined && last.length + w.length + 1 <= maxChars && last.split(' ').length < 3) groups[groups.length - 1] = `${last} ${w}`;
+    else groups.push(w);
+  }
+  const total = groups.reduce((n, g) => n + g.length + 2, 0);
+  let at = t0;
+  return groups.map((g) => {
+    const from = at;
+    at += ((t1 - t0) * (g.length + 2)) / total;
+    return { t0: from, t1: at, text: g };
+  });
+}
+
 export type SubStyle = {
   /** Výška písma v procentech (3-10) - z čeho, viz subFontPx. */
   size: number;
@@ -42,6 +63,8 @@ export type SubStyle = {
   /** Tmavý podklad pod textem. */
   box: boolean;
   uppercase: boolean;
+  /** Jak titulky naskakují: vůbec / poskočí / po slovech (jen vypálené do AI sestřihu). */
+  anim?: SubAnim;
   /** Před text jméno mluvčího ("Honza: ..."). */
   names: boolean;
 };
@@ -307,7 +330,7 @@ export type AssOptions = {
   /** Jméno písma v systému (Segoe UI, DejaVu Sans...); když chybí, vezme se nejbližší. */
   font: string;
   /** Velké nápisy přes obraz (efekt AI sestřihu "text") - nahoře, tučně, s krátkým naskočením. */
-  titles?: { t0: number; t1: number; text: string }[];
+  titles?: { t0: number; t1: number; text: string; style?: 'title' | 'impact' }[];
   /** Nápis na černé obrazovce (efekt AI sestřihu "card") - uprostřed, bíle, s plynulým objevením. */
   cards?: { t0: number; t1: number; text: string }[];
 };
@@ -343,15 +366,25 @@ export function buildAss(doc: SubtitleDoc, o: AssOptions): string {
     // Popis zvuku / hláška kurzívou (značka se přidává až po vyčištění textu - z textu samotného se žádná nedostane).
     const text = l.fx ? `{\\i1}${plain}` : plain;
     const style = known.has(l.speaker) ? l.speaker : doc.speakers[0]?.id ?? SUB_OTHERS;
-    events.push(`Dialogue: 0,${assTime(l.t0)},${assTime(l.t1)},s_${style},,0,0,0,,${text}`);
+    const anim = st.anim ?? 'none';
+    const pop = '{\\fscx82\\fscy82\\t(0,70,\\fscx108\\fscy108)\\t(70,140,\\fscx100\\fscy100)}';
+    if (anim === 'words' && !l.fx) for (const c of wordChunks(plain, l.t0, l.t1)) events.push(`Dialogue: 0,${assTime(c.t0)},${assTime(c.t1)},s_${style},,0,0,0,,${pop}${c.text}`);
+    else events.push(`Dialogue: 0,${assTime(l.t0)},${assTime(l.t1)},s_${style},,0,0,0,,${anim === 'none' ? '' : pop}${text}`);
   }
   // Nápisy AI sestřihu: vlastní styl (velké, tučné, žluté s tlustým obrysem) nahoře, s naskočením.
   const titleSize = Math.round(fontSize * 1.9);
   if (o.titles && o.titles.length > 0) {
     styles.push(`Style: t_title,${font},${titleSize},${assColor('#ffe14a')},&H000000FF,${assColor('#000000', 0)},${assColor('#000000', 0x50)},-1,0,0,0,100,100,0,0,1,${Math.max(2, Math.round(titleSize * 0.1))},${Math.max(1, Math.round(titleSize * 0.05))},8,${marginH},${marginH},${Math.round(H * 0.1)},1`);
+    // "Úderný" nápis: velký, červený, nakloněný, dole - přiletí a dopadne.
+    const impact = Math.round(fontSize * 2.3);
+    styles.push(`Style: t_impact,${font},${impact},${assColor('#ff2b2b')},&H000000FF,${assColor('#000000', 0)},${assColor('#000000', 0x40)},-1,-1,0,0,100,100,0,0,1,${Math.max(3, Math.round(impact * 0.11))},${Math.max(2, Math.round(impact * 0.05))},2,${marginH},${marginH},${Math.round(H * 0.16)},1`);
     for (const ti of o.titles) {
-      const plain = assText(ti.text);
+      const plain = assText(ti.style === 'impact' ? ti.text.toUpperCase() : ti.text);
       if (!plain || ti.t1 <= ti.t0) continue;
+      if (ti.style === 'impact') {
+        events.push(`Dialogue: 1,${assTime(ti.t0)},${assTime(ti.t1)},t_impact,,0,0,0,,{\\fad(40,120)\\frz3\\fscx190\\fscy190\\t(0,110,\\fscx94\\fscy94)\\t(110,190,\\fscx100\\fscy100)}${plain}`);
+        continue;
+      }
       events.push(`Dialogue: 1,${assTime(ti.t0)},${assTime(ti.t1)},t_title,,0,0,0,,{\\fad(120,180)\\fscx130\\fscy130\\t(0,160,\\fscx100\\fscy100)}${plain}`);
     }
   }

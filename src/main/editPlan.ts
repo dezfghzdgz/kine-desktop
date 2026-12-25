@@ -6,7 +6,7 @@
 import { cameraRect, pipRect, type CameraRect } from '../shared/liveLayout';
 import { SOCIAL_OUTRO_SECONDS, socialFrameSize, socialWatermarkLayout, type SocialCorner, type SocialTarget } from '../shared/social';
 import type { LiveCameraShape } from '../shared/types';
-import { fxAudioFilters, fxFilters, type AiCutFx } from '../shared/aiEffects';
+import { fxAudioFilters, fxFilters, type AiLook, type AiSegment } from '../shared/aiEffects';
 
 /** Co o vstupním klipu víme (z knihovny a z hlavičky souboru). */
 /**
@@ -550,7 +550,10 @@ export function textOverlayPosition(position: TextPosition): string {
  * nakreslený jako PNG (soubor), takže pro ffmpeg je to obrázek.
  */
 export type OverlayItem = {
-  kind: 'image' | 'gif';
+  /** 'gif' i pro video ve smyčce. */
+  kind: 'image' | 'gif' | 'video';
+  /** Přes celý obraz (ořízne se, ať vyplní) - vložky v AI sestřihu. */
+  cover?: boolean;
   file: string;
   cx: number;
   cy: number;
@@ -573,10 +576,10 @@ export function normalizeOverlays(items: unknown): OverlayItem[] {
   for (const raw of items) {
     const o = raw as Partial<OverlayItem> | null;
     if (!o || typeof o.file !== 'string' || !o.file) continue;
-    const kind = o.kind === 'gif' ? 'gif' : 'image';
+    const kind = o.kind === 'gif' || o.kind === 'video' ? o.kind : 'image';
     const from = Number.isFinite(Number(o.from)) && Number(o.from) > 0 ? Number(o.from) : null;
     const to = Number.isFinite(Number(o.to)) && Number(o.to) > 0 ? Number(o.to) : null;
-    out.push({ kind, file: o.file, cx: clamp01(o.cx, 0.5), cy: clamp01(o.cy, 0.5), w: Math.max(0.02, clamp01(o.w, 0.3)), from, to: to !== null && from !== null && to <= from ? null : to, ...(o.fade === true ? { fade: true } : {}) });
+    out.push({ kind, file: o.file, cx: clamp01(o.cx, 0.5), cy: clamp01(o.cy, 0.5), w: Math.max(0.02, clamp01(o.w, 0.3)), from, to: to !== null && from !== null && to <= from ? null : to, ...(o.fade === true ? { fade: true } : {}), ...(o.cover === true ? { cover: true } : {}) });
     if (out.length >= OVERLAY_MAX) break;
   }
   return out;
@@ -584,6 +587,8 @@ export function normalizeOverlays(items: unknown): OverlayItem[] {
 
 /** Vstupní volby ffmpeg pro soubor překryvu: obrázek se opakuje donekonečna, GIF ve smyčce. */
 export function overlayInputArgs(item: OverlayItem): string[] {
+  // Video začne hrát od začátku ve chvíli, kdy se má ukázat (ne uprostřed).
+  if (item.kind === 'video') return ['-itsoffset', (item.from ?? 0).toFixed(3), '-stream_loop', '-1', '-i', item.file];
   return item.kind === 'gif' ? ['-stream_loop', '-1', '-i', item.file] : ['-loop', '1', '-i', item.file];
 }
 
@@ -598,13 +603,14 @@ export function overlayPixelWidth(item: OverlayItem, frameWidth: number): number
  * v daném čase. `shortest=1`: překryvy jsou nekonečné (smyčka), výsledek
  * končí s videem. `frameWidth` = šířka výsledného obrazu (po výřezu na výšku).
  */
-export function overlayFilter(item: OverlayItem, inputIndex: number, inLabel: string, outLabel: string, tag: string, frameWidth: number): string {
+export function overlayFilter(item: OverlayItem, inputIndex: number, inLabel: string, outLabel: string, tag: string, frameWidth: number, frameHeight = 0): string {
   const px = overlayPixelWidth(item, frameWidth);
+  const size = item.cover && frameHeight > 0 ? `scale=${even(frameWidth)}:${even(frameHeight)}:force_original_aspect_ratio=increase,crop=${even(frameWidth)}:${even(frameHeight)}` : `scale=w=${px}:h=-2`;
   const from = item.from ?? null;
   const to = item.to ?? null;
   // Plynulé naskočení / zmizení (průhlednost) - časy obrázku ve smyčce běží stejně jako výsledek.
   const fades = item.fade ? [`fade=t=in:st=${(from ?? 0).toFixed(3)}:d=0.15:alpha=1`, ...(to !== null ? [`fade=t=out:st=${Math.max(0, to - 0.2).toFixed(3)}:d=0.2:alpha=1`] : [])] : [];
-  const parts = [`[${inputIndex}:v]format=rgba,scale=w=${px}:h=-2${fades.map((f) => `,${f}`).join('')}[${tag}s]`];
+  const parts = [`[${inputIndex}:v]format=rgba,${size}${fades.map((f) => `,${f}`).join('')}[${tag}s]`];
   const enable = from !== null ? (to !== null ? `:enable='between(t,${from.toFixed(3)},${to.toFixed(3)})'` : `:enable='gte(t,${from.toFixed(3)})'`) : to !== null ? `:enable='lte(t,${to.toFixed(3)})'` : '';
   parts.push(`${inLabel}[${tag}s]overlay=x='W*${item.cx.toFixed(4)}-w/2':y='H*${item.cy.toFixed(4)}-h/2':shortest=1:format=auto${enable}${outLabel}`);
   return parts.join(';');
@@ -652,9 +658,26 @@ export type TrimPlanOptions = {
   fadeIn?: boolean;
   fadeOut?: boolean;
   /** Efekty AI sestřihu (přiblížení, otřes, filtr, přechod) - shared/aiEffects. Rychlost je `speed`. */
-  look?: AiCutFx | null;
+  look?: AiLook | null;
+  /** Rychlostní rampa: úseky (vteřiny od začátku výběru) s vlastní rychlostí - místo `speed`. */
+  segments?: AiSegment[] | null;
+  /** Má klip zvuk? (rampa ho musí rozstříhat ve filtru; neznámé = ano) */
+  hasAudio?: boolean;
   webm: boolean;
 };
+
+/** Výraz setpts pro rampu: čas klipu -> čas výsledku po úsecích. */
+function rampPts(segments: readonly AiSegment[]): string {
+  let out = 0;
+  const rows = segments.map((x) => {
+    const row = { to: x.to, expr: `${out.toFixed(4)}+(T-STARTT-${x.from.toFixed(3)})/${x.speed}` };
+    out += (x.to - x.from) / x.speed;
+    return row;
+  });
+  let e = rows[rows.length - 1].expr;
+  for (let i = rows.length - 2; i >= 0; i--) e = `if(lt(T-STARTT,${rows[i].to.toFixed(3)}),${rows[i].expr},${e})`;
+  return `(${e})/TB`;
+}
 
 /** Délka roztmívačky a zatmívačky (s); u krátkého klipu nejvýš čtvrtina délky. */
 export const FADE_SECONDS = 0.5;
@@ -870,7 +893,8 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   const start = Math.max(0, o.start);
   const length = Math.max(0.2, o.end - start);
   const speed = normalizeSpeed(o.speed ?? 1);
-  const outputSeconds = length / speed;
+  const segments = o.segments && o.segments.length > 1 && !o.camera && !o.pip ? o.segments : null;
+  const outputSeconds = segments ? segments.reduce((sum, x) => sum + (x.to - x.from) / x.speed, 0) : length / speed;
   const args = ['-y', '-ss', start.toFixed(3), '-t', length.toFixed(3), '-i', input];
   const overlays = o.overlays ?? [];
   const camera = o.camera ?? null;
@@ -895,13 +919,29 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
   // Obraz: [výřez] -> [rychlost] -> [text] -> [překryvy] -> [obraz v obraze] -> [kamera]. Bez nich stačí jednoduchý filtr.
   const crop = verticalCropFilter(o.vertical, o.cropPos);
   const speedFilters: string[] = [];
-  if (speed !== 1) {
+  const fpsOut = Math.min(120, Math.max(1, Math.round(o.sourceFps ?? 60)));
+  // Rozmazání pohybem: sousední snímky se smíchají dřív, než se zrychlený obraz proředí.
+  const blur = o.look?.blur ? ['tmix=frames=3:weights=1 2 1'] : [];
+  if (segments) speedFilters.push(`setpts='${rampPts(segments)}'`, ...blur, `fps=${fpsOut}`);
+  else if (speed === 1) speedFilters.push(...blur);
+  if (speed !== 1 && !segments) {
     // Po setpts neví kodér snímkovou frekvenci (a vzal by 25 fps, zpomalení by ztrácelo snímky) - srovná se na frekvenci zdroje.
-    speedFilters.push(`setpts=(PTS-STARTPTS)/${speed}`, `fps=${Math.min(120, Math.max(1, Math.round(o.sourceFps ?? 60)))}`);
+    speedFilters.push(`setpts=(PTS-STARTPTS)/${speed}`, ...blur, `fps=${fpsOut}`);
   }
   // Zvuk podle volby (všechny stopy / jeden zdroj / dvojice smíchaná / nic); rychlost přes atempo (výška hlasu zůstane).
   const audio: { maps: string[]; tracks: AudioTrackKind[] | null; mix?: string } = o.firstAudioOnly && !o.mute ? { maps: ['-map', '0:a:0?'], tracks: (o.audioTracks ?? []).slice(0, 1) } : trimAudioPlan(o.audioTracks, o.mute ? 'none' : o.audio, o.trackGains ?? null);
-  const tempo = atempoChain(speed);
+  // Rampa: zvuk se rozstříhá na stejné úseky, každý se zrychlí / zpomalí a slepí zpátky.
+  if (segments && audio.maps.length > 0) {
+    const src = '[0:a:0]';
+    if (o.hasAudio === false) audio.maps = [];
+    else {
+      const n = segments.length;
+      audio.mix = `${src}asplit=${n}${segments.map((_, i) => `[ra${i}]`).join('')};${segments.map((x, i) => `[ra${i}]${[`atrim=${x.from.toFixed(3)}:${x.to.toFixed(3)}`, 'asetpts=PTS-STARTPTS', atempoChain(x.speed)].filter(Boolean).join(',')}[rb${i}]`).join(';')};${segments.map((_, i) => `[rb${i}]`).join('')}concat=n=${n}:v=0:a=1[amix]`;
+      audio.maps = ['-map', '[amix]'];
+    }
+    audio.tracks = audio.maps.length > 0 ? ['mix'] : [];
+  }
+  const tempo = segments ? null : atempoChain(speed);
   const fades = fadeFilters(outputSeconds, o.fadeIn, o.fadeOut);
   // Efekty AI sestřihu: na obraz hry (rozměr po výřezu na výšku), přechod až na hotový obraz.
   const lookSrcW = o.sourceWidth && o.sourceWidth > 0 ? o.sourceWidth : 1920;
@@ -950,7 +990,7 @@ export function trimArgs(input: string, output: string, o: TrimPlanOptions): Tri
     }
     overlays.forEach((item, i) => {
       const next = `[vo${i}]`;
-      chains.push(overlayFilter(item, overlayBase + i, label, next, `o${i}`, frameWidth));
+      chains.push(overlayFilter(item, overlayBase + i, label, next, `o${i}`, frameWidth, srcH));
       label = next;
     });
     if (pip && !pip.swapped) {

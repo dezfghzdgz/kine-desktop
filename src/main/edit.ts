@@ -39,6 +39,8 @@ export type TrimOptions = {
   trackGains?: Partial<Record<'game' | 'mic' | 'chat', number>> | null;
   /** Rychlost: 0,5 zpomalí na polovinu, 2 zrychlí dvakrát (zvuk se přizpůsobí, výška hlasu zůstane). */
   speed?: number;
+  /** Rychlostní rampa (úseky s vlastní rychlostí) - místo `speed`. */
+  segments?: import('../shared/aiEffects').AiSegment[] | null;
   /** Text přes video (PNG s průhledností, nakreslený oknem) a kde leží. */
   overlay?: { file: string; position: TextPosition } | null;
   /** Překryvy kdekoli v obraze (text jako PNG, obrázky, GIFy) - editPlan.OverlayItem. */
@@ -150,6 +152,8 @@ export async function trimClip(input: string, output: string, options: TrimOptio
     look: hasLook ? options.look : null,
     sourceWidth: info?.width ?? null,
     sourceHeight: info?.height ?? null,
+    segments: options.segments ?? null,
+    hasAudio: info?.hasAudio,
     webm: /\.webm$/i.test(output),
   });
   await runWithProgress(plan.args, plan.outputSeconds, 'zkrácení klipu', onProgress, options.low === true, options.subtitles?.dir);
@@ -247,6 +251,11 @@ export async function renderCard(output: string, o: Parameters<typeof cardArgs>[
   const plan = cardArgs(output, o);
   await runWithProgress(plan.args, plan.outputSeconds, 'černá obrazovka s nápisem', onProgress, false, plan.cwd);
   return describe(output, plan.outputSeconds);
+}
+
+/** Zvukový efekt (vstup lavfi ze sfxSource) do souboru WAV - pro náhled. */
+export async function renderSfx(source: string, output: string): Promise<void> {
+  await runWithProgress(['-y', '-f', 'lavfi', '-i', source, '-progress', 'pipe:1', '-nostats', '-loglevel', 'error', '-c:a', 'pcm_s16le', output], 2, 'zvukový efekt');
 }
 
 /** Hudba a zvukové efekty do hotového videa (obraz se kopíruje) - editPlan.finalMixArgs. */

@@ -82,6 +82,7 @@ const kine = {
       cropPos?: number | null;
       audio?: 'mix' | 'none' | 'game' | 'mic' | 'chat' | 'game+mic' | 'game+chat' | 'mic+chat';
       speed?: number;
+      look?: unknown;
       overlays?: { kind: 'text' | 'image' | 'gif'; png?: Uint8Array; file?: string; cx: number; cy: number; w: number; from?: number | null; to?: number | null }[] | null;
       text?: { png: Uint8Array; position: 'top' | 'center' | 'bottom' } | null;
       subtitles?: SubtitleDoc | null;
@@ -112,6 +113,10 @@ const kine = {
   aiCloudMusicUpload: (file: string): Promise<{ id: string; name: string; sizeBytes: number; durationSeconds: number | null }> => ipcRenderer.invoke('ai:cloudMusicUpload', file),
   aiCloudMusicUse: (id: string): Promise<{ file: string; name: string; durationSeconds: number | null }> => ipcRenderer.invoke('ai:cloudMusicUse', id),
   aiCloudMusicDelete: (id: string): Promise<void> => ipcRenderer.invoke('ai:cloudMusicDelete', id),
+  aiMusicInfo: (music: AiMusic): Promise<{ beats: number[]; drop: number | null; bpm: number | null } | null> => ipcRenderer.invoke('ai:musicInfo', music),
+  aiSfxFile: (kind: string): Promise<string | null> => ipcRenderer.invoke('ai:sfxFile', kind),
+  aiPickInsert: (kind: string): Promise<{ file: string; name: string } | null> => ipcRenderer.invoke('ai:pickInsert', kind),
+  aiMakeInsert: (req: { clip: string; at: number; prompt: string }): Promise<{ file: string; name: string }> => ipcRenderer.invoke('ai:makeInsert', req),
   aiBeatSnap: (plan: AiPlan): Promise<AiPlan> => ipcRenderer.invoke('ai:beatSnap', plan),
   /** Klíč k vlastní AI se jen ukládá (zašifrovaně) - zpátky do okna se nevrací. */
   aiKeyStatus: (): Promise<{ hasKey: boolean; canStore: boolean; watermark: boolean; keys?: Record<string, boolean> }> => ipcRenderer.invoke('ai:keyStatus'),

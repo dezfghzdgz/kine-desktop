@@ -278,7 +278,7 @@ test('plán s efekty: efekty z odpovědi AI se očistí, délka počítá se zry
       title: 'Efekty',
       cuts: [
         { clip: 1, start: 10, end: 20, note: 'zpomalit', speed: 0.5, zoom: 1.3, focus: 'top', push: true, filter: 'cinematic', transition: 'flash', shake: true, text: 'NE!' },
-        { clip: 'b', start: 0, end: 10, speed: 2, filter: 'neon', zoom: 9, text: '{\\pos(1,1)}hack' },
+        { clip: 'b', start: 0, end: 10, speed: 2, filter: 'duhovy', zoom: 9, text: '{\\pos(1,1)}hack' },
       ],
     },
     clips,

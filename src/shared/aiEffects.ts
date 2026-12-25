@@ -9,7 +9,7 @@
  */
 
 export const AI_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
-export const AI_FILTERS = ['vivid', 'warm', 'cold', 'bw', 'vintage', 'dramatic', 'cinematic'] as const;
+export const AI_FILTERS = ['vivid', 'warm', 'cold', 'bw', 'vintage', 'dramatic', 'cinematic', 'teal', 'neon'] as const;
 export type AiFilter = (typeof AI_FILTERS)[number];
 export const AI_TRANSITIONS = ['fade', 'flash', 'dissolve', 'dip', 'wipe', 'slide', 'circle', 'zoom', 'blur', 'pixel', 'glitch'] as const;
 export type AiTransition = (typeof AI_TRANSITIONS)[number];
@@ -65,6 +65,26 @@ export type AiSceneFx = { kind: AiSceneKind; x: number; y: number; size: number;
 /** Zastavený snímek: v čase `at` (od začátku střihu, v klipu) se obraz na `dur` s zastaví; `draw` = co do něj má AI dokreslit (Kine AI Pro). */
 export type AiFreeze = { at: number; dur: number; draw?: string };
 
+/**
+ * Montážní efekty (0.38.0) - podle toho, co dělají lidé v herních editech na hudbu:
+ *  - `hits` = okamžik zásahu (kill, výbuch): úder přiblížením, záblesk, otřes, rozjeté barvy, nebo všechno;
+ *  - `ramp` = rychlostní rampa: rychle k okamžiku, na něm zpomalit, zase rozjet;
+ *  - `blur` = rozmazání pohybem, `bars` = filmové pruhy, `pulse` = jemné cuknutí na každou dobu hudby;
+ *  - `detail` = zvětšený výřez (jméno v killfeedu, kdo mluví) přes rozmazaný obraz;
+ *  - `insert` = vlastní obrázek / GIF / video hráče přes obraz (nikdy od AI - ta si o něj jen řekne, viz needs).
+ */
+export const AI_HIT_KINDS = ['punch', 'flash', 'shake', 'rgb', 'slam'] as const;
+export type AiHitKind = (typeof AI_HIT_KINDS)[number];
+export type AiHit = { at: number; kind: AiHitKind };
+export const AI_HITS_MAX = 8;
+export type AiRamp = { at: number; slow: number };
+export type AiDetail = { x: number; y: number; w: number; at: number; dur: number };
+export const AI_INSERT_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'mp4', 'webm', 'mov'] as const;
+/** `full` = přes celý obraz, `pop` = okénko uprostřed. */
+export type AiInsert = { file: string; name: string; at: number; dur: number; fit: 'full' | 'pop' };
+export const AI_TEXT_STYLES = ['title', 'impact'] as const;
+export type AiTextStyle = (typeof AI_TEXT_STYLES)[number];
+
 /** Efekty jednoho střihu - všechno volitelné; bez nich je střih obyčejný. */
 export type AiCutFx = {
   /** 0,5 = zpomalení na polovinu, 2 = dvakrát rychleji (zvuk se přizpůsobí). */
@@ -88,7 +108,18 @@ export type AiCutFx = {
   /** Efekty ve scéně (nejvýš AI_SCENE_MAX). */
   scene?: AiSceneFx[];
   freeze?: AiFreeze;
+  hits?: AiHit[];
+  ramp?: AiRamp;
+  blur?: boolean;
+  bars?: boolean;
+  pulse?: boolean;
+  detail?: AiDetail;
+  insert?: AiInsert;
+  /** 'impact' = velký červený nakloněný nápis dole (jako v meme editech), jinak žlutý nahoře. */
+  textStyle?: AiTextStyle;
 };
+/** Všechna pole efektů - okno i úprava plánu je podle něj mažou a kopírují (ať se na žádné nezapomene). */
+export const AI_FX_KEYS = ['speed', 'zoom', 'focus', 'push', 'filter', 'transition', 'shake', 'text', 'textStyle', 'sfx', 'sfxAt', 'card', 'scene', 'freeze', 'hits', 'ramp', 'blur', 'bars', 'pulse', 'detail', 'insert'] as const satisfies readonly (keyof AiCutFx)[];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -111,6 +142,7 @@ export function sanitizeCutFx(raw: unknown): AiCutFx {
   if (r.shake === true) out.shake = true;
   const text = typeof r.text === 'string' ? r.text.replace(/[\u0000-\u001f{}\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, AI_TEXT_MAX) : '';
   if (text) out.text = text;
+  if (text && r.textStyle === 'impact') out.textStyle = 'impact';
   const num = (v: unknown, fallback: number) => (Number.isFinite(Number(v)) && v !== null && v !== '' && typeof v !== 'boolean' ? Number(v) : fallback);
   if ((AI_SFX as readonly string[]).includes(String(r.sfx))) {
     out.sfx = r.sfx as AiSfx;
@@ -142,7 +174,115 @@ export function sanitizeCutFx(raw: unknown): AiCutFx {
       out.freeze = freeze;
     }
   }
+  if (Array.isArray(r.hits)) {
+    const hits: AiHit[] = [];
+    for (const item of r.hits.slice(0, 24)) {
+      const h = (item && typeof item === 'object' ? item : { at: item, kind: 'punch' }) as Record<string, unknown>;
+      const at = num(h.at, -1);
+      if (at < 0 || at > 600) continue;
+      const kind = (AI_HIT_KINDS as readonly string[]).includes(String(h.kind)) ? (h.kind as AiHitKind) : 'punch';
+      if (hits.some((x) => x.kind === kind && Math.abs(x.at - at) < 0.12)) continue;
+      hits.push({ at: round2(at), kind });
+      if (hits.length >= AI_HITS_MAX) break;
+    }
+    if (hits.length > 0) out.hits = hits.sort((a, b) => a.at - b.at);
+  }
+  // Rampa mění čas uvnitř střihu - se zastaveným snímkem ani s pevnou rychlostí se neskládá.
+  if (r.ramp && typeof r.ramp === 'object' && !out.freeze) {
+    const x = r.ramp as Record<string, unknown>;
+    const at = num(x.at, -1);
+    if (at >= 0 && at <= 600) {
+      out.ramp = { at: round2(at), slow: round2(Math.max(0.3, Math.min(0.8, num(x.slow, 0.45)))) };
+      delete out.speed;
+    }
+  }
+  if (r.blur === true) out.blur = true;
+  if (r.bars === true) out.bars = true;
+  if (r.pulse === true) out.pulse = true;
+  if (r.detail && typeof r.detail === 'object') {
+    const d = r.detail as Record<string, unknown>;
+    const at = num(d.at, -1);
+    const lim = (v: unknown, f: number, lo: number, hi: number) => round2(Math.max(lo, Math.min(hi, num(v, f))));
+    if (at >= 0 && at <= 600) out.detail = { x: lim(d.x, 0.85, 0, 1), y: lim(d.y, 0.12, 0, 1), w: lim(d.w, 0.25, 0.1, 0.6), at: round2(at), dur: lim(d.dur, 1.2, 0.4, 4) };
+  }
+  if (r.insert && typeof r.insert === 'object') {
+    const x = r.insert as Record<string, unknown>;
+    const file = typeof x.file === 'string' ? x.file.trim() : '';
+    const ext = (file.split('.').pop() ?? '').toLowerCase();
+    const at = num(x.at, 0);
+    if (file && file.length <= 1000 && !/[\u0000-\u001f]/.test(file) && (AI_INSERT_EXTENSIONS as readonly string[]).includes(ext) && at >= 0 && at <= 600)
+      out.insert = { file, name: String(x.name ?? file.split(/[\\/]/).pop() ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120), at: round2(at), dur: round2(Math.max(0.3, Math.min(6, num(x.dur, 1.2)))), fit: x.fit === 'pop' ? 'pop' : 'full' };
+  }
   return out;
+}
+
+// ---- čas uvnitř střihu -----------------------------------------------------------------------------
+
+export type AiSegment = { from: number; to: number; speed: number };
+const RAMP_IN = 2;
+const RAMP_OUT = 1.4;
+/** Úseky střihu a jejich rychlost (vteřiny klipu od začátku střihu). Bez rampy jeden úsek. */
+export function cutSegments(cut: { start: number; end: number } & AiCutFx): AiSegment[] {
+  const length = Math.max(0, cut.end - cut.start);
+  const ramp = cut.ramp;
+  if (!ramp || ramp.at >= length - 0.05 || length < 0.8) return [{ from: 0, to: length, speed: cut.speed && cut.speed > 0 ? cut.speed : 1 }];
+  const s = Math.max(0, ramp.at - 0.12);
+  const e = Math.min(length, ramp.at + 0.4);
+  const marks: AiSegment[] = [
+    { from: 0, to: s - 0.24, speed: RAMP_IN },
+    { from: s - 0.24, to: s, speed: 1.2 },
+    { from: s, to: e, speed: ramp.slow },
+    { from: e, to: e + 0.2, speed: 0.9 },
+    { from: e + 0.2, to: length, speed: RAMP_OUT },
+  ];
+  const out: AiSegment[] = [];
+  for (const m of marks) {
+    const from = Math.max(0, m.from);
+    const to = Math.min(length, m.to);
+    if (to - from < 0.02) continue;
+    out.push({ from: out.length === 0 ? 0 : out[out.length - 1].to, to, speed: m.speed });
+  }
+  if (out.length > 0) out[out.length - 1].to = length;
+  return out.length > 0 ? out : [{ from: 0, to: length, speed: 1 }];
+}
+/** Posune začátek střihu v klipu o `by` vteřin; časy efektů se přepočítají, ať zůstanou na stejném okamžiku klipu. */
+export function shiftCutStart<C extends { start: number; end: number } & AiCutFx>(cut: C, by: number): C {
+  const at = (v: number) => round2(Math.max(0, v - by));
+  return {
+    ...cut,
+    start: round2(cut.start + by),
+    ...(cut.hits ? { hits: cut.hits.map((h) => ({ ...h, at: at(h.at) })) } : {}),
+    ...(cut.ramp ? { ramp: { ...cut.ramp, at: at(cut.ramp.at) } } : {}),
+    ...(cut.scene ? { scene: cut.scene.map((s) => ({ ...s, at: at(s.at) })) } : {}),
+    ...(cut.detail ? { detail: { ...cut.detail, at: at(cut.detail.at) } } : {}),
+    ...(cut.freeze ? { freeze: { ...cut.freeze, at: at(cut.freeze.at) } } : {}),
+    ...(cut.insert ? { insert: { ...cut.insert, at: at(cut.insert.at) } } : {}),
+    ...(cut.sfx ? { sfxAt: at(cut.sfxAt ?? 0) } : {}),
+  };
+}
+/** Vteřina klipu (od začátku střihu) -> vteřina výsledku (od začátku obrazu střihu, bez černé obrazovky). */
+export function cutTimeOut(cut: { start: number; end: number } & AiCutFx, at: number): number {
+  let out = 0;
+  for (const seg of cutSegments(cut)) {
+    if (at <= seg.from) break;
+    out += (Math.min(at, seg.to) - seg.from) / seg.speed;
+  }
+  return out + (cut.freeze && at > cut.freeze.at ? cut.freeze.dur : 0);
+}
+/** Opačně: vteřina výsledku -> vteřina klipu od začátku střihu. */
+export function cutTimeIn(cut: { start: number; end: number } & AiCutFx, out: number): number {
+  let t = Math.max(0, out);
+  if (cut.freeze) {
+    const hold = cutTimeOut({ ...cut, freeze: undefined }, cut.freeze.at);
+    if (t > hold) t = Math.max(hold, t - cut.freeze.dur);
+  }
+  const segs = cutSegments(cut);
+  for (const seg of segs) {
+    const d = (seg.to - seg.from) / seg.speed;
+    if (t <= d) return seg.from + t * seg.speed;
+    t -= d;
+  }
+  return segs[segs.length - 1].to;
 }
 
 /** Jeden efekt ve scéně z cizích dat; nesmysl = null. Emoji jen ze seznamu, text výbuchu krátký. */
@@ -178,7 +318,20 @@ export function hasFx(fx: AiCutFx): boolean {
 
 /** Délka střihu ve výsledku (se zrychlením / zpomalením a zastaveným snímkem). */
 export function cutOutputSeconds(cut: { start: number; end: number } & AiCutFx): number {
-  return Math.max(0, cut.end - cut.start) / (cut.speed && cut.speed > 0 ? cut.speed : 1) + (cut.freeze?.dur ?? 0) + (cut.card?.dur ?? 0);
+  return cutSegments(cut).reduce((sum, x) => sum + (x.to - x.from) / x.speed, 0) + (cut.freeze?.dur ?? 0) + (cut.card?.dur ?? 0);
+}
+
+/** Konec střihu, aby ve výsledku trval `seconds` (rampa a zastavení se počítají); nejdál na konec klipu. */
+export function endForOutput(cut: { start: number; end: number } & AiCutFx, seconds: number, clipSeconds: number): number {
+  let lo = cut.start + 0.1;
+  let hi = clipSeconds;
+  if (cutOutputSeconds({ ...cut, card: undefined, end: hi }) <= seconds) return round2(hi);
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (cutOutputSeconds({ ...cut, card: undefined, end: mid }) < seconds) lo = mid;
+    else hi = mid;
+  }
+  return round2(hi);
 }
 
 // ---- texty pro AI ---------------------------------------------------------------------------------
@@ -195,16 +348,29 @@ export const AI_FX_PROMPT = [
   '"text": a short on-screen title for the start of the cut (max 40 characters, in the same language as the title) - only for key moments, not on every cut;',
   '"sfx": a sound effect - "whoosh" (fast transition), "boom" (big impact, kill, explosion, drop), "hit" (punch, hit, headshot), "ding" (success, achievement), "riser" (tension that ends exactly at "sfxAt", e.g. right before the best moment), "glitch", "shutter" (photo moment, freeze), "pop" (something appears), "bass" (deep drop), "buzzer" (fail, mistake), "scratch" (record scratch - sudden stop, freeze, awkward moment) - with "sfxAt": seconds from the start of the cut (default 0);',
   '"scene": up to 3 visual effects drawn over the picture: [{"kind": "ring" (circle around something) | "arrow" (arrow pointing at something; x,y = its tip) | "emoji" (with "emoji": one of 😂 💀 🔥 😱 👀 😎 🤯 💯 ❤️ 👑 🤡 😭) | "burst" (comic explosion with a short "text", max 12 characters, e.g. "BOOM!") | "lines" (speed lines around the whole picture), "x": 0-1, "y": 0-1 (where the thing is on screen, from the left and from the top - only if you saw it in the frames or the video; otherwise use "emoji", "burst" or "lines" near the middle), "size": 0.08-0.4 (width as a part of the picture), "at": seconds from the start of the cut, "dur": seconds}];',
-  '"freeze": {"at": seconds from the start of the cut, "dur": 0.8-2, "draw": what to draw on the frozen picture in a few words (optional, e.g. "a huge crown on the player")} - the picture stops for a moment, great for the funniest or most epic instant (at most 1-2 per video).',
+  '"freeze": {"at": seconds from the start of the cut, "dur": 0.8-2, "draw": what to draw on the frozen picture in a few words (optional, e.g. "a huge crown on the player")} - the picture stops for a moment, great for the funniest or most epic instant (at most 1-2 per video);',
+  '"hits": [{"at": seconds from the start of the cut, "kind": "punch" (quick zoom bump) | "flash" (white flash) | "shake" | "rgb" (colour split) | "slam" (all of it - only for the biggest moments)}] - an accent exactly on a kill, shot, explosion or punchline;',
+  '"ramp": {"at": seconds from the start of the cut, "slow": 0.3-0.8} - a speed ramp: the picture rushes to that instant, slows down on it and speeds up again (do not combine with "speed" or "freeze"); "blur": true adds motion blur to fast pictures; "bars": true adds cinema bars; "pulse": true makes the picture bump softly on every music beat (only with music);',
+  '"detail": {"x": 0-1, "y": 0-1, "w": 0.1-0.6, "at": seconds, "dur": 0.6-2} - an enlarged crop of a small thing on screen (a name in the kill feed, who is talking, a score) over the blurred picture; x,y = its centre - only if you saw it in the frames;',
+  '"textStyle": "impact" - big red slanted caption at the bottom instead of the title at the top, for a funny spoken line.',
 ].join(' ');
 
-export const AI_STYLES = ['auto', 'pro', 'tiktok', 'cinematic', 'meme', 'calm'] as const;
+/** O co si AI může říct (chybí jí to ke zadání) a oprava špatně slyšených titulků. Stejný text je na serveru. */
+export const AI_EXTRAS_PROMPT =
+  'You may add "needs" to the JSON: things you are missing that the creator could give you, at most 3, only when they would clearly improve THIS video or the brief asks for them: [{"kind": "music" | "image" | "video", "what": short description in the language of the title of what exactly to look for (e.g. a reaction picture of a shocked face), "why": max 12 words, "cut": number of the cut it belongs to (1-based), "at": seconds from the start of that cut, "dur": 0.5-3, "draw": for an image, an English prompt an image generator could use}]. The plan must work without them. You may also add "subs": corrections of subtitle lines inside your cuts that speech recognition clearly got wrong: [{"clip": number, "t": start time of the line in the clip, "text": the corrected line in the spoken language, or "" to hide a line that is nonsense}]. Correct a line only when the context makes the right words clear; hide it when they cannot be understood; leave good lines alone.';
+
+/** Styl "montáž": herní edit na hudbu. Stejný text je na serveru Kine (lib/kineAi.ts). */
+export const AI_MONTAGE_PROMPT =
+  'Style: gaming MONTAGE - a hype edit cut to music, like the best human-made frag movies. This style overrides the general advice to use few effects. Structure: a short calm intro (one or two longer cuts, "bars": true, slow "push" zoom), a build-up where the cuts get shorter, the best kill exactly on the drop, then fast action, and one last strong moment as the ending. Cut only to moments where something happens: 0.5-3 seconds per cut, no walking, no menus, no scoreboard. Every cut with a kill or impact gets "hits" at that exact time - "punch" for a normal kill, "slam" for the best ones and the drop, "flash" for sniper shots; use "ramp" on the best 3-5 kills; "blur": true on fast cuts; "pulse": true in the intense part of the music; transitions "blur", "zoom" or "flash" between places, plain cuts inside one fight. Keep one look for the whole video: "teal" (default) or "neon". Almost no text: at most one short title with "textStyle": "impact". No emoji, no bursts, no arrows. Sounds only where the music leaves room: "whoosh" on a fast transition, "bass" on the drop.';
+
+export const AI_STYLES = ['auto', 'pro', 'montage', 'tiktok', 'cinematic', 'meme', 'calm'] as const;
 export type AiStyle = (typeof AI_STYLES)[number];
 
 /** Styly sestřihu (předvolby) - co přesně se AI řekne. Stejné texty jsou na serveru Kine (lib/kineAi.ts). */
 export const AI_STYLE_PROMPTS: Record<AiStyle, string> = {
   auto: '',
   pro: 'Style: make it look like a professional edit - a strong hook, tight cuts without dead air, punch-in zooms on reactions, slow motion on the best moment, flash transitions with "whoosh" or "boom" sounds on big moments, one consistent vivid or cinematic filter, short titles for key moments and a ring or arrow on the important thing.',
+  montage: AI_MONTAGE_PROMPT,
   tiktok: 'Style: fast vertical-video pace - very short cuts (2-6 s), start with the most surprising moment, speed up anything slow, flash transitions, punch-in zooms, "whoosh" and "pop" sounds, emoji reactions and short punchy titles.',
   cinematic: 'Style: cinematic - longer calm cuts, "dissolve" transitions between scenes and a "dip" to black before the final part, fade transitions, the cinematic filter, slow push-in zooms and slow motion on the highlight, a "riser" before it and a deep "bass" on it; no meme titles, no emoji.',
   meme: 'Style: meme edit - build up to the funny moment, then punch-in zoom with shake on the reaction, a freeze with a drawing and a "scratch" sound, "buzzer" on fails, emoji (💀 😂 🤡) and bursts, funny short titles; exaggerate the comedy.',
@@ -241,21 +407,80 @@ const FILTERS: Record<AiFilter, string> = {
   vintage: 'curves=preset=vintage',
   dramatic: 'eq=contrast=1.22:saturation=0.85:brightness=-0.02,vignette=PI/5',
   cinematic: 'eq=contrast=1.08:saturation=0.92,colorbalance=rs=-0.03:bs=0.04:rh=0.04:bh=-0.03',
+  // Montážní vzhled: tyrkysové stíny a světla, tvrdší kontrast (oranžová a červená zůstanou vidět).
+  teal: "eq=contrast=1.2:saturation=1.12:gamma=0.95,lutyuv=u='clip(val+7,0,255)':v='clip(val-12,0,255)'",
+  neon: 'eq=contrast=1.12:saturation=1.55:gamma=0.95',
 };
+/** Filtry se září: světlá místa se rozpijí (zmenšená rozmazaná kopie přes obraz). */
+const GLOW: Partial<Record<AiFilter, number>> = { teal: 0.35, neon: 0.6 };
 
 /**
  * Filtry ffmpeg pro efekty střihu. `base` jde na obraz hry (po výřezu a rychlosti, před překryvy,
  * kamerou a titulky - ty se nepřibližují), `end` úplně nakonec (přechod přes celý obraz).
  * `frame` = rozměr obrazu v tu chvíli (sudá čísla), `fps` snímková frekvence, `seconds` délka výsledku.
  */
-export function fxFilters(fx: AiCutFx, frame: { w: number; h: number }, fps: number, seconds: number): { base: string[]; end: string[] } {
+export type AiLook = AiCutFx & {
+  /** Doby hudby uvnitř střihu (vteřiny výsledku) pro `pulse`. */
+  beats?: readonly number[];
+};
+const n3 = (v: number) => String(Math.round(v * 1000) / 1000);
+/** Součet výrazů pro ffmpeg; prázdný = 0. */
+const sum = (parts: string[]) => (parts.length > 0 ? parts.join('+') : '0');
+/**
+ * Pohyb kamery na údery: přiblížení, které vyletí a dozní, otřes a cuknutí na doby. Časy ve výsledku
+ * střihu, `v` = jméno proměnné času. Vrací výrazy pro zoom (navíc k 1), posun x a y (podíl obrazu).
+ */
+export function hitMotion(fx: Pick<AiLook, 'hits' | 'pulse' | 'beats'>, v = 't'): { zoom: string; x: string; y: string } | null {
+  const zoom: string[] = [];
+  const x: string[] = [];
+  const y: string[] = [];
+  for (const h of fx.hits ?? []) {
+    const d = `(${v}-${n3(h.at)})`;
+    const on = `between(${v},${n3(h.at)},${n3(h.at + 0.9)})`;
+    const big = h.kind === 'slam' ? 0.26 : h.kind === 'punch' ? 0.18 : h.kind === 'shake' ? 0.06 : 0;
+    if (big > 0) zoom.push(`${big}*exp(-6*${d})*${on}`);
+    if (h.kind === 'shake' || h.kind === 'slam') {
+      x.push(`0.014*sin(61*${d})*exp(-7*${d})*${on}`);
+      y.push(`0.018*cos(47*${d})*exp(-7*${d})*${on}`);
+    }
+  }
+  if (fx.pulse) for (const b of (fx.beats ?? []).slice(0, 40)) zoom.push(`0.045*exp(-9*(${v}-${n3(b)}))*between(${v},${n3(b)},${n3(b + 0.5)})`);
+  return zoom.length + x.length > 0 ? { zoom: sum(zoom), x: sum(x), y: sum(y) } : null;
+}
+
+/** Totéž číslem pro náhled v okně: přiblížení, posun a síla záblesku v čase `t` (vteřiny výsledku střihu). */
+export function hitMotionAt(fx: Pick<AiLook, 'hits' | 'pulse' | 'beats'>, t: number): { zoom: number; x: number; y: number; flash: number } {
+  const out = { zoom: 1, x: 0, y: 0, flash: 0 };
+  for (const h of fx.hits ?? []) {
+    const d = t - h.at;
+    if (d < 0 || d > 0.9) continue;
+    out.zoom += (h.kind === 'slam' ? 0.26 : h.kind === 'punch' ? 0.18 : h.kind === 'shake' ? 0.06 : 0) * Math.exp(-6 * d);
+    if (h.kind === 'shake' || h.kind === 'slam') {
+      out.x += 0.014 * Math.sin(61 * d) * Math.exp(-7 * d);
+      out.y += 0.018 * Math.cos(47 * d) * Math.exp(-7 * d);
+    }
+    if (h.kind === 'flash' || h.kind === 'slam') out.flash += (h.kind === 'flash' ? 0.8 : 0.5) * Math.exp(-11 * d);
+  }
+  if (fx.pulse) for (const b of fx.beats ?? []) if (t >= b && t - b < 0.5) out.zoom += 0.045 * Math.exp(-9 * (t - b));
+  return out;
+}
+
+export function fxFilters(fx: AiLook, frame: { w: number; h: number }, fps: number, seconds: number): { base: string[]; end: string[] } {
   const base: string[] = [];
   const end: string[] = [];
   const w = Math.max(2, Math.floor(frame.w / 2) * 2);
   const h = Math.max(2, Math.floor(frame.h / 2) * 2);
   const zoom = fx.zoom && fx.zoom >= 1.05 ? Math.min(AI_ZOOM_MAX, fx.zoom) : 0;
   const p = focusPoint(fx.focus);
-  if (zoom && fx.push) {
+  const motion = hitMotion(fx, 'it');
+  if (motion) {
+    // Údery a doby: jedna kamera pro všechno (i s pevným přiblížením / najetím), ať se obraz neškáluje víckrát.
+    const d = Math.max(0.5, seconds).toFixed(2);
+    const still = zoom ? (fx.push ? `${n3(zoom - 1)}*min(it/${d},1)` : n3(zoom - 1)) : '0';
+    base.push(
+      `zoompan=z='1+${still}+${motion.zoom}':x='(iw-iw/zoom)*${p.x}+iw*(${motion.x})':y='(ih-ih/zoom)*${p.y}+ih*(${motion.y})':d=1:s=${w}x${h}:fps=${Math.max(1, Math.min(120, Math.round(fps)))}`
+    );
+  } else if (zoom && fx.push) {
     // Pomalé najetí z celku na `zoom` během celého střihu (zoompan - výřez se drží středu / bodu).
     const d = Math.max(0.5, seconds).toFixed(2);
     base.push(`zoompan=z='1+${(zoom - 1).toFixed(3)}*min(it/${d}\\,1)':x='(iw-iw/zoom)*${p.x}':y='(ih-ih/zoom)*${p.y}':d=1:s=${w}x${h}:fps=${Math.max(1, Math.min(120, Math.round(fps)))}`);
@@ -269,6 +494,41 @@ export function fxFilters(fx: AiCutFx, frame: { w: number; h: number }, fps: num
     base.push(`crop=w=iw-${2 * ax}:h=ih-${2 * ay}:x='${ax}+${ax}*sin(37*t)*exp(-3*t)':y='${ay}+${ay}*cos(29*t)*exp(-3*t)'`, `scale=${w}:${h}`);
   }
   if (fx.filter) base.push(FILTERS[fx.filter]);
+  const glow = fx.filter ? GLOW[fx.filter] : undefined;
+  if (glow) {
+    const gw = Math.max(16, Math.round(w / 8) * 2);
+    const gh = Math.max(16, Math.round(h / 8) * 2);
+    // Jen jas (barvy zůstanou z obrazu) a v malém rozměru - v RGB to na starším počítači bralo třikrát tolik času.
+    base.push(
+      `format=yuv420p,split[gla][glb];[glb]scale=${gw}:${gh},lutyuv=y='if(lt(val,140),16,(val-140)*2.1+16)':u=128:v=128,gblur=sigma=${n3(Math.max(2, gh / 32))},scale=${w}:${h}:flags=fast_bilinear[glc];[gla][glc]blend=c0_mode=screen:c0_opacity=${glow}:c1_mode=normal:c1_opacity=1:c2_mode=normal:c2_opacity=1`
+    );
+  }
+  const hits = fx.hits ?? [];
+  const flashes = hits.filter((h) => h.kind === 'flash' || h.kind === 'slam');
+  if (flashes.length > 0) base.push(`eq=brightness='min(0.75,${sum(flashes.map((h) => `${h.kind === 'flash' ? 0.7 : 0.45}*exp(-11*(t-${n3(h.at)}))*between(t,${n3(h.at)},${n3(h.at + 0.6)})`))})':eval=frame`);
+  const splits = hits.filter((h) => h.kind === 'rgb' || h.kind === 'slam');
+  if (splits.length > 0) {
+    const shift = Math.max(4, Math.round(w * 0.007));
+    base.push(`rgbashift=rh=-${shift}:bh=${shift}:enable='${splits.map((h) => `between(t,${n3(h.at)},${n3(h.at + 0.16)})`).join('+')}'`);
+  }
+  if (fx.detail && fx.detail.at < seconds - 0.2) {
+    // Detail: obraz ztmavne a rozmaže se, výřez vyjede zvětšený doprostřed.
+    const dt = fx.detail;
+    const cw = Math.max(32, Math.floor((w * dt.w) / 2) * 2);
+    const ch = Math.max(18, Math.floor((cw * 0.34) / 2) * 2);
+    const cx = Math.round(Math.max(0, Math.min(w - cw, dt.x * w - cw / 2)));
+    const cy = Math.round(Math.max(0, Math.min(h - ch, dt.y * h - ch / 2)));
+    const ow = Math.floor((w * 0.66) / 2) * 2;
+    const oh = Math.floor((ow * ch) / cw / 2) * 2;
+    const on = `between(t,${n3(dt.at)},${n3(Math.min(seconds, dt.at + dt.dur))})`;
+    base.push(
+      `split=3[dta][dtb][dtc];[dtb]scale=${Math.round(w / 8) * 2}:${Math.round(h / 8) * 2},gblur=sigma=5,scale=${w}:${h},eq=brightness=-0.22[dtd];[dtc]crop=${cw}:${ch}:${cx}:${cy},scale=${ow}:${oh}:flags=lanczos[dte];[dta][dtd]overlay=enable='${on}'[dtf];[dtf][dte]overlay=x=(W-w)/2:y='(H-h)/2+H*0.06*exp(-14*(t-${n3(dt.at)}))':enable='${on}'`
+    );
+  }
+  if (fx.bars) {
+    const bar = Math.max(2, Math.round(h * 0.115));
+    base.push(`drawbox=x=0:y=0:w=iw:h=${bar}:color=black:t=fill,drawbox=x=0:y=ih-${bar}:w=iw:h=${bar}:color=black:t=fill`);
+  }
   if (fx.transition === 'fade') end.push(`fade=t=in:st=0:d=${Math.min(0.4, seconds / 3).toFixed(2)}`);
   else if (fx.transition === 'flash') end.push(`fade=t=in:st=0:d=${Math.min(0.2, seconds / 4).toFixed(2)}:color=white`);
   else if (fx.transition === 'glitch') {
@@ -285,10 +545,34 @@ export function fxAudioFilters(fx: AiCutFx, seconds: number): string[] {
   return fx.transition === 'fade' ? [`afade=t=in:st=0:d=${Math.min(0.4, seconds / 3).toFixed(2)}`] : [];
 }
 
+/**
+ * Efekty střihu pro jeden vyráběný kousek: časy z vteřin klipu do vteřin výsledku toho kousku (se
+ * zpomalením, rampou i částí za zastaveným snímkem), jen to, co do kousku patří. `beats` = doby hudby
+ * v čase výsledku od začátku střihu.
+ */
+export function lookForRange(cut: { start: number; end: number } & AiCutFx, range: { start: number; end: number }, beats: readonly number[] = []): AiLook {
+  const { speed: _s, text: _t, textStyle: _ts, sfx: _x, sfxAt: _xa, scene: _sc, freeze: _f, card: _c, insert: _i, ramp: _r, hits, detail, ...look } = sanitizeCutFx(cut);
+  const from = range.start - cut.start;
+  const to = range.end - cut.start;
+  const plain = { ...cut, freeze: undefined };
+  const zero = cutTimeOut(plain, from);
+  const length = cutTimeOut(plain, to) - zero;
+  const at = (v: number) => round2(cutTimeOut(plain, v) - zero);
+  const out: AiLook = { ...look };
+  const mine = (hits ?? []).filter((h) => h.at >= from - 0.01 && h.at < to).map((h) => ({ ...h, at: Math.max(0, at(h.at)) }));
+  if (mine.length > 0) out.hits = mine;
+  if (detail && detail.at >= from - 0.01 && detail.at < to) out.detail = { ...detail, at: Math.max(0, at(detail.at)) };
+  if (out.pulse) {
+    const skip = zero + (cut.freeze && from >= cut.freeze.at - 0.001 && from > 0 ? cut.freeze.dur : 0);
+    out.beats = beats.map((b) => round2(b - skip)).filter((b) => b >= 0 && b < length);
+  }
+  return out;
+}
+
 /** Nápis střihu do titulků ASS (od začátku výsledku střihu, 1,8 s, nebo kratší střih). */
-export function fxTitle(fx: AiCutFx, seconds: number): { t0: number; t1: number; text: string } | null {
+export function fxTitle(fx: AiCutFx, seconds: number): { t0: number; t1: number; text: string; style?: AiTextStyle } | null {
   if (!fx.text) return null;
-  return { t0: 0.1, t1: round2(Math.max(0.6, Math.min(1.9, seconds - 0.1))), text: fx.text };
+  return { t0: 0.1, t1: round2(Math.max(0.6, Math.min(1.9, seconds - 0.1))), text: fx.text, ...(fx.textStyle ? { style: fx.textStyle } : {}) };
 }
 
 // ---- náhled v okně (přibližně, přes CSS) ---------------------------------------------------------------
@@ -301,6 +585,8 @@ const CSS_FILTERS: Record<AiFilter, string> = {
   vintage: 'sepia(0.45) contrast(0.95) saturate(0.85)',
   dramatic: 'contrast(1.22) saturate(0.85) brightness(0.96)',
   cinematic: 'contrast(1.08) saturate(0.92) hue-rotate(-4deg)',
+  teal: 'contrast(1.2) saturate(1.08) hue-rotate(7deg)',
+  neon: 'contrast(1.12) saturate(1.6) brightness(1.04)',
 };
 
 /** Náhled efektů v přehrávači plánu: CSS filtr, přiblížení a rychlost přehrávání. */
@@ -322,13 +608,13 @@ export const SFX_SOURCES: Record<AiSfx, { expr: string; dur: number; filter?: st
   boom: { expr: '0.95*sin(2*PI*(42*t+12*(1-exp(-6*t))))*exp(-3*t)+0.5*(random(0)*2-1)*exp(-25*t)', dur: 1.3, filter: 'lowpass=f=2500', volume: 1 },
   hit: { expr: '0.9*sin(2*PI*110*t)*exp(-14*t)+0.6*(random(0)*2-1)*exp(-35*t)', dur: 0.4, volume: 0.9 },
   ding: { expr: '0.5*sin(2*PI*1568*t)*exp(-4*t)+0.25*sin(2*PI*3136*t)*exp(-7*t)', dur: 1.2, volume: 1.3 },
-  riser: { expr: '(0.35*sin(2*PI*(180*t+220*t*t))+0.3*(random(0)*2-1))*pow(t/1.6,2)', dur: 1.6, filter: 'highpass=f=250', volume: 1.2 },
-  glitch: { expr: '0.45*(2*lt(mod(t*(220+660*floor(mod(t*25,3))),1),0.5)-1)*lt(mod(t,0.09),0.055)', dur: 0.5, filter: 'lowpass=f=4000', volume: 1.2 },
+  riser: { expr: '(0.5*sin(2*PI*153.9*(pow(2,1.875*t)-1))+0.35*(random(0)*2-1))*pow(t/1.6,2)', dur: 1.6, filter: 'highpass=f=250', volume: 1.1 },
+  glitch: { expr: 'lt(mod(t*18,1),0.5)*(0.5*trunc((random(0)*2-1)*4)/4+0.4*sin(2*PI*(1200+400*floor(mod(t*40,4)))*t))', dur: 0.45, filter: 'lowpass=f=6000', volume: 0.9 },
   shutter: { expr: '(random(0)*2-1)*(exp(-70*t)+0.7*exp(-70*abs(t-0.09))*gte(t,0.09))', dur: 0.3, filter: 'highpass=f=1500', volume: 0.8 },
   pop: { expr: '0.8*sin(2*PI*(500*t+12*(1-exp(-40*t))))*exp(-22*t)', dur: 0.25, volume: 0.8 },
-  bass: { expr: '0.95*sin(2*PI*(55*t-8*t*t))*exp(-1.1*t)', dur: 1.8, filter: 'lowpass=f=220', volume: 1 },
-  buzzer: { expr: '0.35*(2*lt(mod(t*150,1),0.5)-1)*lt(t,0.75)', dur: 0.8, filter: 'lowpass=f=1800', volume: 1.2 },
-  scratch: { expr: '0.45*(random(0)*2-1)*abs(sin(2*PI*5*t))+0.35*sin(2*PI*(260*t+40*sin(2*PI*5*t)))*abs(sin(2*PI*5*t))', dur: 0.55, filter: 'bandpass=f=1200:width_type=o:w=2', volume: 1.5 },
+  bass: { expr: '0.95*sin(2*PI*(45*t+20*(1-exp(-6*t))))*exp(-1.8*t)+0.4*(random(0)*2-1)*exp(-400*t)', dur: 1.6, volume: 1 },
+  buzzer: { expr: '0.3*(2*lt(mod(t*165,1),0.5)-1+0.6*(2*lt(mod(t*110,1),0.5)-1))*lt(t,0.22)+0.3*(2*lt(mod(t*155,1),0.5)-1+0.6*(2*lt(mod(t*104,1),0.5)-1))*between(t,0.3,0.6)', dur: 0.7, filter: 'lowpass=f=2200', volume: 0.9 },
+  scratch: { expr: '(0.6*sin(2*PI*1600*(t+0.6*pow(t-0.08,2)))+0.45*(random(0)*2-1))*exp(-pow((t-0.08)/0.05,2))+0.8*(0.6*sin(2*PI*1200*(t+0.6*pow(t-0.26,2)))+0.45*(random(1)*2-1))*exp(-pow((t-0.26)/0.06,2))', dur: 0.5, filter: 'highpass=f=300,lowpass=f=5000', volume: 1 },
 };
 
 /** Vstup ffmpeg pro zvukový efekt: `-f lavfi -i <tohle>` (stereo, 48 kHz). */

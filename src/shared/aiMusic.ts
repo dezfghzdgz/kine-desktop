@@ -12,6 +12,8 @@
  *   4. drop a části: hlasitost po taktech (4 doby), skok nahoru = drop, třetiny = klid / střed / divoké.
  */
 
+import { cutOutputSeconds, endForOutput, type AiRamp } from './aiEffects';
+
 export const AI_MUSIC_EXTENSIONS = ['mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus', 'flac'] as const;
 /** Typ souboru pro nahrání písničky do cloudu (úložiště Kine bere jen tyhle). */
 export const CLOUD_SOUND_TYPES: Record<string, string> = { mp3: 'audio/mpeg', wav: 'audio/wav', m4a: 'audio/mp4', aac: 'audio/aac', ogg: 'audio/ogg', opus: 'audio/ogg', flac: 'audio/flac' };
@@ -331,7 +333,7 @@ export function musicSummary(info: MusicInfo, videoSeconds: number): string {
  * délka klipu dovolí), video skončí s hudbou. `beats` jsou v čase videa, `length` = délka hudby.
  * Zrychlení / zpomalení a zastavený snímek se počítají (doba ve výsledku, ne v klipu).
  */
-export function fitToBeats<C extends { clip: string; start: number; end: number; speed?: number; freeze?: { dur: number } | null }>(
+export function fitToBeats<C extends { clip: string; start: number; end: number; speed?: number; freeze?: { dur: number } | null; ramp?: AiRamp }>(
   cuts: readonly C[],
   beats: readonly number[],
   length: number,
@@ -344,8 +346,10 @@ export function fitToBeats<C extends { clip: string; start: number; end: number;
     if (t >= length - 0.05) break;
     const speed = cut.speed && cut.speed > 0 ? cut.speed : 1;
     const hold = cut.freeze?.dur ?? 0;
-    const want = (cut.end - cut.start) / speed + hold;
-    const maxOut = (clipDuration(cut.clip) - cut.start) / speed + hold;
+    // S rampou neplyne čas rovnoměrně - délka výsledku se počítá po úsecích.
+    const ramp = cut.ramp ? { start: cut.start, ramp: cut.ramp } : null;
+    const want = ramp ? cutOutputSeconds({ ...ramp, end: cut.end }) : (cut.end - cut.start) / speed + hold;
+    const maxOut = ramp ? cutOutputSeconds({ ...ramp, end: clipDuration(cut.clip) }) : (clipDuration(cut.clip) - cut.start) / speed + hold;
     const minOut = Math.min(0.6 + hold, maxOut);
     const options = grid.filter((b) => b - t >= minOut - 1e-6 && b - t <= maxOut + 1e-6);
     let endAt: number;
@@ -353,9 +357,9 @@ export function fitToBeats<C extends { clip: string; start: number; end: number;
     else if (options.length === 0) endAt = t + Math.min(want, maxOut);
     else endAt = options.reduce((best, b) => (Math.abs(b - (t + want)) < Math.abs(best - (t + want)) ? b : best), options[0]);
     const outLen = Math.max(0.3, endAt - t);
-    const end = round2(Math.min(clipDuration(cut.clip), cut.start + (outLen - hold) * speed));
+    const end = ramp ? endForOutput({ ...ramp, end: cut.end }, outLen, clipDuration(cut.clip)) : round2(Math.min(clipDuration(cut.clip), cut.start + (outLen - hold) * speed));
     out.push({ ...cut, end });
-    t += (end - cut.start) / speed + hold;
+    t += ramp ? cutOutputSeconds({ ...ramp, end }) : (end - cut.start) / speed + hold;
   }
   return out;
 }

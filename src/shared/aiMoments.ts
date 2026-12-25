@@ -13,7 +13,7 @@ import type { AiCutFx } from './aiEffects';
 /** Úder ve zvuku: čas (s) a síla 1-3 (3 = nejvýraznější v klipu). */
 export type AudioPeak = { t: number; strength: 1 | 2 | 3 };
 /** `still` = úseky, kde se v obraze nic nehýbe (tabulka, menu, čekání) - z rozboru obrazu (stillRanges). */
-export type AudioMoments = { peaks: AudioPeak[]; quiet: { t0: number; t1: number }[]; still?: { t0: number; t1: number }[] };
+export type AudioMoments = { peaks: AudioPeak[]; quiet: { t0: number; t1: number }[]; still?: { t0: number; t1: number }[]; motion?: number[] };
 
 /** Vzorkovací frekvence, ve které se zvuk pro rozbor dekóduje (na údery bohatě stačí). */
 export const MOMENTS_SAMPLE_RATE = 8000;
@@ -162,6 +162,22 @@ export function stillRanges(frames: Uint8Array, fps = MOTION_FPS, w = MOTION_W, 
   return out;
 }
 
+/** Kolik se v obraze hýbe po vteřinách (průměrný rozdíl jasu, stejná míra jako STILL_BELOW) - montáž podle toho pozná akci od čekání. */
+export function motionLevels(frames: Uint8Array, fps = MOTION_FPS, w = MOTION_W, h = MOTION_H): number[] {
+  const size = w * h;
+  const n = Math.floor(frames.length / size);
+  const sums: number[] = [];
+  const counts: number[] = [];
+  for (let i = 1; i < n; i++) {
+    let d = 0;
+    for (let k = 0; k < size; k++) d += Math.abs(frames[i * size + k] - frames[(i - 1) * size + k]);
+    const sec = Math.floor(i / fps);
+    sums[sec] = (sums[sec] ?? 0) + d / size;
+    counts[sec] = (counts[sec] ?? 0) + 1;
+  }
+  return sums.map((v, i) => round2(v / counts[i]));
+}
+
 /** Nejvýš kolik úderů / tichých míst se AI napíše k jednomu klipu (nejsilnější mají přednost). */
 export const MOMENTS_MAX_PEAKS = 14;
 export const MOMENTS_MAX_QUIET = 4;
@@ -217,6 +233,8 @@ export function snapFxToMoments<C extends { start: number; end: number } & AiCut
   if (out.sfx && out.sfxAt !== undefined && out.sfxAt > 0) out.sfxAt = snap(out.sfxAt);
   // Zastavení kousek před úderem (ať je vidět, co přichází), efekt ve scéně přesně na něj.
   if (out.freeze) out.freeze = { ...out.freeze, at: snap(out.freeze.at, 0.15) };
+  if (out.hits) out.hits = out.hits.map((h) => ({ ...h, at: snap(h.at) }));
+  if (out.ramp) out.ramp = { ...out.ramp, at: snap(out.ramp.at) };
   if (out.scene) out.scene = out.scene.map((sc) => (sc.kind === 'lines' ? sc : { ...sc, at: snap(sc.at) }));
   return out;
 }

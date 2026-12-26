@@ -86,6 +86,8 @@ export function createTimeline(o: {
   changed: () => void;
   select: (cut: number, chip: string | null) => void;
   seek: (cut: number, clipSeconds: number) => void;
+  /** Ukazatel se posunul (vteřiny výsledku, celková délka). */
+  time?: (out: number, total: number) => void;
 }): Timeline {
   const { t } = o;
   let zoom = 1;
@@ -289,6 +291,7 @@ export function createTimeline(o: {
   };
   const playhead = (out: number) => {
     headAt = out;
+    o.time?.(out, total());
     const x = out * px();
     head.style.transform = `translateX(${x}px)`;
     if (zoom > 1 && (x < scroller.scrollLeft || x > scroller.scrollLeft + scroller.clientWidth - 40)) scroller.scrollLeft = Math.max(0, x - 80);

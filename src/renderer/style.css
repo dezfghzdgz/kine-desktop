@@ -2027,3 +2027,10 @@ input[type="search"]::-webkit-search-cancel-button { appearance: none; width: 14
 .ai-shorts-center::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(90deg, rgba(0, 0, 0, 0.68) 34.18%, transparent 34.18% 65.82%, rgba(0, 0, 0, 0.68) 65.82%); }
 .ai-shorts-list { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
 .ai-short-open { justify-content: flex-start; text-align: left; gap: 8px; }
+
+/* Přehrávání ve střižně: jen ikony a čas (0.41.1) */
+.ai-transport { display: flex; align-items: center; gap: 4px; margin-right: 6px; }
+.ai-transport .ai-play { width: 40px; height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.ai-transport .ai-prev-cut, .ai-transport .ai-next-cut { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border-radius: 50%; }
+.ai-clock { margin-left: 6px; min-width: 118px; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; color: var(--text-dim); white-space: nowrap; }
+.ai-editor .ai-preview-stage:not(.placing) { cursor: pointer; }

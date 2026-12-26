@@ -15,6 +15,7 @@
  * znovu i později (tlačítko u klipu), upravit a video vyrobit znovu. Sestřih jde ohodnotit -
  * hodnocení se odešle jen tomu, kdo má sdílení dat zapnuté.
  */
+import { formatTime } from './player';
 import { GradePreview, cameraControls, cameraCss, gradeControls } from './gradePanel';
 import type { Clip, Settings } from '../shared/types';
 import type { Key } from '../shared/i18n';
@@ -1275,12 +1276,15 @@ export function openAiEdit(deps: {
       const a = sounds.get(cut.sfx);
       if (a) { a.currentTime = 0; void a.play().catch(() => undefined); }
     };
-    const playAll = h('button', { class: 'small ai-play-all' }) as HTMLButtonElement;
+    const playAll = h('button', { class: 'ai-play' }) as HTMLButtonElement;
     let playing: { index: number; all: boolean } | null = null;
     let frame = 0;
     const setPlayAll = () => {
       clear(playAll);
-      playAll.append(icon(playing ? 'close' : 'play', 12), playing ? t('aiStop') : t('aiPlayAll'));
+      const label = t(playing ? 'playerPause' : 'playerPlay');
+      playAll.append(icon(playing ? 'pause' : 'play', 16));
+      playAll.title = label;
+      playAll.setAttribute('aria-label', label);
     };
     const mark = () => {
       list.querySelectorAll('.ai-cut').forEach((el, i) => el.classList.toggle('playing', playing?.index === i));
@@ -1299,6 +1303,9 @@ export function openAiEdit(deps: {
       for (const l of lines) subsLayer.append(h('div', { class: `ai-preview-line ${l.fx ? 'fx' : ''}`, style: `color:${doc.speakers.find((sp) => sp.id === l.speaker)?.color ?? '#ffffff'}` }, displayText(doc, l)));
     };
     const stop = () => {
+      // Kde se přestalo hrát, tam ukazatel zůstane - příště se pokračuje odtud.
+      const on = playing ? r.plan.cuts[playing.index] : undefined;
+      if (playing && on && video.currentTime >= on.start && video.currentTime <= on.end) cue = { index: playing.index, at: video.currentTime };
       playing = null;
       cancelAnimationFrame(frame);
       video.pause();
@@ -1349,7 +1356,9 @@ export function openAiEdit(deps: {
       titleLayer.classList.toggle('hidden', !cut.text || video.currentTime - cut.start > 1.9 * (cut.speed ?? 1));
       if (video.currentTime >= cut.end - 0.04 || video.ended) {
         if (playing.all && playing.index + 1 < r.plan.cuts.length) return play(playing.index + 1, true);
-        return stop();
+        // Konec: ukazatel zpátky na začátek (u jednoho střihu na jeho začátek).
+        const back = playing.all ? 0 : playing.index;
+        return jump(back);
       }
       frame = requestAnimationFrame(tick);
     };
@@ -1389,7 +1398,34 @@ export function openAiEdit(deps: {
     };
     // Přehrává se od místa, kde stojí ukazatel (na konci od začátku).
     let cue: { index: number; at: number } | null = null;
-    playAll.addEventListener('click', () => (playing ? stop() : play(cue?.index ?? 0, true, cue?.at ?? 0)));
+    /** Ukazatel na začátek střihu, obraz stojí. */
+    const jump = (index: number) => {
+      const cut = r.plan.cuts[index];
+      if (!cut) return stop();
+      showAt(index, cut.start, -1);
+      cue = { index, at: cut.start };
+    };
+    const toggle = () => {
+      if (playing) {
+        // Pozastavit = obraz zůstane i s efekty tam, kde je.
+        stop();
+        if (cue) showAt(cue.index, cue.at, -1);
+      } else if (cue && r.plan.cuts[cue.index]) play(cue.index, true, cue.at);
+      else play(0, true);
+    };
+    /** O střih zpět / dál; když se hraje, hraje se dál odtamtud. Zpět uprostřed střihu = na jeho začátek. */
+    const step = (dir: -1 | 1) => {
+      const was = !!playing;
+      stop();
+      const i = cue?.index ?? 0;
+      const inside = cue && r.plan.cuts[i] && cue.at - r.plan.cuts[i].start > 1;
+      const to = Math.max(0, Math.min(r.plan.cuts.length - 1, dir < 0 && inside ? i : i + dir));
+      if (was) play(to, true);
+      else jump(to);
+      timeline.choose(to, null);
+      drawInspector();
+    };
+    playAll.addEventListener('click', toggle);
     setPlayAll();
     /** Ukázat jeden okamžik střihu (stojící obraz) - kvůli umístění efektu ve scéně. */
     const showAt = (index: number, at: number, only: number) => {
@@ -1402,7 +1438,12 @@ export function openAiEdit(deps: {
         if (closed) return;
         applyFx(cut);
         video.currentTime = at;
-        const drawn = () => { drawScene(cut, at, only); drawLook(at); };
+        const drawn = () => {
+          drawScene(cut, at, only);
+          drawLook(at);
+          drawSubs(cut.clip, at);
+          titleLayer.classList.toggle('hidden', !cut.text || at - cut.start > 1.9 * (cut.speed ?? 1));
+        };
         video.addEventListener('seeked', drawn, { once: true });
         drawn();
       };
@@ -1415,7 +1456,7 @@ export function openAiEdit(deps: {
     // Umístění efektu: po kliknutí na terčík se klikne do náhledu, kam efekt patří.
     let placing: { cut: AiCut; k: number } | null = null;
     stage.addEventListener('click', (e: MouseEvent) => {
-      if (!placing) return;
+      if (!placing) return toggle();
       const target = placing;
       placing = null;
       stage.classList.remove('placing');
@@ -1673,7 +1714,9 @@ export function openAiEdit(deps: {
         default: return { icon: 'pencil', text: fx.text ?? '' };
       }
     };
+    const clock = h('span', { class: 'ai-clock' });
     const timeline = createTimeline({
+      time: (out, total) => { clock.textContent = `${formatTime(out)} / ${formatTime(total)}`; },
       speech: (id) => (docs.get(id)?.lines ?? []).filter((l) => !l.fx && l.text.trim() !== ''),
       t,
       plan: () => r.plan,
@@ -1684,7 +1727,7 @@ export function openAiEdit(deps: {
       before: remember,
       changed: () => { stop(); drawCuts(); },
       select: () => drawInspector(),
-      seek: (index, at) => { cue = { index, at }; showAt(index, at, -1); },
+      seek: (index, at) => { showAt(index, at, -1); cue = { index, at }; },
     });
     if (r.plan.music) void api.musicInfo?.(r.plan.music).then((i) => { if (!closed && i) { beatInfo = i; timeline.draw(); } }, () => undefined);
     /** Kam v klipu patří nový efekt: na ukazatel, když stojí ve vybraném střihu, jinak doprostřed. */
@@ -1755,7 +1798,7 @@ export function openAiEdit(deps: {
     };
     const tool = (cls: string, label: string, onclick: () => void, ...body: (Node | string)[]) => h('button', { class: `small quiet ${cls}`, title: label, 'aria-label': label, onclick }, ...body);
     const toolbar = h('div', { class: 'row ai-tl-bar', style: 'gap:6px;align-items:center;flex-wrap:wrap' },
-      playAll,
+      h('div', { class: 'ai-transport' }, tool('ai-prev-cut', t('aiPrevCut'), () => step(-1), icon('chevronLeft', 14)), playAll, tool('ai-next-cut', t('aiNextCut'), () => step(1), icon('chevronRight', 14)), clock),
       tool('ai-tl-split', t('aiTlSplit'), split, icon('scissors', 12), t('aiTlSplitShort')),
       tool('ai-tl-del', t('aiTlDelete'), removeSelected, icon('trash', 12)),
       addSelect,
@@ -1769,7 +1812,7 @@ export function openAiEdit(deps: {
     box.onkeydown = (e: KeyboardEvent) => {
       if (state !== 'plan' || (e.target as HTMLElement).closest('input, textarea, select')) return;
       const key = e.key.toLowerCase();
-      const run = key === ' ' && !(e.target as HTMLElement).closest('button, summary') ? () => playAll.click() : e.ctrlKey && key === 'z' ? () => travel(undoStack, redoStack) : e.ctrlKey && key === 'y' ? () => travel(redoStack, undoStack) : e.ctrlKey || e.altKey || e.metaKey ? null : key === 's' ? split : key === 'delete' || key === 'backspace' ? removeSelected : null;
+      const run = key === ' ' && !(e.target as HTMLElement).closest('button, summary') ? toggle : e.ctrlKey && key === 'z' ? () => travel(undoStack, redoStack) : e.ctrlKey && key === 'y' ? () => travel(redoStack, undoStack) : e.ctrlKey || e.altKey || e.metaKey ? null : key === 's' ? split : key === 'delete' || key === 'backspace' ? removeSelected : null;
       if (!run) return;
       e.preventDefault();
       e.stopPropagation();

@@ -889,6 +889,13 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.41.1
+
+- **Přehrávání ve střižně AI sestřihu**: místo tlačítka "Přehrát celý sestřih" je kulaté přehrát / pozastavit,
+  předchozí / další střih a čas. Pozastavení nechá obraz i ukazatel na místě a pokračuje se odtud (dřív se
+  vracelo tam, kam se naposledy kliklo). Klik do obrazu a mezerník dělají totéž.
+- Test: e2e `transportOk`.
+
 ## Novinky 0.41.0
 
 - **Krátká videa z dlouhého** (`aiShorts.ts`): v AI sestřihu volba "Několik shorts". Z klipu nebo záznamu

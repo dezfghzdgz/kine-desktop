@@ -1730,6 +1730,18 @@ export async function runTestDriver(kine: {
         const inspector = await js(`(async () => { const c = document.querySelector('.ai-dialog .ai-tl .ai-tl-cut, .ai-dialog .ai-cut'); c?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); c?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); c?.click(); await new Promise((r) => setTimeout(r, 300)); const m = document.querySelector('.ai-dialog .ai-inspector .trim-more-palette'); if (!m) return null; m.open = true; const s = m.querySelectorAll('input[type=range]')[2]; s.value = '60'; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true })); await new Promise((r) => setTimeout(r, 300)); return { filter: document.querySelector('.ai-dialog .ai-preview-stage video')?.style.filter ?? '', dot: !!document.querySelector('.ai-dialog .ai-inspector'), title: !!document.querySelector('.ai-dialog .ai-short-title') }; })()`);
         await sleep(300);
         await shot(win, 'settings-ai-shorts-plan');
+        // Přehrávání: pozastavit nechá ukazatel na místě a pokračuje se odtud; další střih, klik do obrazu.
+        const transport = await js(`(async () => {
+          const d = document.querySelector('.ai-dialog'); const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          const b = d.querySelector('.ai-play'), v = d.querySelector('.ai-preview-stage video'), clock = () => d.querySelector('.ai-clock').textContent;
+          b.click(); await wait(1500); const running = !v.paused; b.click(); await wait(250);
+          const at = v.currentTime, stopped = v.paused, c1 = clock(); b.click(); await wait(500); const later = v.currentTime;
+          d.querySelector('.ai-preview-stage').click(); await wait(200); const click = v.paused;
+          d.querySelector('.ai-next-cut').click(); await wait(400); const c2 = clock(); d.querySelector('.ai-prev-cut').click(); await wait(300);
+          return { running, stopped, at, later, click, c1, c2, c3: clock(), text: b.textContent };
+        })()`);
+        result.transport = transport;
+        result.transportOk = transport.running && transport.stopped && transport.at > 0.4 && transport.later > transport.at && transport.later < transport.at + 1.5 && transport.click && !transport.c1.startsWith('0:00.0') && transport.c2 !== transport.c1 && transport.c3.startsWith('0:00.0') && transport.text === '';
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-render'); if (b) b.click(); return !!b; })()`);
         for (let i = 0; i < 240 && !(await js(`!!document.querySelector('.ai-dialog .ai-done, .ai-dialog .ai-error:not(:empty)')`)); i++) await sleep(500);
         const shortsList = await js(`document.querySelectorAll('.ai-dialog .ai-short-open').length`);
@@ -4136,7 +4148,7 @@ export async function runTestDriver(kine: {
       }
     }
     const common = [
-      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'viewMotionOk', 'gridReuseOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'clipFxOk', 'gradeOk', 'searchFieldOk', 'screenReadOk', 'shortsOk', 'clipFxRenderOk', 'clipEventsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiDraftOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
+      'inlinePlayer', 'gridUntouched', 'editLanesOk', 'holdOk', 'motionOk', 'viewMotionOk', 'gridReuseOk', 'clipCooldownOk', 'uiModeOk', 'musicLibraryOk', 'playerQuickOk', 'liveStudioOk', 'trimPanel', 'editTabsOk', 'clipFxOk', 'gradeOk', 'searchFieldOk', 'screenReadOk', 'shortsOk', 'transportOk', 'clipFxRenderOk', 'clipEventsOk', 'subsOk', 'subsVerticalOk', 'subsBurned', 'aiEditOk', 'aiDraftOk', 'aiStudioOk', 'wizardModeOk', 'wizardCheckOk', 'importOk', 'watermarkOk', 'kineAiOk', 'kineProOk', 'ownAiOk', 'wizardOk', 'wizardAgainOk', 'trimNewClip', 'trimReplace', 'vertical', 'verticalUi', 'autoClip', 'overlayClosed', 'filters',
       'sidebar', 'favorite', 'hoverPreview', 'merge', 'mergeNote', 'gif', 'gifLimit', 'gifUi', 'sidePause', 'reviewPicks', 'reviewMerge', 'updateUi',
       'playerNav', 'playerControlsOk', 'playerHeadOk', 'playerTracksOk', 'playerChatOk', 'anglesOk', 'playerSpeedOk', 'playerMuteOk', 'clipsSort', 'performance', 'recording', 'recordHotkeyField', 'trayDot',
       'autoClipContext', 'dota2Clip', 'minecraftClip', 'rocketLeagueClip', 'rocketLeagueConfig', 'verticalBlur', 'trash', 'trashUndoOk', 'trashDoubleOk', 'thumbFrame', 'storage', 'uploadDialog', 'uploadSettings', 'audioPanel', 'portraitCardOk', 'recovery', 'crashRecoveryOk', 'errorStopRecoveryOk', 'diagnostics', 'qualityPanel',

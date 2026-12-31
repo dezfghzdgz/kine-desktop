@@ -48,6 +48,8 @@ type Listener = {
   foreground?: (info: ForegroundInfo) => void;
   windows?: (exes: Set<string>) => void;
   state?: (running: boolean) => void;
+  /** Změnilo se pořadí monitorů (primaryMonitor). */
+  monitors?: () => void;
   /** Windows pomocníka nepustí (Smart App Control / App Control) - do restartu appky se nezkouší. */
   blocked?: (reason: string) => void;
 };
@@ -93,6 +95,8 @@ export class WinHelper {
   private listeners = new Set<Listener>();
   private lastForeground: ForegroundInfo | null = null;
   private windowed = new Set<string>();
+  /** Kolikátý je hlavní monitor v pořadí Windows; null = pomocník to (ještě) neřekl. */
+  primaryMonitor: number | null = null;
   /** Běžící programy a hra podle Steamu z pomocníka (jednou za ~5 s) - appka pak nemusí spouštět tasklist ani reg. */
   private procs: Set<string> | null = null;
   private procsAt = 0;
@@ -428,6 +432,14 @@ export class WinHelper {
         };
         this.lastForeground = info;
         for (const l of this.listeners) l.foreground?.(info);
+        break;
+      }
+      case 'mon': {
+        const i = Number(msg.i);
+        const next = Number.isInteger(i) && i >= 0 ? i : null;
+        if (next === this.primaryMonitor) break;
+        this.primaryMonitor = next;
+        for (const l of this.listeners) l.monitors?.();
         break;
       }
       case 'win': {

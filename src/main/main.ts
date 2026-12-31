@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { engineVendor, gpuVendors, nativeBlock, nativeSize, wantsNative, type GpuVendor, type NativeInput } from '../shared/nativeVideo';
+import { engineVendor, gpuVendors, nativeBlock, nativeSize, wantsNative, type GpuVendor, type NativeInput, type NativeScaler } from '../shared/nativeVideo';
 import { NATIVE_TEST, nativeWorks } from './nativeVideo';
 import { constants as osConstants, cpus, homedir, release, setPriority, totalmem } from 'node:os';
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -786,7 +786,7 @@ class KineApp {
 
     if (WinHelper.supported() && !process.env.KINE_NO_HELPER) {
       this.helper = new WinHelper(app.getPath('userData'));
-      this.helper.on({ state: () => this.pushStatus(), blocked: () => this.onHelperBlocked() });
+      this.helper.on({ state: () => this.pushStatus(), monitors: () => void this.prepareNativeVideo(), blocked: () => this.onHelperBlocked() });
     }
 
     this.games = new GameWatcher({
@@ -1706,7 +1706,7 @@ class KineApp {
       lines.push('GPU: ?');
     }
     lines.push(`Capture: ${c.state}${c.error ? ` (${c.error})` : ''} · ${s.maxHeight}p ${s.fps} fps (real ${c.effectiveFps ?? '?'}) · ${s.codec} · ${s.videoMbps} Mb/s · HW encoder ${yesNo(c.hwEncoder)} · ${c.lastStarted?.mimeType ?? '?'}`);
-    lines.push(`Video engine: ${s.videoEngine} -> ${c.engine} · probe ${yesNo(this.nativeOk)} · fails ${this.nativeFails} · GPUs ${this.nativeVendors.join('+') || '?'}`);
+    lines.push(`Video engine: ${s.videoEngine} -> ${c.engine} · probe ${yesNo(this.nativeOk)} (${this.nativeScaler}, monitor ${this.helper?.primaryMonitor ?? '?'}) · fails ${this.nativeFails} · GPUs ${this.nativeVendors.join('+') || '?'}`);
     lines.push(
       `Audio: game ${yesNo(s.systemAudio)} (${s.systemAudioDevice ? 'input device' : s.systemAudioOutput ? `output "${s.systemAudioOutputName || '?'}"${c.levels?.systemOutputMissing ? ' MISSING -> default' : ''}` : 'loopback'}) · mic ${yesNo(s.microphone)} (${s.microphoneDevice ? 'chosen' : 'default'}) · gain ${Math.round(s.systemGain * 100)}/${Math.round(s.micGain * 100)} % · separate tracks ${yesNo(s.separateMicTrack)} · voice chat ${s.chatAudio ? `on (${this.chatRunning === null ? 'app ?' : this.chatRunning ? 'app running' : 'no app'}, ${this.chatAudioState ?? '-'})` : 'off'} · offset ${s.audioOffsetMs} ms · latency ${c.lastStarted?.micLatencyMs ?? '?'} ms${c.lastStarted?.systemLatencyMs ? ` · game sound via helper (WASAPI, ${c.lastStarted.systemLatencyMs} ms)` : ''}`
     );
@@ -3221,39 +3221,59 @@ class KineApp {
 
   private displayTimer: ReturnType<typeof setTimeout> | null = null;
   private nativeOk = false;
+  private nativeScaler: NativeScaler = 'capture';
+  private nativePreparing: Promise<void> = Promise.resolve();
   private nativeVendors: GpuVendor[] = [];
   private nativeFails = 0;
   private nativeIdleSince: number | null = null;
 
   /** Jednou po startu (a po změně volby): jde na tomhle počítači nahrávat obraz přímo grafikou? */
-  private async prepareNativeVideo(): Promise<void> {
+  private prepareNativeVideo(): Promise<void> {
+    // Zkoušky jdou po sobě (start, změna monitorů a volby se můžou sejít).
+    this.nativePreparing = this.nativePreparing.then(() => this.probeNativeVideo());
+    return this.nativePreparing;
+  }
+
+  private async probeNativeVideo(): Promise<void> {
     const engine = this.settings.get().videoEngine;
-    this.nativeOk = false;
+    // Dokud zkouška běží, platí minulý výsledek - rozjeté nahrávání se kvůli ní nepřepíná.
+    let ok = false;
     this.nativeFails = 0;
     try {
       this.nativeVendors = NATIVE_TEST ? ['intel', 'nvidia'] : gpuVendors(await app.getGPUInfo('basic'));
-      if (!wantsNative(engine, this.nativeVendors)) return;
+      if (!wantsNative(engine, this.nativeVendors)) return void (this.nativeOk = false);
       // Notebook s vnějším monitorem jako hlavním: ten obvykle visí na druhé grafice a obraz by se mezi nimi kopíroval.
       const displays = screen.getAllDisplays();
       if (engine === 'auto' && displays.length > 1 && !screen.getPrimaryDisplay().internal) {
         log('přímé nahrávání: hlavní je vnější monitor - zůstává snímání přes Chromium');
+        this.nativeOk = false;
         return;
       }
       const input = this.nativeInputFor(this.settings.get());
-      if (input) this.nativeOk = await nativeWorks(input, this.nativeVendors, engine === 'auto');
+      if (!input) {
+        log('přímé nahrávání: čeká se, který monitor je hlavní');
+        this.nativeOk = false;
+        return;
+      }
+      const scaler = await nativeWorks(input, this.nativeVendors, engine === 'auto');
+      if (scaler) this.nativeScaler = scaler;
+      ok = !!scaler;
     } catch (e) {
       log(`přímé nahrávání: zkouška se nepovedla (${(e as Error).message})`);
     }
+    this.nativeOk = ok;
     this.pushStatusSoon();
     this.syncVideoEngine();
   }
 
   private nativeInputFor(s: Settings): NativeInput | null {
     const vendor = engineVendor(this.nativeVendors);
-    if (!vendor) return null;
+    // Pořadí monitorů zná pomocník; s jediným není co plést.
+    const monitor = this.helper?.primaryMonitor ?? (screen.getAllDisplays().length === 1 ? 0 : null);
+    if (!vendor || monitor === null) return null;
     const d = screen.getPrimaryDisplay();
     const size = nativeSize({ width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) }, s.maxHeight);
-    return { vendor, size, fps: s.performance === 'low' ? Math.min(s.fps, 30) : s.fps, mbps: s.videoMbps };
+    return { vendor, size, monitor, scaler: this.nativeScaler, fps: s.performance === 'low' ? Math.min(s.fps, 30) : s.fps, mbps: s.videoMbps };
   }
 
   /** Přímé nahrávání jen ve hře: na stojící ploše Windows nové snímky neposílají a klip by měl díry. */

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import ffmpeg from 'ffmpeg-static';
 import { displayProbe, encodeProbe, engineVendor, gpuVendors, nativeBlock, nativeSize, parseFirstFrame, recordArgs, segmentArgs, testRecordArgs, wantsNative } from '../dist/esm/nativeVideo.js';
 
-const input = { vendor: 'intel', size: { width: 1920, height: 1080 }, fps: 60, mbps: 20 };
+const input = { vendor: 'intel', size: { width: 1920, height: 1080 }, fps: 60, mbps: 20, monitor: 1 };
 
 test('kdy se přímé nahrávání zkouší: automaticky jen Intel + další grafika', () => {
   const laptop = gpuVendors({ gpuDevice: [{ vendorId: 0x8086 }, { vendorId: 0x10de }, { vendorId: 0x1414 }] });
@@ -41,8 +41,13 @@ test('rozměr: nezvětšuje, drží poměr stran, sudá čísla', () => {
 test('argumenty: správná grafika, kodér a žádné dotazy na vstup při zkoušce', () => {
   const args = recordArgs(input, ['out']).join(' ');
   assert.match(args, /vendor_id=0x8086/);
-  assert.match(args, /gfxcapture=max_framerate=60:width=1920:height=1080/);
+  assert.match(args, /gfxcapture=monitor_idx=1:max_framerate=60:width=1920:height=1080/);
   assert.match(args, /h264_qsv/);
+  // Bez čísla monitoru gfxcapture skončí ("No capture source specified") a nenahraje se nic (0.43.0).
+  for (const a of [args, encodeProbe(input, 'x').join(' '), recordArgs({ ...input, scaler: 'vpp' }, []).join(' ')]) assert.match(a, /gfxcapture=monitor_idx=1:/);
+  const vpp = recordArgs({ ...input, scaler: 'vpp' }, []).join(' ');
+  assert.ok(!/gfxcapture=[^,]*width/.test(vpp));
+  assert.match(vpp, /format=qsv,vpp_qsv=w=1920:h=1080:format=nv12\[v\]/);
   assert.ok(!args.includes('-nostdin'), 'nahrávání se ukončuje písmenem q');
   assert.match(recordArgs({ ...input, vendor: 'nvidia' }, []).join(' '), /0x10de.*h264_nvenc/);
   assert.match(recordArgs({ ...input, vendor: 'amd' }, []).join(' '), /0x1002.*vpp_amf.*h264_amf/);

@@ -67,7 +67,13 @@ export type NativeInput = {
   size: { width: number; height: number };
   fps: number;
   mbps: number;
+  /** Kolikátý monitor v pořadí Windows (KineHelper PrimaryMonitor). Bez něj gfxcapture nenahraje nic. */
+  monitor: number;
+  /** Kdo obraz zmenšuje: snímání samo, nebo až videoprocesor Intelu (když to první nejde). */
+  scaler?: NativeScaler;
 };
+export const NATIVE_SCALERS = ['capture', 'vpp'] as const;
+export type NativeScaler = (typeof NATIVE_SCALERS)[number];
 
 /**
  * U prvního snímku ffmpeg vypíše hodiny počítače (µs od epochy, na chybový výstup - parseFirstFrame):
@@ -86,8 +92,10 @@ const keyframes = (fps: number) => ['-g', String(fps * 4), '-force_key_frames', 
 
 /** Zdroj obrazu a příprava pro kodér dané grafiky. */
 function graph(i: NativeInput): string {
-  const grab = `gfxcapture=max_framerate=${i.fps}:width=${i.size.width}:height=${i.size.height}:resize_mode=scale_aspect:capture_cursor=1:display_border=0`;
-  const toEncoder: Record<GpuVendor, string> = { intel: ',hwmap=derive_device=qsv,format=qsv', nvidia: '', amd: ',vpp_amf=format=nv12' };
+  const vpp = i.scaler === 'vpp' && i.vendor === 'intel';
+  const size = vpp ? '' : `:width=${i.size.width}:height=${i.size.height}:resize_mode=scale_aspect`;
+  const grab = `gfxcapture=monitor_idx=${i.monitor}:max_framerate=${i.fps}${size}:capture_cursor=1:display_border=0`;
+  const toEncoder: Record<GpuVendor, string> = { intel: `,hwmap=derive_device=qsv,format=qsv${vpp ? `,vpp_qsv=w=${i.size.width}:h=${i.size.height}:format=nv12` : ''}`, nvidia: '', amd: ',vpp_amf=format=nv12' };
   return `${grab},${CLOCK}${toEncoder[i.vendor]}`;
 }
 

@@ -889,6 +889,14 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.43.1
+
+- **Oprava přímého nahrávání obrazu:** `gfxcapture` neměl určený monitor a zkouška vždycky skončila na „No capture
+  source specified“, takže 0.42.0 a 0.43.0 nahrávaly přes Chromium i na notebooku (hráč: 195 -> 155 FPS). Číslo
+  hlavního monitoru v pořadí Windows teď hlásí pomocník (`KineHelper.cs` `PrimaryMonitor`, řádek `mon`).
+- Když neprojde zmenšení přímo při snímání, zkusí se videoprocesor Intelu (`vpp_qsv`). Neúspěšná zkouška se už
+  neukládá (dřív platila do další verze appky) a v deníku je celá chyba.
+
 ## Novinky 0.43.0
 
 - **Styl Filmové hlášky** (`shared/aiWords.ts`, `story`): celé hlášky z řeči klipů, slova naskakují podle toho, jak

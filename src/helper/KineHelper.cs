@@ -47,6 +47,27 @@ namespace KineHelper
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
         [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFO info);
+        public delegate bool EnumMonitorsProc(IntPtr hMonitor, IntPtr hdc, IntPtr rect, IntPtr lParam);
+        [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, EnumMonitorsProc callback, IntPtr lParam);
+        /// <summary>Kolikátý je hlavní monitor v pořadí Windows (stejně počítá ffmpeg gfxcapture monitor_idx); -1 = nezjištěno.</summary>
+        public static int PrimaryMonitor(out int count)
+        {
+            int n = 0;
+            int primary = -1;
+            EnumMonitorsProc each = delegate(IntPtr mon, IntPtr hdc, IntPtr rect, IntPtr lParam)
+            {
+                MONITORINFO info = new MONITORINFO();
+                info.cbSize = (uint)Marshal.SizeOf(typeof(MONITORINFO));
+                // Hlavní monitor má levý horní roh vždycky na 0,0.
+                if (GetMonitorInfoW(mon, ref info) && info.rcMonitor.Left == 0 && info.rcMonitor.Top == 0) primary = n;
+                n++;
+                return true;
+            };
+            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, each, IntPtr.Zero);
+            GC.KeepAlive(each);
+            count = n;
+            return primary;
+        }
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder text, int count);
@@ -514,6 +535,7 @@ namespace KineHelper
             string lastProcKey = "";
             DateTime lastProcAt = DateTime.MinValue;
             Send("{\"t\":\"ready\"}");
+            string lastMon = "";
 
             while (true)
             {
@@ -537,6 +559,9 @@ namespace KineHelper
                     tick++;
                     if (tick % fgEvery == 0)
                     {
+                        string monKey = "";
+                        try { int monitors; int primary = Native.PrimaryMonitor(out monitors); monKey = "\"i\":" + primary + ",\"n\":" + monitors; } catch (Exception) { }
+                        if (monKey != "" && monKey != lastMon) { lastMon = monKey; Send("{\"t\":\"mon\"," + monKey + "}"); }
                         IntPtr h = Native.GetForegroundWindow();
                         uint fpid = 0;
                         Native.GetWindowThreadProcessId(h, out fpid);

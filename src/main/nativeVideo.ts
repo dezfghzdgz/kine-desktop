@@ -7,7 +7,7 @@ import { app } from 'electron';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { displayProbe, encodeProbe, parseFirstFrame, recordArgs, testRecordArgs, type GpuVendor, type NativeInput } from '../shared/nativeVideo';
+import { NATIVE_SCALERS, type NativeScaler, displayProbe, encodeProbe, parseFirstFrame, recordArgs, testRecordArgs, type GpuVendor, type NativeInput } from '../shared/nativeVideo';
 import { ffmpegPath, lowerPriority } from './ffmpeg';
 import { log } from './log';
 
@@ -44,48 +44,57 @@ function run(args: string[], timeoutMs: number): Promise<{ ok: boolean; error: s
   });
 }
 
-type Saved = { key: string; ok: boolean };
+type Saved = { key: string; scaler: NativeScaler };
 
 /**
  * Jde na tomhle počítači nahrávat přímo? Výsledek platí do změny grafik nebo verze appky (uloží se).
  * `needDisplay` = ověřit i to, že obrazovku kreslí právě tahle grafika (automatická volba).
  */
-export async function nativeWorks(input: NativeInput, vendors: readonly GpuVendor[], needDisplay: boolean): Promise<boolean> {
-  if (NATIVE_TEST) return true;
-  if (!recorderPath()) return false;
+export async function nativeWorks(input: NativeInput, vendors: readonly GpuVendor[], needDisplay: boolean): Promise<NativeScaler | null> {
+  if (NATIVE_TEST) return 'capture';
+  if (!recorderPath()) return null;
   const file = join(app.getPath('userData'), 'native-video.json');
   const key = [app.getVersion(), vendors.join('+'), input.vendor, needDisplay ? 'auto' : 'direct'].join(' | ');
   try {
     const saved = JSON.parse(readFileSync(file, 'utf8')) as Saved;
-    if (saved.key === key) return saved.ok === true;
+    if (saved.key === key && NATIVE_SCALERS.includes(saved.scaler)) return saved.scaler;
   } catch {
     // Ještě se nezkoušelo.
   }
   const out = join(app.getPath('temp'), `kine-zkouska-${process.pid}.mkv`);
   let ok = true;
+  let found: NativeScaler | null = null;
   if (needDisplay) {
     const shown = await run(displayProbe(input.vendor), 8000);
     ok = shown.ok;
     if (!ok) log(`přímé nahrávání: obrazovku nekreslí ${input.vendor} - zůstává dnešní způsob (${shown.error.slice(0, 200)})`);
   }
-  if (ok) {
-    const made = await run(encodeProbe(input, out), 12000);
+  for (const scaler of ok ? NATIVE_SCALERS : []) {
+    if (scaler === 'vpp' && input.vendor !== 'intel') continue;
+    const made = await run(encodeProbe({ ...input, scaler }, out), 12000);
     let size = 0;
     try {
       size = statSync(out).size;
     } catch {
       // Nic nevzniklo.
     }
-    ok = made.ok && size > 1000;
-    log(ok ? `přímé nahrávání: zkouška prošla (${input.vendor}, ${input.size.width}x${input.size.height})` : `přímé nahrávání: zkouška neprošla (${made.error.slice(0, 400)})`);
+    rmSync(out, { force: true });
+    const what = `${input.vendor}, monitor ${input.monitor}, ${input.size.width}x${input.size.height}, zmenšuje ${scaler}`;
+    if (made.ok && size > 1000) {
+      log(`přímé nahrávání: zkouška prošla (${what})`);
+      found = scaler;
+      break;
+    }
+    log(`přímé nahrávání: zkouška neprošla (${what}): ${made.error.slice(0, 600)}`);
   }
-  rmSync(out, { force: true });
+  // Neúspěch se neukládá: mohl být jen chvilkový (počítač se zrovna rozbíhal) a zkusí se zase po startu.
+  if (!found) return null;
   try {
-    writeFileSync(file, JSON.stringify({ key, ok } satisfies Saved));
+    writeFileSync(file, JSON.stringify({ key, scaler: found } satisfies Saved));
   } catch {
     // Příště se zkusí znovu.
   }
-  return ok;
+  return found;
 }
 
 /** Jedno běžící nahrávání obrazu do kousků. */

@@ -889,6 +889,43 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.43.0
+
+- **Styl Filmové hlášky** (`shared/aiWords.ts`, `story`): celé hlášky z řeči klipů, slova naskakují podle toho, jak
+  je člověk říká, mezi nimi krátké záběry s údery na skutečné rány, filmové pruhy, nejsilnější chvíle na konec.
+  Hudba se pod hláškou plynule ztiší na třetinu a hlas je naplno (`finalMixArgs`, `voice`).
+- **Styl Velká slova** (`words`): klidné záběry a přes ně slova přes celý obraz, každé na dobu hudby (nejrychleji
+  jedno za 0,3 s, bez hudby po půl vteřině). Slova píše hráč (`settings.aiWords`), jinak je navrhne AI (`text`
+  u střihů), jinak se vezmou z řeči. Po změně hudby se přerovnají (`rebeatWords`).
+- Slova jsou pole `words` u střihu: na ose jdou posouvat a mazat po jednom, text se opravuje v efektech střihu.
+  Ve střihu se slovy nejsou obyčejné titulky (byly by tam dvakrát).
+- Server Kine nové styly nezná, a nemusí: dostane `auto` a pravidla stylu v zadání (`styleBrief`).
+- Výběr stylu je vidět i bez AI (Auto, Montáž, Filmové hlášky, Velká slova) - ty umí appka sama.
+
+## Novinky 0.42.0
+
+- **Přímé nahrávání obrazu** (`shared/nativeVideo.ts`, `main/nativeVideo.ts`): na notebooku se dvěma grafikami
+  (obrazovku kreslí Intel) nahrává obraz samostatný ffmpeg 9.1 (`gfxcapture` -> Quick Sync), ne Chromium.
+  Změřeno s hráčem (i7-14650HX + RTX 5070, 1440p, Cyberpunk 2077): bez nahrávání 176-179 FPS, tahle cesta 176
+  (nejhorší 1 % 148), Chromium 139 (46) a při 30 fps 135, takže tam snížení snímků nepomáhá. Na stolním Radeonu
+  vyšel ffmpeg hůř než Chromium, proto `auto` přímou cestu zkouší jen u Intelu s další grafikou a jen když na
+  Intelu visí obrazovka (`displayProbe`). Zkouška běží jednou na verzi appky a výsledek se uloží.
+  - Jen ve hře (na stojící ploše Windows nové snímky neposílají) a jen hlavní monitor; vysílání, okno aplikace,
+    jiný monitor a kamera v obraze jedou dál přes Chromium. Přepíná `syncVideoEngine` každé 3 s novým startem
+    zásobníku, nikdy během nahrávání zápasu.
+  - Obraz a zvuk hry jsou dvě řady kousků; srovnají se podle času prvního snímku, který ffmpeg vypíše.
+    Při klipu se nové nahrávání rozjede dřív, než staré skončí. Pád: hned zpátky na Chromium, po druhém
+    se do vypnutí appky nezkouší.
+  - `kine-recorder.exe` stahuje `scripts/recorder.mjs` při sestavení na Windows (pevná verze, otisk) - instalátor
+    je asi o 40 MB větší. **Na Windows neověřeno v celé appce**, jen samotný příkaz v testu 9.
+- **Sestřih pro YouTube** (`aiYoutube.ts`): zadání pro AI podle toho, co drží diváky, a počítač dohlédne na ukázku
+  na začátku, konec bez hluchého místa, pohyb v dlouhých záběrech a kapitoly v popisu.
+- **Co nahrávat** (`recordMode`): jen klipy, nebo i celá hra sama od začátku do konce. V průvodci i v nastavení;
+  průvodce nově nabízí i druhý monitor.
+- **Ochrana kódu:** do instalátoru se omylem balila čitelná složka `dist/esm` - ve vydání se už nevytváří. Hlavní proces
+  se zamotává jako stránky a zkušební kód (`testDriver.ts`) ve vydání není.
+- Testy: `nativeVideo`, `aiYoutube`; e2e s `KINE_TEST_NATIVE_VIDEO=1`; e2e nad sestavením pro vydání `KINE_KEEP_TEST=1`.
+
 ## Novinky 0.41.1
 
 - **Přehrávání ve střižně AI sestřihu**: místo tlačítka "Přehrát celý sestřih" je kulaté přehrát / pozastavit,

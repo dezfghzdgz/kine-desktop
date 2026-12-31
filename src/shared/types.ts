@@ -5,6 +5,7 @@
  * testy a stránky v okně.
  */
 
+import type { VideoEngine } from './nativeVideo';
 import type { CaptureSourceRef, LiveSceneDef } from './scenes';
 import type { VoiceSensitivity, VoiceStatus } from './voice';
 import type { VoiceCustomPhrase } from './voiceCustom';
@@ -300,6 +301,8 @@ export type Settings = {
    */
   captureWindow: CaptureSourceRef | null;
   detection: DetectionMode;
+  /** Klipy zpětně (posledních N vteřin), nebo k tomu i celá hra od začátku do konce. */
+  recordMode: 'clips' | 'match';
   /** Program přes celou obrazovku bez rámečku brát jako hru, i když ho appka nezná. */
   detectFullscreen: boolean;
   /** Hry přidané ručně: název spustitelného souboru (malými písmeny) -> název hry. */
@@ -328,6 +331,8 @@ export type Settings = {
   aiProviderChosen: boolean;
   /** "Popiš, jaké video chceš" - přání k sestřihu pro AI (nejvýš AI_MAX_INSTRUCTIONS znaků). */
   aiInstructions: string;
+  /** Slova pro styl "Velká slova" (řádek = věta). */
+  aiWords: string;
   /**
    * Vlastní AI (pro zkušené): poskytovatel, model (ze seznamu nebo vlastní název) a u `local`
    * / `custom` adresa (u `custom` celá adresa rozhraní jako dřív). Klíče jsou zvlášť, zašifrované,
@@ -350,7 +355,7 @@ export type Settings = {
   /** Styl AI sestřihu (předvolba: profi, TikTok, filmový, meme, klidný) - shared/aiEffects. */
   aiStyle: import('./aiEffects').AiStyle;
   /** Co z AI sestřihu vzejde: jedno video, nebo několik krátkých na výšku; jak se obraz vejde na výšku. */
-  aiOutput: 'one' | 'shorts';
+  aiOutput: 'one' | 'youtube' | 'shorts';
   aiShortsFrame: import('./aiShorts').ShortsFrame;
   /** AI si pamatuje, jak hráč stříhá (shared/aiTaste.ts); vypnuté = neučí se a nic se nepoužije. */
   aiLearn: boolean;
@@ -394,6 +399,8 @@ export type Settings = {
   discordWebhook: string;
   /** Kolik výkonu smí appka brát (jak často hlídá hry, pomocník, náhledy…) - viz shared/performance.ts. */
   performance: PerformanceMode;
+  /** Čím se nahrává obraz: samo podle počítače, přes Chromium, nebo přímo grafikou (nativeVideo.ts). */
+  videoEngine: VideoEngine;
   /** Verze, kterou hráč naposledy viděl běžet - po aktualizaci se jednou řekne "aktualizováno na X". */
   lastVersion: string;
   /** Řazení knihovny klipů. */
@@ -602,6 +609,8 @@ export type PlanPrices = { kine: string | null; clips: string | null; all: strin
 
 export type Status = {
   capture: CaptureState;
+  /** Čím se právě nahrává obraz (nativeVideo.ts). */
+  videoEngine: 'direct' | 'classic';
   captureError: string | null;
   /** Co se právě nahrává (monitor / aplikace); null = snímání neběží. */
   captureSource: CaptureSourceInfo | null;
@@ -756,7 +765,7 @@ export type CaptureCommand =
    * nativeLoopbackKnown: pomocník (zvuk hry přímo z Windows) už v tomhle běhu appky pomohl - druhý
    * pokus přes Chromium se přeskočí (snímací stránka je při každém startu nová, sama si to nepamatuje).
    */
-  | { type: 'start'; settings: Settings; generation: number; testNativeLoopback?: boolean; testSmallH264?: boolean; nativeLoopbackKnown?: boolean; preferNativeLoopback?: boolean; sourceKind?: 'screen' | 'window'; chatAudio?: boolean }
+  | { type: 'start'; settings: Settings; generation: number; testNativeLoopback?: boolean; testSmallH264?: boolean; nativeLoopbackKnown?: boolean; preferNativeLoopback?: boolean; sourceKind?: 'screen' | 'window'; chatAudio?: boolean; /** Obraz nahrává kine-recorder (nativeVideo.ts) - odsud jen zvuk. */ nativeVideo?: boolean }
   | { type: 'restart'; generation: number }
   | { type: 'stop' }
   /** Živé vysílání: druhý recorder (nižší datový tok, hra + mikrofon smíchané) na stejném snímání. */

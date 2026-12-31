@@ -82,6 +82,20 @@ export async function runTestDriver(kine: {
       setTimeout(() => app.exit(0), 500);
       return;
     }
+    // KINE_TEST_NATIVE_VIDEO=1: přímé nahrávání obrazu (nativeVideo.ts) - místo grafiky testovací obraz.
+    if (process.env.KINE_TEST_NATIVE_VIDEO) {
+      await runNativeVideoTest(kine, result, sleep, outDir);
+      process.stdout.write(`KINE_TEST_RESULT ${JSON.stringify(result)}\n`);
+      setTimeout(() => app.exit(0), 500);
+      return;
+    }
+    // KINE_TEST_AI_STYLES=1: jen styly Filmové hlášky a Velká slova - návrh bez AI i s AI, náhled a hotové video.
+    if (process.env.KINE_TEST_AI_STYLES) {
+      await runAiStylesTest(kine, result, sleep, outDir);
+      process.stdout.write(`KINE_TEST_RESULT ${JSON.stringify(result)}\n`);
+      setTimeout(() => app.exit(0), 500);
+      return;
+    }
     log(`[test] zásobník běží, čekám ${waitMs} ms`);
     await sleep(waitMs);
     result.bufferedSeconds = kine.capture.bufferedSeconds();
@@ -1722,7 +1736,7 @@ export async function runTestDriver(kine: {
         await sleep(500);
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-output-shorts'); if (b) b.click(); return !!b; })()`);
         await sleep(300);
-        const shortsUi = await js(`(() => { const d = document.querySelector('.ai-dialog'); return { on: !!d?.querySelector('.ai-output-shorts.active'), frame: d?.querySelector('.ai-shorts-frame')?.value ?? '', learn: !!d?.querySelector('.ai-learn:checked') }; })()`);
+        const shortsUi = await js(`(() => { const d = document.querySelector('.ai-dialog'); return { youtube: !!d?.querySelector('.ai-output-youtube'), on: !!d?.querySelector('.ai-output-shorts.active'), frame: d?.querySelector('.ai-shorts-frame')?.value ?? '', learn: !!d?.querySelector('.ai-learn:checked') }; })()`);
         await shot(win, 'settings-ai-shorts-options');
         await js(`(() => { const b = document.querySelector('.ai-dialog .ai-manual'); if (b) b.click(); return !!b; })()`);
         await sleep(900);
@@ -1751,7 +1765,7 @@ export async function runTestDriver(kine: {
         await sleep(300);
         result.shorts = { read, readAgain, shortsUi, manual, inspector, shortsList, shortsMade, taste: (kine as any).settings.get().aiTaste?.n ?? 0 };
         result.screenReadOk = !!read && Array.isArray(read.events) && read.v === readAgain;
-        result.shortsOk = shortsUi.on && shortsUi.frame === 'blur' && shortsUi.learn && manual.cuts === 2 && /2/.test(manual.button) && !!inspector && /url/.test(inspector.filter) && inspector.title && shortsList === 2 && shortsMade.length === 2 &&
+        result.shortsOk = shortsUi.on && shortsUi.youtube && shortsUi.frame === 'blur' && shortsUi.learn && manual.cuts === 2 && /2/.test(manual.button) && !!inspector && /url/.test(inspector.filter) && inspector.title && shortsList === 2 && shortsMade.length === 2 &&
           shortsMade.every((m) => (m.h ?? 0) > (m.w ?? 0) && m.s > 1 && m.thumb) && !(await js(`!!document.querySelector('.ai-dialog')`));
         (kine as any).settings.update({ aiOutput: 'one', aiTaste: null });
         for (const c of kine.library.list().filter((x) => !before.has(x.id))) { (kine as any).library.remove(c.id); (kine as any).library.purge(c.id); }
@@ -4587,4 +4601,185 @@ async function runPipTest(kine: any, result: Record<string, unknown>, sleep: (ms
     quickWin.side === false &&
     quickWin.tiles >= 5 &&
     out.quickOnTop === true;
+}
+
+/** Přímé nahrávání: přepne se s hrou, klipy (i přes hranici generací), zápas, pád programu, konec hry. */
+async function runAiStylesTest(kine: any, result: Record<string, unknown>, sleep: (ms: number) => Promise<unknown>, outDir: string): Promise<void> {
+  const k = kine as any;
+  const old = { ...k.settings.get() };
+  try {
+    // Dva klipy s vymyšlenou řečí a ranami, hudba 120 BPM.
+    const music = join(outDir, 'styly-hudba.m4a');
+    await runFfmpeg(['-y', '-f', 'lavfi', '-i', "aevalsrc='0.8*sin(2*PI*80*t)*exp(-25*mod(t\\,0.5))+0.15*sin(2*PI*440*t)':s=44100:d=40", '-c:a', 'aac', music], 60000);
+    const ids: string[] = [];
+    for (const [n, src] of [['styl-a', 'mandelbrot=s=1920x1080:r=30'], ['styl-b', 'testsrc2=s=1920x1080:r=30']] as const) {
+      const file = join(outDir, `${n}.mp4`);
+      await runFfmpeg(['-y', '-f', 'lavfi', '-i', src, '-f', 'lavfi', '-i', "aevalsrc='0.08*sin(2*PI*300*t)+0.9*sin(2*PI*90*t)*exp(-18*mod(t+3\\,6))':s=48000:d=30", '-t', '30', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], 180000);
+      k.library.add({ id: n, file, thumb: null, title: n, game: null, createdAt: new Date().toISOString(), durationSeconds: 30, sizeBytes: 1000, width: 1920, height: 1080, audioTracks: ['mix'], upload: null });
+      const say = n === 'styl-a' ? [[4.2, 6.4, 'Teď nebo nikdy, jdeme na to!'], [13.5, 15, 'Někdo tam pořád je.']] : [[7.2, 8.8, 'Tohle jsem vážně nečekal.'], [25.5, 27, 'A je to doma!']];
+      k.subs.put(n, { version: 1, language: 'cs', burn: true, engine: 4, style: { size: 5.5, y: 94, outline: true, box: false, uppercase: false, names: false }, speakers: [{ id: 'me', name: 'Hráč', color: '#ffffff', voice: null }], lines: say.map(([t0, t1, text], i) => ({ id: `l${i}`, t0, t1, text, speaker: 'me' })) });
+      ids.push(n);
+    }
+    const track = { file: music, name: 'hudba', durationSeconds: 40, offset: 0, volume: 0.8, gameVolume: 0.35 };
+    const words = 'Letím výš\nnež kdy dřív\na nikdo mě nezastaví';
+    const flat = (plan: any) => plan.cuts.flatMap((c: any) => c.words?.list.map((w: any) => w.text) ?? []).join(' ');
+    const base = { aiProvider: 'local', aiTargetSeconds: 15, aiOutput: 'one', aiInstructions: '', aiLearn: false };
+    k.settings.update({ ...base, aiStyle: 'story' });
+    const story = (await k.aiPlan(ids, { music: track, skipSpeech: true })).plan;
+    const storyDry = (await k.aiPlan(ids, { skipSpeech: true })).plan;
+    k.settings.update({ ...base, aiStyle: 'words', aiWords: words });
+    const big = (await k.aiPlan(ids, { music: track, skipSpeech: true })).plan;
+    const bigDry = (await k.aiPlan(ids, { skipSpeech: true })).plan;
+    k.settings.update({ aiOutput: 'shorts' });
+    const shorts = (await k.aiPlan(ids, { skipSpeech: true })).plan;
+    // Přes Kine AI: server styl nezná, musí dostat pravidla v zadání; slova dodá appka.
+    const real = { current: k.auth.current, aiEdit: k.kineApi.aiEdit };
+    let sent: any = null;
+    let kinePlan: any = null;
+    try {
+      k.auth.current = () => ({ id: 'e2e', username: 'e2e', usernameChosen: true, plan: 'free' });
+      k.kineApi.aiEdit = async (body: any) => { sent = { style: body.style, instructions: body.instructions }; return { plan: { title: 'T', cuts: [{ clip: 1, start: 4, end: 6.8 }, { clip: 2, start: 14, end: 16 }] } }; };
+      k.settings.update({ aiProvider: 'kine', aiOutput: 'one', aiStyle: 'story' });
+      kinePlan = (await k.aiPlan(ids, { skipSpeech: true })).plan;
+    } finally {
+      k.auth.current = real.current;
+      k.kineApi.aiEdit = real.aiEdit;
+    }
+    k.settings.update({ aiProvider: 'local' });
+    const vids: Record<string, any> = {};
+    for (const [name, plan] of [['story', story], ['big', big], ['shorts', { ...shorts, cuts: shorts.cuts.slice(0, 1) }]] as const) {
+      const clip = await k.aiRender(plan, {});
+      vids[name] = { file: clip.file, seconds: clip.durationSeconds, planned: plan.cuts.reduce((n: number, c: any) => n + (c.end - c.start) / (c.speed ?? 1), 0), burned: !!clip.subsBurned };
+    }
+    result.styles = { story, storyDry, big, bigDry, shorts, sent, kinePlan, vids };
+    const all = 'Letím výš než kdy dřív a nikdo mě nezastaví';
+    const quotes = (p: any) => p.cuts.filter((c: any) => c.words?.style === 'quote').length;
+    const checks = {
+      story: quotes(story) >= 2 && story.cuts.some((c: any) => !c.words && c.hits?.length) && story.cuts.every((c: any) => c.bars),
+      storyDry: quotes(storyDry) >= 2 && !!storyDry.needs?.some((n: any) => n.kind === 'music'),
+      big: flat(big) === all && big.cuts.length > 3 && big.cuts.every((c: any) => !c.hits && !c.ramp),
+      bigDry: flat(bigDry) === all,
+      shorts: shorts.cuts.every((c: any) => c.words?.list.map((w: any) => w.text).join(' ') === all),
+      kine: sent?.style === 'auto' && /^Style: FILM EDIT/.test(sent.instructions) && quotes(kinePlan) === 1,
+      length: Object.values(vids).every((v: any) => Math.abs(v.seconds - v.planned) < 1),
+    };
+    // Náhled v okně: plán s velkými slovy a políčko na slova u stylu.
+    const win = await (async () => { k.openSettings('clips'); await sleep(2500); return k.settingsWindow; })();
+    const js = (c: string) => win.webContents.executeJavaScript(c, true);
+    k.settings.update({ ...base, aiStyle: 'words' });
+    await sleep(500);
+    await js(`document.querySelector('.filters .clips-ai')?.click()`);
+    await sleep(800);
+    await js(`(() => { document.querySelector('.ai-pick-none')?.click(); for (const id of ['styl-a', 'styl-b']) document.querySelector('.ai-pick-row[data-id="' + id + '"] input')?.click(); })()`);
+    await sleep(400);
+    writeFileSync(join(outDir, 'styly-vyber.png'), (await win.webContents.capturePage()).toPNG());
+    await js(`document.querySelector('.ai-pick-go')?.click()`);
+    let ready = false;
+    let field = false;
+    await sleep(1500);
+    writeFileSync(join(outDir, 'styly-volba.png'), (await win.webContents.capturePage()).toPNG());
+    for (let i = 0; i < 60 && !ready; i++) {
+      await sleep(400);
+      field ||= await js(`(() => { const x = document.querySelector('.ai-dialog .ai-words-box'); return !!x && !x.classList.contains('hidden') && x.querySelector('textarea').value.startsWith('Letím'); })()`);
+      ready = await js(`(() => { const d = document.querySelector('.ai-dialog'); if (!d) return false; if (d.querySelector('.ai-cut')) return true; (d.querySelector('.ai-skip') || d.querySelector('.ai-go'))?.click(); return false; })()`);
+    }
+    await sleep(800);
+    const chips = await js(`document.querySelectorAll('.tl2-chip.word').length`);
+    await js(`document.querySelector('.tl2-chip.word')?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: 5, clientY: 5 })); window.dispatchEvent(new PointerEvent('pointerup', { clientX: 5, clientY: 5 }))`);
+    await sleep(1200);
+    const preview = await js(`document.querySelector('.ai-preview-words')?.textContent ?? ''`);
+    writeFileSync(join(outDir, 'styly-plan.png'), (await win.webContents.capturePage()).toPNG());
+    result.stylesUi = { ready, field, chips, preview, dialog: await js(`document.querySelector('.ai-dialog')?.innerText.slice(0, 300) ?? ''`) };
+    await js(`document.querySelector('.ai-dialog .ai-ask')?.scrollIntoView({ block: 'end' })`);
+    await sleep(500);
+    writeFileSync(join(outDir, 'styly-dole.png'), (await win.webContents.capturePage()).toPNG());
+    Object.assign(checks, { ui: ready && field && chips >= 5 });
+    result.checks = checks;
+    result.ok = Object.values(checks).every(Boolean);
+  } catch (e) {
+    result.error = (e as Error).stack ?? String(e);
+    result.ok = false;
+  } finally {
+    k.settings.update(old);
+  }
+}
+
+async function runNativeVideoTest(kine: any, result: Record<string, unknown>, sleep: (ms: number) => Promise<unknown>, outDir: string): Promise<void> {
+  const until = async (check: () => boolean, ms: number) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end && !check()) await sleep(200);
+    return check();
+  };
+  const dir = join(outDir, 'native');
+  const facts = async (file: string) => {
+    const info = await probe(file);
+    const decode = await runFfmpeg(['-v', 'error', '-i', file, '-f', 'null', '-'], 60000).then(() => 'ok', (e) => (e as Error).message);
+    return { ...info, decode };
+  };
+  const good = (c: any, f: any, min: number, max: number) => f.width === 1280 && f.height === 800 && c.durationSeconds >= min && c.durationSeconds <= max && Math.abs(f.durationSeconds - c.durationSeconds) < 0.35 && f.decode === 'ok' && c.audioTracks.length > 0;
+  const game = { exe: 'testgame.exe', name: 'Test game' };
+  const realCurrent = kine.games.current.bind(kine.games);
+  const classicFirst = kine.capture.engine;
+  kine.games.current = () => game;
+  await kine.prepareNativeVideo();
+  const direct = await until(() => kine.capture.engine === 'direct' && kine.capture.state === 'on', 25000);
+  await sleep(8000);
+  const one = await kine.capture.makeClip(6, dir, 'Test game');
+  const oneFacts = await facts(one.file);
+  await sleep(3000);
+  // Druhý klip sahá přes hranici předchozího (dvě generace v jednom souboru).
+  const two = await kine.capture.makeClip(6, dir, 'Test game');
+  const twoFacts = await facts(two.file);
+  await kine.capture.startRecording('Test game');
+  await sleep(6500);
+  const rec = (await kine.capture.stopRecording(dir))[0];
+  const recFacts = await facts(rec.file);
+  // Pád programu: snímání jede dál (jednou se zkusí znovu, podruhé už zůstane Chromium).
+  const kill = () => {
+    const pid = kine.capture.generations[kine.capture.generations.length - 1]?.native?.pid;
+    if (pid) process.kill(pid, 'SIGKILL');
+    return !!pid;
+  };
+  const killed = kill();
+  const back = await until(() => kine.nativeFails === 1 && kine.capture.state === 'on' && kine.capture.engine === 'direct', 25000);
+  await sleep(1500);
+  kill();
+  const gaveUp = await until(() => kine.nativeFails === 2 && kine.capture.state === 'on' && kine.capture.engine === 'classic', 25000);
+  await sleep(5000);
+  const three = await kine.capture.makeClip(4, dir, 'Test game');
+  const stays = kine.capture.engine === 'classic';
+  // Konec hry: po minutě zpátky na snímání přes Chromium.
+  kine.nativeFails = 0;
+  await until(() => kine.capture.engine === 'direct' && kine.capture.state === 'on', 25000);
+  kine.games.current = () => null;
+  await sleep(4000);
+  const keeps = kine.capture.engine === 'direct';
+  kine.nativeIdleSince = Date.now() - 61000;
+  const after = await until(() => kine.capture.engine === 'classic' && kine.capture.state === 'on', 20000);
+  // Obraz přestane chodit (program stojí, ale žije): do pár vteřin zpátky na Chromium.
+  kine.nativeFails = 0;
+  kine.games.current = () => game;
+  kine.awaySince = null;
+  await until(() => kine.capture.engine === 'direct' && kine.capture.state === 'on', 25000);
+  await sleep(1500);
+  const frozen = kine.capture.generations[kine.capture.generations.length - 1]?.native?.pid;
+  if (frozen) process.kill(frozen, 'SIGSTOP');
+  const stallSeen = !!frozen && (await until(() => kine.nativeFails === 1, 25000));
+  await until(() => kine.capture.state === 'on', 25000);
+  kine.nativeFails = 0;
+  // Celá hra: s novou hrou se zápas začne nahrávat sám, jednou za hru.
+  kine.settings.update({ recordMode: 'match' });
+  kine.sessionId = 'match-test';
+  kine.games.current = () => game;
+  const matchStarted = await until(() => !!kine.capture.recordingInfo(), 40000);
+  const matchEngine = kine.capture.engine;
+  await sleep(4000);
+  await kine.toggleRecording();
+  await sleep(5000);
+  const matchOnce = !kine.capture.recordingInfo();
+  kine.settings.update({ recordMode: 'clips' });
+  kine.games.current = realCurrent;
+  result.match = { stallSeen, matchStarted, matchEngine, matchOnce };
+  result.native = { classicFirst, direct, one: { s: one.durationSeconds, tracks: one.audioTracks, ...oneFacts }, two: { s: two.durationSeconds, ...twoFacts }, rec: { s: rec.durationSeconds, ...recFacts }, killed, back, gaveUp, three: three.durationSeconds, stays, keeps, after };
+  result.ok = classicFirst === 'classic' && direct && good(one, oneFacts, 5, 8.6) && good(two, twoFacts, 5, 8.6) && good(rec, recFacts, 5.5, 10) && killed && back && gaveUp && three.durationSeconds > 3 && stays && keeps && after && stallSeen && matchStarted && matchEngine === 'direct' && matchOnce;
 }

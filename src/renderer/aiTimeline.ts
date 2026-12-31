@@ -10,12 +10,13 @@ import { clear, formatDuration, h } from './ui';
 
 export const MIN_CUT = 0.4;
 /** Jeden bloček na stopě efektů: co to je, kde začíná a jak dlouho trvá (vteřiny klipu od začátku střihu). */
-export type FxChip = { key: string; type: 'hit' | 'ramp' | 'sfx' | 'scene' | 'freeze' | 'detail' | 'insert' | 'text'; index: number; at: number; dur: number; movable: boolean };
+export type FxChip = { key: string; type: 'hit' | 'ramp' | 'sfx' | 'scene' | 'freeze' | 'detail' | 'insert' | 'text' | 'word'; index: number; at: number; dur: number; movable: boolean };
 
 export function fxChips(cut: AiCut): FxChip[] {
   const fx = sanitizeCutFx(cut);
   const out: FxChip[] = [];
   if (fx.text) out.push({ key: 'text', type: 'text', index: 0, at: 0, dur: 1.8, movable: false });
+  fx.words?.list.forEach((x, index) => out.push({ key: `word${index}`, type: 'word', index, at: x.at, dur: 0.25, movable: true }));
   fx.hits?.forEach((x, index) => out.push({ key: `hit${index}`, type: 'hit', index, at: x.at, dur: 0.3, movable: true }));
   if (fx.ramp) out.push({ key: 'ramp', type: 'ramp', index: 0, at: fx.ramp.at, dur: 0.4, movable: true });
   if (fx.freeze) out.push({ key: 'freeze', type: 'freeze', index: 0, at: fx.freeze.at, dur: 0, movable: true });
@@ -42,6 +43,10 @@ export function patchChip(cut: AiCut, chip: Pick<FxChip, 'type' | 'index'>, at: 
       return { scene: list(fx.scene) };
     case 'sfx':
       return at === null ? { sfx: undefined, sfxAt: undefined } : { sfxAt: t };
+    case 'word': {
+      const words = list(fx.words?.list);
+      return { words: words && fx.words ? { ...fx.words, list: words } : undefined };
+    }
     case 'text':
       return at === null ? { text: undefined, textStyle: undefined } : {};
     default: {

@@ -25,6 +25,8 @@ export type LiveDeps = {
   capture: {
     readonly state: CaptureState;
     start: () => Promise<void>;
+    /** Vysílat jde jen ze snímání přes Chromium. */
+    useClassic?: () => Promise<void>;
     sendLive: (command: Extract<CaptureCommand, { type: 'live-start' | 'live-stop' | 'live-scene' }>) => boolean;
   };
   api: () => KineApi;
@@ -198,6 +200,7 @@ export class LiveController {
       }
       if (!this.wanted) return this.current();
       if (this.deps.capture.state !== 'on') await this.deps.capture.start();
+      else await this.deps.capture.useClassic?.();
       if (!this.wanted) return this.current();
       this.launch();
       this.startWatchdog();

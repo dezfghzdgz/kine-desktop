@@ -1,9 +1,11 @@
+import { VIDEO_ENGINES } from './nativeVideo';
 import { sanitizeTaste } from './aiTaste';
 import { DEFAULT_SUB_STYLE, sanitizeSubStyle, subAnimOf } from './subtitles';
 import { SPEECH_LANGUAGES } from './speech';
 import { aiInstructionsOf, aiTargetOf } from './aiEdit';
 import { aiProviderOf, sanitizeAiRef } from './aiProviders';
 import { aiStyleOf } from './aiEffects';
+import { aiWordsTextOf } from './aiWords';
 import { type FrameStyle, AUDIO_QUALITIES, CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LAUNCH_CAPTURE, LIVE_CAMERA_POSITIONS, LIVE_CAMERA_SHAPES, LIVE_CAMERA_SIZES, LOOKS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, VISIBILITIES, type Settings } from './types';
 import { isHotkey } from './hotkeys';
 import { LIVE_QUALITIES, liveBitrate } from './live';
@@ -99,6 +101,7 @@ export const DEFAULT_SETTINGS: Settings = {
   displayId: '',
   captureWindow: null,
   detection: 'games',
+  recordMode: 'clips',
   detectFullscreen: true,
   customGames: {},
   afterGame: 'review',
@@ -113,6 +116,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aiProvider: 'local',
   aiProviderChosen: false,
   aiInstructions: '',
+  aiWords: '',
   aiOwnProvider: 'openai',
   aiOwnUrl: '',
   aiOwnModel: '',
@@ -142,6 +146,7 @@ export const DEFAULT_SETTINGS: Settings = {
   gsiToken: '',
   discordWebhook: '',
   performance: 'balanced',
+  videoEngine: 'auto',
   lastVersion: '',
   clipsSort: 'newest',
   uploadAsk: true,
@@ -366,6 +371,7 @@ export function sanitizeSettings(input: unknown): Settings {
     microphone: upgrade ? true : bool(raw.microphone, d.microphone),
     displayId: text(raw.displayId, d.displayId, 100),
     captureWindow: captureWindow?.kind === 'window' ? captureWindow : null,
+    recordMode: oneOf(raw.recordMode, ['clips', 'match'] as const, d.recordMode),
     detection: oneOf(raw.detection, ['games', 'always', 'manual'] as const, d.detection),
     detectFullscreen: bool(raw.detectFullscreen, d.detectFullscreen),
     customGames,
@@ -382,6 +388,7 @@ export function sanitizeSettings(input: unknown): Settings {
     aiProvider: oneOf(raw.aiProvider, ['local', 'kine', 'kinePro', 'own'] as const, d.aiProvider),
     aiProviderChosen: raw.aiProviderChosen === true,
     aiInstructions: aiInstructionsOf(raw.aiInstructions),
+    aiWords: aiWordsTextOf(raw.aiWords),
     // Starší nastavení mělo jen adresu a model: s adresou to je "vlastní adresa", jinak OpenAI.
     aiOwnProvider: raw.aiOwnProvider === undefined ? (/^https?:\/\//i.test(String(raw.aiOwnUrl ?? '')) ? 'custom' : d.aiOwnProvider) : aiProviderOf(raw.aiOwnProvider, d.aiOwnProvider),
     aiOwnUrl: /^https?:\/\/[^\s]{4,300}$/i.test(String(raw.aiOwnUrl ?? '')) ? String(raw.aiOwnUrl) : '',
@@ -393,7 +400,7 @@ export function sanitizeSettings(input: unknown): Settings {
     aiTargetSeconds: aiTargetOf(raw.aiTargetSeconds ?? d.aiTargetSeconds),
     aiSubtitles: bool(raw.aiSubtitles, d.aiSubtitles),
     aiStyle: aiStyleOf(raw.aiStyle),
-    aiOutput: raw.aiOutput === 'shorts' ? 'shorts' : 'one',
+    aiOutput: oneOf(raw.aiOutput, ['one', 'youtube', 'shorts'] as const, d.aiOutput),
     aiShortsFrame: raw.aiShortsFrame === 'center' ? 'center' : 'blur',
     aiLearn: bool(raw.aiLearn, d.aiLearn),
     aiTaste: sanitizeTaste(raw.aiTaste),
@@ -412,6 +419,7 @@ export function sanitizeSettings(input: unknown): Settings {
     autoClips: oneOf(raw.autoClips, ['off', 'multi', 'every'] as const, d.autoClips),
     gsiToken: /^[a-z0-9]{16,64}$/i.test(String(raw.gsiToken ?? '')) ? String(raw.gsiToken) : '',
     discordWebhook: isDiscordWebhook(raw.discordWebhook) ? (raw.discordWebhook as string).trim() : '',
+    videoEngine: oneOf(raw.videoEngine, VIDEO_ENGINES, d.videoEngine),
     performance: oneOf(raw.performance, ['low', 'balanced', 'high'] as const, d.performance),
     audioQuality: oneOf(raw.audioQuality, AUDIO_QUALITIES, d.audioQuality),
     lastVersion: /^\d+\.\d+\.\d+$/.test(String(raw.lastVersion ?? '')) ? String(raw.lastVersion) : '',

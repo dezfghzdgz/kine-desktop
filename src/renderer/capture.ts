@@ -51,6 +51,14 @@ const bridge = window.kineCapture;
 let stream: MediaStream | null = null;
 /** Obraz obrazovky tak, jak ho dává snímání (bez kamery v klipech) - z něj bere vysílání a rozměry. */
 let screenTrack: MediaStreamTrack | null = null;
+/** Obraz nahrává kine-recorder (main/nativeVideo.ts); odsud jde jen zvuk. */
+let nativeVideo = false;
+let silentStream: MediaStream | null = null;
+let silentContext: AudioContext | null = null;
+function silence(): MediaStream {
+  silentContext = new AudioContext();
+  return silentContext.createMediaStreamDestination().stream;
+}
 /** Kamera v klipech: skládání kamery do obrazu zásobníku; null = vypnutá / prohlížeč to neumí. */
 let clipCompositor: LiveCompositor | null = null;
 /** Poslední hlášený stav kamery v klipech - opakované pokusy (obsazená kamera) se hlásí jen při změně. */
@@ -682,7 +690,12 @@ async function getStreams(settings: Settings): Promise<void> {
   }
   sourceTracks.push(...display.getTracks());
   // Hra = pohyb: kodér a snímání mají držet plynulost, ne ostrost statického textu.
-  const videoTrack = display.getVideoTracks()[0];
+  let videoTrack: MediaStreamTrack | undefined = display.getVideoTracks()[0];
+  if (nativeVideo) {
+    // Obraz nahrává kine-recorder přímo grafikou: Chromium ho snímat nemusí, zvuk počítače jede dál sám.
+    for (const track of display.getVideoTracks()) track.stop();
+    videoTrack = undefined;
+  }
   if (videoTrack) videoTrack.contentHint = 'motion';
   screenTrack = videoTrack ?? null;
 
@@ -780,7 +793,7 @@ async function getStreams(settings: Settings): Promise<void> {
   // "Kamera zvlášť": obraz zůstává bez kamery a kamera se nahrává jako vlastní proud (startRecorders).
   camFeed?.stop();
   camFeed = null;
-  if (settings.clipCamera && settings.clipCameraSeparate && screenTrack) {
+  if (settings.clipCamera && settings.clipCameraSeparate && (screenTrack || nativeVideo)) {
     clipCompositor?.stop();
     clipCompositor = null;
     clipCameraReported = '';
@@ -800,6 +813,7 @@ async function getStreams(settings: Settings): Promise<void> {
     } else stopChatMix();
   }
   stream = new MediaStream([...(recordVideo ? [recordVideo] : []), ...(systemTrack ? [systemTrack] : [])]);
+  silentStream = nativeVideo && !systemTrack ? silence() : null;
   micStream = micTrack ? new MediaStream([micTrack]) : null;
 
   startMeters(systemTrack, micTrack);
@@ -1125,7 +1139,7 @@ navigator.mediaDevices.addEventListener('devicechange', () => {
 
 function startRecorders(settings: Settings, gen: number) {
   if (!stream) throw new Error('není stream');
-  mimeType = chooseMime(settings.codec, hwEncoder);
+  mimeType = nativeVideo ? 'audio/webm;codecs=opus' : chooseMime(settings.codec, hwEncoder);
   const options: MediaRecorderOptions & { videoKeyFrameIntervalDuration?: number } = {
     mimeType,
     videoBitsPerSecond: Math.round(settings.videoMbps * 1_000_000),
@@ -1134,7 +1148,8 @@ function startRecorders(settings: Settings, gen: number) {
     // Klíčový snímek každé 2 s = segmenty po 2 s = klip nejvýš o 2 s delší.
     videoKeyFrameIntervalDuration: 2000,
   };
-  const rec = new MediaRecorder(stream, options);
+  // Přímé nahrávání bez zvuku hry: recorder potřebuje aspoň ticho (řídí start a konec generace).
+  const rec = new MediaRecorder(silentStream ?? stream, options);
   const myGen = gen;
   rec.ondataavailable = (e) => {
     if (!e.data || e.data.size === 0) return;
@@ -1510,6 +1525,8 @@ function stopLive() {
 function stopAll() {
   stopLive();
   stopPreviewTap();
+  nativePreview?.stop();
+  nativePreview = null;
   // Odbočka pro hlasové povely visí na mikrofonu, který se teď zavře (po startu se napojí na nový).
   voiceTap.stop();
   // Obraz v obraze se po startu otevře znovu (hlavní proces pošle povel "pip").
@@ -1527,6 +1544,9 @@ function stopAll() {
   camFeed?.stop();
   camFeed = null;
   clipCameraReported = '';
+  void silentContext?.close().catch(() => undefined);
+  silentContext = null;
+  silentStream = null;
   for (const track of stream?.getTracks() ?? []) track.stop();
   for (const track of micStream?.getTracks() ?? []) track.stop();
   for (const track of sourceTracks) track.stop();
@@ -1660,6 +1680,25 @@ async function setCaptureFps(fps: number): Promise<void> {
   }
 }
 
+/** Náhled při přímém nahrávání: Chromium obraz jinak nesnímá - otevře se jen, dokud se někdo dívá. */
+let nativePreview: MediaStreamTrack | null = null;
+async function nativePreviewTrack(): Promise<MediaStreamTrack | null> {
+  if (nativePreview?.readyState === 'live') return nativePreview;
+  const sources = await bridge.sources();
+  const source = sources.find((s) => s.preferred) ?? sources[0];
+  if (!source || !previewWant) return null;
+  const media = await navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: source.id, maxWidth: 1280, maxHeight: 720, maxFrameRate: 5 } } as unknown as MediaTrackConstraints,
+  });
+  nativePreview = media.getVideoTracks()[0] ?? null;
+  if (!previewWant) {
+    nativePreview?.stop();
+    nativePreview = null;
+  }
+  return nativePreview;
+}
+
 /** Šířka náhledu (px) - malý JPEG dvakrát za sekundu nic nestojí. */
 const PREVIEW_WIDTH = 640;
 let previewWant: PreviewKind | null = null;
@@ -1723,6 +1762,8 @@ function setPreview(want: PreviewKind | null) {
     if (previewTimer) clearInterval(previewTimer);
     previewTimer = null;
     stopPreviewTap();
+    nativePreview?.stop();
+    nativePreview = null;
     live?.compositor?.grabNext(null);
     clipCompositor?.grabNext(null);
     return;
@@ -1766,8 +1807,9 @@ async function previewTick(): Promise<void> {
     if (kind !== 'record') clipCompositor?.grabNext(null);
     let size: { width: number; height: number } | null = null;
     if (kind === 'screen') {
-      if (!screenTrack) return;
-      startPreviewTap(screenTrack);
+      const source = screenTrack ?? (nativeVideo ? await nativePreviewTrack() : null);
+      if (!source || !previewWant) return;
+      startPreviewTap(source);
       const tap = previewTap;
       if (!tap) return;
       size = await grabInto((draw) => (tap.grab = draw));
@@ -1869,6 +1911,7 @@ bridge.onCommand(async (command: CaptureCommand) => {
       if (command.nativeLoopbackKnown) nativeWorkedBefore = true;
       preferNativeLoopback = !!command.preferNativeLoopback;
       sourceKind = command.sourceKind ?? 'screen';
+      nativeVideo = !!command.nativeVideo;
       await getStreams(command.settings);
       const first = screenTrack ?? stream!.getVideoTracks()[0];
       if (first) watchEnded(first);

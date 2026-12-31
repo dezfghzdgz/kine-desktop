@@ -293,6 +293,10 @@ export type ClipMuxInput = {
   chatList?: string | null;
   /** Kde v klipu začíná chat (ms) - z planClip jako u mikrofonu. */
   chatOffsetMs?: number;
+  /** Zvuk hry z vlastních kousků (přímé nahrávání obrazu zvuk nemá), nebo null = je v proudu obrazu. */
+  gameList?: string | null;
+  /** Kde v klipu začíná (ms) - z planClip jako u mikrofonu. */
+  gameOffsetMs?: number;
   /** Kdy klip začíná (ISO) - creation_time v souboru; podle něj Víc úhlů odhadne posun klipu kamaráda. */
   createdAt?: string | null;
 };
@@ -369,12 +373,14 @@ export function clipMuxArgs(input: ClipMuxInput): string[] {
   const args = ['-loglevel', 'error', '-fflags', '+genpts', '-f', 'concat', '-safe', '0', '-i', input.videoList];
   const mic = !!input.micList;
   const chat = !!input.chatList;
-  // Vstupy: 0 obraz + hra, pak mikrofon, pak chat (když jsou).
+  // Vstupy: 0 obraz + hra, pak mikrofon, pak chat (když jsou), nakonec hra z vlastních kousků (přímé nahrávání obrazu).
   let next = 1;
   const micIndex = mic ? next++ : -1;
   const chatIndex = chat ? next++ : -1;
   if (mic) args.push('-f', 'concat', '-safe', '0', '-i', input.micList!);
   if (chat) args.push('-f', 'concat', '-safe', '0', '-i', input.chatList!);
+  const gameIndex = input.gameList ? next++ : 0;
+  if (input.gameList) args.push('-f', 'concat', '-safe', '0', '-i', input.gameList);
 
   const audioOffset = input.audioOffsetMs ?? 0;
   const tracks = clipAudioTracks(input.hasSystemAudio, mic, !!input.separateTracks, chat);
@@ -382,14 +388,15 @@ export function clipMuxArgs(input: ClipMuxInput): string[] {
   const maps: string[] = ['-map', '0:v:0'];
   const titles: string[] = [];
 
-  const gameShift = audioOffset - Math.max(0, input.systemLatencyMs ?? 0);
+  // Vlastní kousky hry mají zpoždění už v gameOffsetMs (planClip).
+  const gameShift = input.gameList ? (input.gameOffsetMs ?? 0) + audioOffset : audioOffset - Math.max(0, input.systemLatencyMs ?? 0);
   const filters: Record<AudioSource, string[]> = {
     game: [RESAMPLE, volumeFilter(input.systemGain), shiftFilter(gameShift), STEREO].filter((f): f is string => !!f),
     mic: [RESAMPLE, volumeFilter(input.micGain), shiftFilter((input.micOffsetMs ?? 0) + audioOffset), micMuteFilter(input.micMute), STEREO].filter((f): f is string => !!f),
     // Chat se nahrával místo ve stopě hry - stejná hlasitost jako hra.
     chat: [RESAMPLE, volumeFilter(input.systemGain), shiftFilter((input.chatOffsetMs ?? 0) + audioOffset), STEREO].filter((f): f is string => !!f),
   };
-  const inputOf: Record<AudioSource, number> = { game: 0, mic: micIndex, chat: chatIndex };
+  const inputOf: Record<AudioSource, number> = { game: gameIndex, mic: micIndex, chat: chatIndex };
   const sources = AUDIO_SOURCES.filter((src) => (src === 'game' ? input.hasSystemAudio : src === 'mic' ? mic : chat));
 
   // WebM (VP8/VP9) se zvukem hry beze změn: zvuk se jen zkopíruje (Opus zůstane Opusem).
@@ -410,9 +417,9 @@ export function clipMuxArgs(input: ClipMuxInput): string[] {
       }
     }
   } else if (tracks[0] === 'game') {
-    if (copyGame) maps.push('-map', '0:a:0');
+    if (copyGame) maps.push('-map', `${gameIndex}:a:0`);
     else {
-      chains.push(`[0:a]${filters.game.join(',')}[g1]`);
+      chains.push(`[${gameIndex}:a]${filters.game.join(',')}[g1]`);
       maps.push('-map', '[g1]');
     }
     titles.push('Game');
@@ -1309,6 +1316,8 @@ export type FinalMixOptions = {
   gameVolume: number;
   /** Zvukové efekty: vstup lavfi (sfxSource) a kdy v čase výsledku (záporné = začal dřív, začátek se usekne). */
   sfx: { source: string; at: number }[];
+  /** Kdy zní hláška: hudba se ztiší a hlas je naplno. */
+  voice?: { from: number; to: number }[];
 };
 
 /**
@@ -1323,13 +1332,22 @@ export function finalMixArgs(input: string, output: string, o: FinalMixOptions):
   const labels: string[] = [];
   let index = 1;
   const g = Math.max(0, Math.min(1, o.gameVolume));
-  graph.push(o.hasAudio ? `[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,volume=${g.toFixed(3)}[g]` : `anullsrc=r=48000:cl=stereo,atrim=0:${d.toFixed(3)}[g]`);
+  // Hláška: 0 = hraje hudba, 1 = zní hlas; čtvrt vteřiny plynulý přechod, blízké hlášky jako jedna.
+  const voice: { from: number; to: number }[] = [];
+  for (const v of o.music ? [...(o.voice ?? [])].sort((a, b) => a.from - b.from) : []) {
+    const prev = voice[voice.length - 1];
+    if (prev && v.from - prev.to < 0.6) prev.to = Math.max(prev.to, v.to);
+    else voice.push({ ...v });
+  }
+  const spoken = voice.length > 0 ? `min(1,${voice.slice(0, 40).map((v) => `clip(min((t-${(v.from - 0.25).toFixed(2)})/0.25,(${(v.to + 0.25).toFixed(2)}-t)/0.25),0,1)`).join('+')})` : '';
+  const level = (base: number, spokenLevel: number) => (spoken ? `volume='${base.toFixed(3)}+${(spokenLevel - base).toFixed(3)}*${spoken}':eval=frame` : `volume=${base.toFixed(3)}`);
+  graph.push(o.hasAudio ? `[0:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,${level(g, Math.max(g, 1))}[g]` : `anullsrc=r=48000:cl=stereo,atrim=0:${d.toFixed(3)}[g]`);
   labels.push('[g]');
   if (o.music) {
     args.push('-ss', Math.max(0, o.music.offset).toFixed(3), '-i', o.music.file);
     const fadeOut = Math.min(1.5, d / 3);
     graph.push(
-      `[${index}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:${d.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.25,afade=t=out:st=${Math.max(0, d - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)},volume=${Math.max(0, Math.min(1, o.music.volume)).toFixed(3)}[m]`
+      `[${index}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,atrim=0:${d.toFixed(3)},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.25,afade=t=out:st=${Math.max(0, d - fadeOut).toFixed(3)}:d=${fadeOut.toFixed(3)},${level(Math.max(0, Math.min(1, o.music.volume)), Math.max(0, Math.min(1, o.music.volume)) * 0.35)}[m]`
     );
     labels.push('[m]');
     index++;

@@ -4669,6 +4669,30 @@ const PERF_HELP = 'panel:performance';
  * hry, jak rychle čte ovladač a kombinace kláves, jak často se ptá LoL,
  * jestli karty při najetí přehrávají. Kvalita klipů je zvlášť výš.
  */
+/** Klipy, nebo k nim i celá hra: stejná volba v průvodci i v nastavení. */
+function recordModeChoice(): HTMLElement[] {
+  return [
+    radio('recordMode', 'clips', t('recordModeClips', { seconds: settings.clipSeconds }), { help: t('recordModeClipsHint', { hotkey: hotkeyLabel(settings.clipHotkey) }), icon: 'scissors' }),
+    radio('recordMode', 'match', t('recordModeMatch'), { help: t('recordModeMatchHint', { gb: Math.max(1, Math.round((settings.videoMbps * 3600) / 8 / 1000)) }), icon: 'film' }),
+  ];
+}
+
+/** Čím se nahrává obraz (nativeVideo.ts). */
+function videoEngineChoice(): HTMLElement[] {
+  if (kine.platform !== 'win32') return [];
+  return [
+    h('span', { class: 'faint' }, t('videoEngineTitle')),
+    h(
+      'div',
+      { class: 'radio-group' },
+      radio('videoEngine', 'auto', t('videoEngineAuto'), { help: t('videoEngineAutoHint') }),
+      radio('videoEngine', 'direct', t('videoEngineDirect'), { help: t('videoEngineDirectHint') }),
+      radio('videoEngine', 'classic', t('videoEngineClassic'))
+    ),
+    ...(status.capture === 'on' ? [h('p', { class: 'hint', style: 'margin:0' }, t(status.videoEngine === 'direct' ? 'videoEngineNowDirect' : 'videoEngineNowClassic'))] : []),
+  ];
+}
+
 function performancePanel() {
   const p = performanceProfile(settings.performance);
   const seconds = (ms: number) => `${Math.round(ms / 1000)} s`;
@@ -4689,6 +4713,7 @@ function performancePanel() {
       radio('performance', 'balanced', t('performanceBalanced'), { help: t('performanceBalancedHint'), icon: 'gauge' }),
       radio('performance', 'high', t('performanceHigh'), { help: t('performanceHighHint'), icon: 'bolt' })
     ),
+    ...videoEngineChoice(),
     settings.performance === 'low' && !lowLoadActive()
       ? h('div', {}, h('button', { class: 'small', onclick: () => update({ maxHeight: 720, fps: 30, videoMbps: 5 }) }, icon('leaf', 15), t('lowLoadPreset')))
       : null
@@ -4900,6 +4925,8 @@ function renderGames() {
         radio('detection', 'always', t('detectionAlways'), { help: t('detectionAlwaysHint') }),
         radio('detection', 'manual', t('detectionManual'), { help: t('detectionManualHint', { hotkey: hotkeyLabel(settings.toggleHotkey) }) })
       ),
+      h('span', { class: 'faint' }, t('recordModeTitle')),
+      h('div', { class: 'radio-group' }, ...recordModeChoice()),
       checkbox('detectFullscreen', t('detectFullscreen'), { help: t('detectFullscreenHint'), disabled: !win, icon: 'expand' }),
       checkbox('remindBufferOff', t('remindBufferOffSetting'), { help: t('remindBufferOffHint', { hotkey: hotkeyLabel(settings.toggleHotkey) }), icon: 'bell' }),
       win && !status.chordsSupported ? h('p', { class: 'hint warn' }, icon('warning', 14), ' ', t('gamesHelperMissing')) : null
@@ -6905,7 +6932,7 @@ function renderWizard() {
     box.append(
       h('h1', {}, t('wizardStepRecording')),
       h('p', { class: 'dim' }, t('wizardRecordingIntro')),
-      h('div', { class: 'panel stack wizard-see' }, ...panelTitle('monitor', t('wizardSeeTitle'), { id: 'wizardSee' }), sourceSummary(), checkbox('clipCamera', t('clipCamera'), { help: t('clipCameraHint'), icon: 'camera' })),
+      h('div', { class: 'panel stack wizard-see' }, ...panelTitle('monitor', t('wizardSeeTitle'), { id: 'wizardSee' }), sourceSummary(), checkbox('clipCamera', t('clipCamera'), { help: t('clipCameraHint'), icon: 'camera' }), checkbox('clipPip', t('wizardSecondScreen'), { help: t('pipEnableHint'), icon: 'monitor' })),
       h(
         'div',
         { class: 'panel stack wizard-hear' },
@@ -6921,6 +6948,7 @@ function renderWizard() {
         radio('detection', 'always', t('detectionAlways'), { help: t('detectionAlwaysHint') }),
         radio('detection', 'manual', t('detectionManual'), { help: t('detectionManualHint', { hotkey: hotkeyLabel(settings.toggleHotkey) }) })
       ),
+      h('div', { class: 'panel stack wizard-how' }, ...panelTitle('film', t('recordModeTitle'), { id: 'wizardHow' }), ...recordModeChoice()),
       h(
         'div',
         { class: 'panel stack wizard-quality' },

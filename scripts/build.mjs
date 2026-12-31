@@ -2,6 +2,7 @@
 // renderer do jednoho souboru. Typy hlídá zvlášť tsc (npm run build).
 import { build } from 'esbuild';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { recorder } from './recorder.mjs';
 import { uklid } from './uklid.mjs';
 
 // Nejdřív pryč se soubory ze starších verzí (viz uklid.mjs), pak sestavení.
@@ -22,10 +23,21 @@ if (release) console.log('sestavení pro vydání: minify, bez zdrojových map')
 // Zdrojáky pomocníků v C# (src/helper/*.cs) jdou do hlavního procesu jako text - zapíše je a přeloží PowerShell.
 const loader = { '.cs': 'text' };
 
+// Samočinná zkouška (testDriver.ts) do vydané appky nepatří - jen by ukazovala, jak je co udělané.
+// KINE_KEEP_TEST=1 ji nechá (zkouška sestavení pro vydání).
+const withoutTests = {
+  name: 'bez-zkousek',
+  setup(b) {
+    b.onResolve({ filter: /\/testDriver$/ }, () => ({ path: 'testDriver', namespace: 'prazdne' }));
+    b.onLoad({ filter: /.*/, namespace: 'prazdne' }, () => ({ contents: 'export const runTestDriver = async () => undefined;', loader: 'js' }));
+  },
+};
+
 await build({
   ...common,
   entryPoints: ['src/main/main.ts'],
   outfile: 'dist/main/main.js',
+  plugins: release && process.env.KINE_KEEP_TEST !== '1' ? [withoutTests] : [],
   platform: 'node',
   format: 'cjs',
   packages: 'external',
@@ -120,10 +132,11 @@ if (release && process.env.KINE_OBFUSCATE !== '0') {
     unicodeEscapeSequence: false,
     target: 'browser',
   };
-  for (const name of ['settings', 'review', 'toast', 'capture']) {
-    const file = `dist/renderer/${name}.js`;
+  for (const name of ['settings', 'review', 'toast', 'capture', 'main']) {
+    const main = name === 'main';
+    const file = main ? 'dist/main/main.js' : `dist/renderer/${name}.js`;
     const code = readFileSync(file, 'utf8');
-    const out = JavaScriptObfuscator.obfuscate(code, options).getObfuscatedCode();
+    const out = JavaScriptObfuscator.obfuscate(code, main ? { ...options, target: 'node', stringArrayThreshold: 0.6 } : options).getObfuscatedCode();
     writeFileSync(file, out);
     console.log(`zamotáno: ${name}.js (${(code.length / 1024) | 0} kB -> ${(out.length / 1024) | 0} kB)`);
   }
@@ -134,6 +147,8 @@ for (const f of ['settings.html', 'review.html', 'toast.html', 'capture.html', '
 }
 cpSync('src/renderer/fonts', 'dist/renderer/fonts', { recursive: true });
 
+// Jen mimo vydání: do 0.41 se tahle čitelná složka omylem balila do instalátoru.
+if (!release) {
 // Čisté moduly (bez electronu) zvlášť jako ESM pro testy (do appky se nebalí - vždy čitelné).
 await build({
   ...common,
@@ -203,6 +218,9 @@ await build({
     aiMusic: 'src/shared/aiMusic.ts',
     aiMontage: 'src/shared/aiMontage.ts',
     aiMoments: 'src/shared/aiMoments.ts',
+    nativeVideo: 'src/shared/nativeVideo.ts',
+    aiYoutube: 'src/shared/aiYoutube.ts',
+    aiWords: 'src/shared/aiWords.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',
@@ -223,5 +241,9 @@ await build({
   packages: 'external',
   alias: { electron: './tests/stubs/electron.mjs' },
 });
+}
+
+// Program na přímé nahrávání obrazu (jen Windows).
+await recorder();
 
 console.log('build ok');

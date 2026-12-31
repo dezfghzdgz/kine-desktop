@@ -8,6 +8,8 @@ import { log } from './log';
 import { probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
 import { chatPlayed, concatScript, expired, parseSegmentCsv, planClip, recordingParts, recoverySegments, reportedSize, selectForClip, sizeRuns, toSegment, totalSeconds, type SavedGeneration, type Segment } from './segments';
 import { clipAudioTracks, clipMuxArgs, type AudioTrackKind } from './editPlan';
+import { segmentArgs, type NativeInput } from '../shared/nativeVideo';
+import { NativeRecorder } from './nativeVideo';
 import { voiceMuteWindow } from '../shared/voice';
 
 /**
@@ -106,10 +108,25 @@ type Generation = {
   size: string | null;
   /** Kdy (hodiny počítače) obrazovka během generace změnila rozměry (hra přepnula rozlišení). */
   resizes: { at: number; size: string }[];
+  /** Přímé nahrávání obrazu (nativeVideo.ts): obraz píše kousky sám, ze snímací stránky chodí jen zvuk hry (sys). */
+  native: NativeRecorder | null;
+  /** Kdy vznikl první snímek přímého nahrávání (hodiny počítače); null = ještě nepřišel. */
+  videoStart: number | null;
+  /** Kdy přímé nahrávání téhle generace mělo skončit (stisk klipu) - co je v kouscích navíc, se uřízne. */
+  endAt: number | null;
+  sysCsv: string;
+  sysFfmpeg: ChildProcessWithoutNullStreams | null;
+  sysFfmpegClosed: Promise<void> | null;
+  sysPending: Buffer[];
+  sysSegments: Segment[];
+  sysSeen: Set<string>;
 };
 
+/** Formát kousků z přímého nahrávání - s kousky od Chromia se nesmí míchat (jiná hlavička H.264). */
+const NATIVE_MIME = 'video/x-matroska;codecs=avc1;engine=direct';
+
 /** Zvukové vlastnosti generace, podle kterých se lepí klip (zvuk hry ano/ne, zpoždění mikrofonu). */
-type GenerationAudio = { id: number; hasAudio: boolean; micLatencyMs: number; systemLatencyMs?: number; chatLatencyMs?: number; chatSpans?: { from: number; to: number | null }[] };
+type GenerationAudio = { id: number; hasAudio: boolean; micLatencyMs: number; systemLatencyMs?: number; chatLatencyMs?: number; chatSpans?: { from: number; to: number | null }[]; native?: unknown; sysSegments?: Segment[] };
 
 /** Nahrávka zápasu slepená po pádu z kousků, které zůstaly na disku. */
 export type RecoveredRecording = ClipResult & { since: number; game: string | null };
@@ -213,6 +230,10 @@ export class CaptureManager {
       chatAudio?: () => boolean;
       /** Hlasový chat z jiného výstupu: nahrává se / nic navíc. */
       onChatState?: (state: 'on' | 'idle' | null) => void;
+      /** Nahrávat obraz přímo grafikou (nativeVideo.ts)? Rozhoduje se při každém startu; null = přes Chromium. */
+      nativeVideo?: () => NativeInput | null;
+      /** Přímé nahrávání selhalo - appka jede dál přes Chromium. */
+      onNativeFailed?: (message: string) => void;
     }
   ) {
     this.bufferName = deps.bufferName ?? 'kine-buffer';
@@ -285,7 +306,7 @@ export class CaptureManager {
   bufferBytes(): number {
     let total = 0;
     for (const g of this.generations) {
-      for (const seg of [...g.segments, ...g.micSegments, ...g.camSegments, ...g.pipSegments, ...g.chatSegments]) {
+      for (const seg of [...g.segments, ...g.micSegments, ...g.camSegments, ...g.pipSegments, ...g.chatSegments, ...g.sysSegments]) {
         try {
           total += statSync(seg.file).size;
         } catch {
@@ -341,6 +362,7 @@ export class CaptureManager {
       // Po pádu snímací stránky ještě může dobíhat úklid staré složky - nový start na ni nesmí sáhnout dřív.
       if (this.tearingDown) await this.tearingDown;
       this.prepareBufferDir();
+      this.nativeInput = this.deps.nativeVideo?.() ?? null;
       await this.ensureWindow();
       const gen = this.newGeneration('');
       const started = this.waitFor(`started:${gen.id}`, 20000);
@@ -354,6 +376,7 @@ export class CaptureManager {
         ...(this.deps.preferNativeLoopback?.() ? { preferNativeLoopback: true } : {}),
         sourceKind: this.deps.sourceKind?.() ?? 'screen',
         ...(this.deps.chatAudio?.() ? { chatAudio: true } : {}),
+        ...(this.nativeInput ? { nativeVideo: true } : {}),
       });
       await started;
       this.startCsvPolling();
@@ -365,11 +388,51 @@ export class CaptureManager {
       if (this.pipSourceId) this.sendSafe({ type: 'pip', sourceId: this.pipSourceId });
     } catch (e) {
       const message = (e as Error).message;
+      if (this.nativeInput) {
+        // Přímé nahrávání nenaběhlo: hráč nic nepozná, rozjede se dnešní způsob.
+        log(`přímé nahrávání nenaběhlo (${message}) - jede se přes Chromium`);
+        this.nativeInput = null;
+        this.deps.onNativeFailed?.(message);
+        await this.teardown();
+        this._state = 'off';
+        return this.start();
+      }
       log(`snímání se nerozjelo: ${message}`);
       this.setState('error', message);
       await this.teardown();
       throw e;
     }
+  }
+
+  /** Vstup přímého nahrávání, když teď jede (jinak null = snímá Chromium). */
+  private nativeInput: NativeInput | null = null;
+
+  get engine(): 'direct' | 'classic' {
+    return this.nativeInput && (this._state === 'on' || this._state === 'starting') ? 'direct' : 'classic';
+  }
+
+  /** Vysílání umí jen snímání přes Chromium - přepnout na něj (deps.nativeVideo už teď vrátí null). */
+  async useClassic(): Promise<void> {
+    if (this.engine === 'direct') await this.restartIfOn();
+  }
+
+  /** Přímé nahrávání za běhu skončilo (ovladač, změna obrazovky): hned pokračovat přes Chromium. */
+  private nativeDied(gen: Generation, message: string): void {
+    if (gen.ended || this._state !== 'on' || !this.nativeInput) return;
+    log(`přímé nahrávání spadlo: ${message}`);
+    this.nativeInput = null;
+    this.deps.onNativeFailed?.(message);
+    void this.restartIfOn().catch((e) => log(`po pádu přímého nahrávání se snímání nerozjelo: ${(e as Error).message}`));
+  }
+
+  /** Jak dlouho už přímé nahrávání nedalo nový snímek (ms); 0 = nejede. */
+  get nativeStalledMs(): number {
+    return this.live?.native?.stalledMs ?? 0;
+  }
+
+  /** Hra běží v popředí, ale obraz nechodí (celá obrazovka, kterou Windows takhle snímat neumí). */
+  nativeStalled(): void {
+    if (this.live?.native) this.nativeDied(this.live, 'obraz přestal chodit');
   }
 
   async stop(): Promise<void> {
@@ -535,6 +598,8 @@ export class CaptureManager {
 
   private async doSwitchSource(sourceId: string, kind: 'screen' | 'window'): Promise<void> {
     if (this._state !== 'on') return;
+    // Přímé nahrávání bere hlavní monitor; jiný zdroj = hlavní proces snímání rozjede znovu přes Chromium.
+    if (this.nativeInput) return;
     // Recorder mohl skončit sám (zavřené okno bez zvuku hry = stopa obrazu skončila) - pak není na co čekat,
     // nová generace se rozjede tak jako tak (jinak by snímání viselo "zapnuté" bez nahrávání).
     const live = this.live;
@@ -646,19 +711,42 @@ export class CaptureManager {
       systemLatencyMs: 0,
       size: null,
       resizes: [],
+      native: null,
+      videoStart: null,
+      endAt: null,
+      sysCsv: join(dir, 'sys.csv'),
+      sysFfmpeg: null,
+      sysFfmpegClosed: null,
+      sysPending: [],
+      sysSegments: [],
+      sysSeen: new Set(),
     };
+    const input = this.nativeInput;
+    if (input) {
+      // Nové nahrávání se rozjede dřív, než staré skončí (endGeneration na něj počká) - mezi klipy nevznikne díra.
+      const before = this.live;
+      if (before) before.endAt = Date.now();
+      gen.mimeType = NATIVE_MIME;
+      gen.size = `${input.size.width}x${input.size.height}`;
+      gen.native = new NativeRecorder(input, segmentArgs(gen.csv, join(dir, '%05d.mkv'), SEGMENT_SECONDS), (message) => this.nativeDied(gen, message));
+      void gen.native.firstFrame.then((at) => {
+        gen.videoStart = at;
+        this.writeGenerationInfo(gen);
+      }, () => undefined);
+    }
     this.generations.push(gen);
     return gen;
   }
 
   /** Segmenter: WebM proud z roury krájí bez překódování na 2 s kousky a píše CSV seznam. */
-  private spawnSegmenter(gen: Generation, kind: 'av' | 'mic' | 'cam' | 'pip' | 'chat' = 'av'): void {
+  private spawnSegmenter(gen: Generation, kind: 'av' | 'mic' | 'cam' | 'pip' | 'chat' | 'sys' = 'av'): void {
     const mic = kind === 'mic';
+    const sys = kind === 'sys';
     const cam = kind === 'cam';
     const pip = kind === 'pip';
     const chat = kind === 'chat';
-    const csv = mic ? gen.micCsv : cam ? gen.camCsv : pip ? gen.pipCsv : chat ? gen.chatCsv : gen.csv;
-    const pattern = mic ? 'm%05d.mka' : cam ? 'c%05d.mkv' : pip ? 'p%05d.mkv' : chat ? 'h%05d.mka' : '%05d.mkv';
+    const csv = mic ? gen.micCsv : cam ? gen.camCsv : pip ? gen.pipCsv : chat ? gen.chatCsv : sys ? gen.sysCsv : gen.csv;
+    const pattern = mic ? 'm%05d.mka' : cam ? 'c%05d.mkv' : pip ? 'p%05d.mkv' : chat ? 'h%05d.mka' : sys ? 's%05d.mka' : '%05d.mkv';
     // Jen kopíruje a krájí - nižší priorita: hra dostane procesor první (roura mezitím počká).
     const child = spawnFfmpeg([
       '-loglevel', 'error',
@@ -679,7 +767,7 @@ export class CaptureManager {
       stderr += d.toString();
       if (stderr.length > 4000) stderr = stderr.slice(-2000);
     });
-    const name = mic ? `mikrofon gen ${gen.id}` : cam ? `kamera gen ${gen.id}` : pip ? `obraz v obraze gen ${gen.id}` : chat ? `hlasový chat gen ${gen.id}` : `gen ${gen.id}`;
+    const name = mic ? `mikrofon gen ${gen.id}` : cam ? `kamera gen ${gen.id}` : pip ? `obraz v obraze gen ${gen.id}` : chat ? `hlasový chat gen ${gen.id}` : sys ? `zvuk hry gen ${gen.id}` : `gen ${gen.id}`;
     child.stdin.on('error', (e) => log(`ffmpeg stdin (${name}): ${e.message}`));
     const closed = new Promise<void>((resolve) => {
       child.on('close', (code) => {
@@ -696,6 +784,11 @@ export class CaptureManager {
       gen.micFfmpegClosed = closed;
       for (const chunk of gen.micPending) child.stdin.write(chunk);
       gen.micPending = [];
+    } else if (sys) {
+      gen.sysFfmpeg = child;
+      gen.sysFfmpegClosed = closed;
+      for (const chunk of gen.sysPending) child.stdin.write(chunk);
+      gen.sysPending = [];
     } else if (chat) {
       gen.chatFfmpeg = child;
       gen.chatFfmpegClosed = closed;
@@ -759,6 +852,12 @@ export class CaptureManager {
       else gen.camPending.push(buffer);
       return;
     }
+    if (gen.native) {
+      // Obraz píše kousky sám; tohle je jen zvuk hry.
+      if (gen.sysFfmpeg && !gen.sysFfmpeg.stdin.destroyed) gen.sysFfmpeg.stdin.write(buffer);
+      else if (!gen.started) gen.sysPending.push(buffer);
+      return;
+    }
     if (gen.ffmpeg && !gen.ffmpeg.stdin.destroyed) gen.ffmpeg.stdin.write(buffer);
     else gen.pendingChunks.push(buffer);
   }
@@ -815,24 +914,29 @@ export class CaptureManager {
     if (event.type === 'started') {
       if (!gen) return;
       gen.startWall = event.at;
-      gen.mimeType = event.mimeType;
+      if (!gen.native) gen.mimeType = event.mimeType;
       gen.hasMic = !!event.mic;
       gen.hasAudio = !!event.audio;
       gen.micLatencyMs = event.micLatencyMs ?? 0;
       gen.systemLatencyMs = Math.max(0, Math.min(1000, Number(event.systemLatencyMs) || 0));
       gen.hasChat = !!event.chat;
       gen.chatLatencyMs = Math.max(0, Math.min(1000, Number(event.chatLatencyMs) || 0));
-      gen.size = event.width && event.height ? `${event.width}x${event.height}` : null;
-      if (typeof event.hwEncoder === 'boolean') this.hwEncoder = event.hwEncoder;
-      if (typeof event.fps === 'number') this.effectiveFps = event.fps;
+      if (!gen.native) gen.size = event.width && event.height ? `${event.width}x${event.height}` : null;
+      if (gen.native) {
+        this.hwEncoder = true;
+        this.effectiveFps = this.nativeInput?.fps ?? this.effectiveFps;
+      } else {
+        if (typeof event.hwEncoder === 'boolean') this.hwEncoder = event.hwEncoder;
+        if (typeof event.fps === 'number') this.effectiveFps = event.fps;
+      }
       // Nová snímací stránka / generace neví, jestli se někdo dívá na měřáky.
       if (this.metersFast) this.sendSafe({ type: 'meters', fast: true });
       if (this.fpsCap !== null) this.sendSafe({ type: 'fps', fps: this.fpsCap });
       this.lastStarted = { mimeType: event.mimeType, audio: !!event.audio, mic: !!event.mic, micLatencyMs: gen.micLatencyMs, systemLatencyMs: gen.systemLatencyMs };
-      log(`snímání gen ${gen.id}: ${event.mimeType}, zvuk hry ${event.audio ? (gen.systemLatencyMs ? `ano (${process.platform === 'linux' ? 'z monitoru výstupu' : 'přímo z Windows'}, zpoždění ${gen.systemLatencyMs} ms)` : 'ano') : 'ne'}, mikrofon ${event.mic ? `ano (zpoždění ${gen.micLatencyMs} ms)` : 'ne'}${gen.hasChat ? ', hlasový chat zvlášť' : ''}, HW kodér ${event.hwEncoder === null || event.hwEncoder === undefined ? '?' : event.hwEncoder ? 'ano' : 'ne'}`);
+      log(`snímání gen ${gen.id}: ${gen.native ? `obraz přímo grafikou ${gen.size}` : event.mimeType}, zvuk hry ${event.audio ? (gen.systemLatencyMs ? `ano (${process.platform === 'linux' ? 'z monitoru výstupu' : 'přímo z Windows'}, zpoždění ${gen.systemLatencyMs} ms)` : 'ano') : 'ne'}, mikrofon ${event.mic ? `ano (zpoždění ${gen.micLatencyMs} ms)` : 'ne'}${gen.hasChat ? ', hlasový chat zvlášť' : ''}, HW kodér ${event.hwEncoder === null || event.hwEncoder === undefined ? '?' : event.hwEncoder ? 'ano' : 'ne'}`);
       // Bez hardwarového kodéru kóduje procesor (víc zátěže): do protokolu, co o kódování videa
       // říká grafika - jednou za spuštění appky, ať je z diagnostiky vidět proč.
-      if (event.hwEncoder === false && !this.softwareEncoderLogged) {
+      if (!gen.native && event.hwEncoder === false && !this.softwareEncoderLogged) {
         this.softwareEncoderLogged = true;
         try {
           const gpu = app.getGPUFeatureStatus() as unknown as Record<string, string>;
@@ -842,7 +946,8 @@ export class CaptureManager {
         }
       }
       this.writeGenerationInfo(gen);
-      this.spawnSegmenter(gen);
+      if (!gen.native) this.spawnSegmenter(gen);
+      else if (gen.hasAudio) this.spawnSegmenter(gen, 'sys');
       if (gen.hasMic) this.spawnSegmenter(gen, 'mic');
       gen.started = true;
       if (gen.hasChat && gen.chatPending.length > 0) this.spawnSegmenter(gen, 'chat');
@@ -850,7 +955,10 @@ export class CaptureManager {
         gen.hasCam = true;
         this.spawnSegmenter(gen, 'cam');
       }
-      this.waiters.get(`started:${gen.id}`)?.resolve();
+      const ready = this.waiters.get(`started:${gen.id}`);
+      // Přímé nahrávání: hotovo, až když přišel i první snímek.
+      if (gen.native) void gen.native.firstFrame.then(() => ready?.resolve(), (e) => ready?.reject(e as Error));
+      else ready?.resolve();
       return;
     }
     if (event.type === 'stopped') {
@@ -905,8 +1013,19 @@ export class CaptureManager {
       await Promise.race([closed ?? Promise.resolve(), timeout]);
       if (child.exitCode === null) child.kill();
     };
-    await Promise.all([finish(gen.ffmpeg, gen.ffmpegClosed), finish(gen.micFfmpeg, gen.micFfmpegClosed), finish(gen.chatFfmpeg, gen.chatFfmpegClosed), finish(gen.camFfmpeg, gen.camFfmpegClosed), finish(gen.pipFfmpeg, gen.pipFfmpegClosed)]);
+    await Promise.all([finish(gen.ffmpeg, gen.ffmpegClosed), finish(gen.micFfmpeg, gen.micFfmpegClosed), finish(gen.chatFfmpeg, gen.chatFfmpegClosed), finish(gen.camFfmpeg, gen.camFfmpegClosed), finish(gen.pipFfmpeg, gen.pipFfmpegClosed), finish(gen.sysFfmpeg, gen.sysFfmpegClosed)]);
+    if (gen.native) {
+      // Další nahrávání už běží? Počkat na jeho první snímek (nejdéle 1,2 s), teprve pak staré zastavit.
+      const next = this.generations.find((g) => g.id > gen.id && !g.ended && g.native)?.native;
+      if (next) await Promise.race([next.firstFrame.then(() => undefined, () => undefined), new Promise<void>((r) => setTimeout(r, 1200))]);
+      await gen.native.stop();
+    }
     this.readCsv(gen);
+    if (gen.native && gen.endAt !== null) {
+      // Co se nahrálo po stisku, do klipu nepatří (a další generace to má taky).
+      const end = gen.endAt;
+      gen.segments = gen.segments.filter((s) => s.startWall < end - 50).map((s) => (s.endWall > end ? { ...s, endWall: end, cut: true } : s));
+    }
   }
 
   private startCsvPolling(): void {
@@ -957,12 +1076,20 @@ export class CaptureManager {
 
   private readCsv(gen: Generation): void {
     if (gen.startWall === null) return;
-    const text = this.readNewCsvText(gen.csv);
-    if (text) {
+    const videoStart = gen.native ? gen.videoStart : gen.startWall;
+    const text = videoStart === null ? '' : this.readNewCsvText(gen.csv);
+    if (text && videoStart !== null) {
       for (const row of parseSegmentCsv(text)) {
         if (gen.seen.has(row.file)) continue;
         gen.seen.add(row.file);
-        gen.segments.push(toSegment(row, gen.id, gen.startWall, gen.dir, join));
+        gen.segments.push(toSegment(row, gen.id, videoStart, gen.dir, join));
+      }
+    }
+    if (gen.native && gen.hasAudio) {
+      for (const row of parseSegmentCsv(this.readNewCsvText(gen.sysCsv))) {
+        if (gen.sysSeen.has(row.file)) continue;
+        gen.sysSeen.add(row.file);
+        gen.sysSegments.push(toSegment(row, gen.id, gen.startWall, gen.dir, join));
       }
     }
     if (gen.hasMic) {
@@ -1031,7 +1158,7 @@ export class CaptureManager {
   private prune(): void {
     const keep = this.deps.settings().clipSeconds + KEEP_MARGIN_SECONDS;
     const now = Date.now();
-    let old = [...expired(this.allSegments(), now, keep), ...expired(this.allMicSegments(), now, keep), ...expired(this.allChatSegments(), now, keep), ...expired(this.allCamSegments(), now, keep), ...expired(this.allPipSegments(), now, keep)];
+    let old = [...expired(this.allSegments(), now, keep), ...expired(this.allMicSegments(), now, keep), ...expired(this.allChatSegments(), now, keep), ...expired(this.allCamSegments(), now, keep), ...expired(this.allPipSegments(), now, keep), ...expired(this.generations.flatMap((g) => g.sysSegments), now, keep)];
     const protectedSince = this.recording?.since ?? this.finishing?.since ?? null;
     if (protectedSince !== null) {
       // Co patří do nahrávaného (nebo právě ukládaného) zápasu, zůstává (s rezervou jednoho kousku před startem).
@@ -1048,6 +1175,7 @@ export class CaptureManager {
       g.chatSegments = g.chatSegments.filter((s) => !dead.has(s.file));
       g.camSegments = g.camSegments.filter((s) => !dead.has(s.file));
       g.pipSegments = g.pipSegments.filter((s) => !dead.has(s.file));
+      g.sysSegments = g.sysSegments.filter((s) => !dead.has(s.file));
     }
     for (const s of old) {
       try {
@@ -1059,13 +1187,14 @@ export class CaptureManager {
     // Ukončené generace bez segmentů můžou pryč i se složkou.
     const live = this.live;
     this.generations = this.generations.filter((g) => {
-      if (g === live || g.segments.length > 0 || g.micSegments.length > 0 || g.chatSegments.length > 0 || g.camSegments.length > 0 || g.pipSegments.length > 0 || !g.ended) return true;
+      if (g === live || g.segments.length > 0 || g.micSegments.length > 0 || g.chatSegments.length > 0 || g.camSegments.length > 0 || g.pipSegments.length > 0 || g.sysSegments.length > 0 || !g.ended) return true;
       rmSync(g.dir, { recursive: true, force: true });
       this.csvOffsets.delete(g.csv);
       this.csvOffsets.delete(g.micCsv);
       this.csvOffsets.delete(g.chatCsv);
       this.csvOffsets.delete(g.camCsv);
       this.csvOffsets.delete(g.pipCsv);
+      this.csvOffsets.delete(g.sysCsv);
       return false;
     });
   }
@@ -1396,7 +1525,7 @@ export class CaptureManager {
   ): Promise<{ videoSeconds: number; audioTracks: AudioTrackKind[] }> {
     const gens = new Set(video.map((s) => s.generation));
     // Zvuk hry jen když ho mají všechny generace (concat potřebuje ve všech souborech stejné stopy).
-    const hasSystemAudio = genInfo.length > 0 && genInfo.every((g) => g.hasAudio);
+    let hasSystemAudio = genInfo.length > 0 && genInfo.every((g) => g.hasAudio);
     const latency = Math.max(0, ...genInfo.map((g) => g.micLatencyMs));
     // Zvuk hry přímo z Windows (pomocník) je v proudu obrazu o kousek pozadu - v klipu se posune dopředu.
     const systemLatency = Math.max(0, ...genInfo.map((g) => g.systemLatencyMs ?? 0));
@@ -1407,6 +1536,18 @@ export class CaptureManager {
     if (plan.mic) {
       micList = join(workDir, `mic-${Date.now().toString(36)}.ffconcat`);
       writeFileSync(micList, concatScript(plan.mic));
+    }
+    // Přímé nahrávání: zvuk hry má vlastní kousky (jako mikrofon) - na obraz se posadí podle hodin.
+    let gameList: string | null = null;
+    let gameOffsetMs = 0;
+    if (genInfo.some((g) => g.native)) {
+      const own = genInfo.flatMap((g) => g.sysSegments ?? []).filter((m) => gens.has(m.generation));
+      const game = hasSystemAudio && own.length > 0 ? planClip(video, own, systemLatency) : null;
+      if (game?.mic) {
+        gameList = join(workDir, `game-${Date.now().toString(36)}.ffconcat`);
+        writeFileSync(gameList, concatScript(game.mic));
+        gameOffsetMs = game.micOffsetMs;
+      } else hasSystemAudio = false;
     }
     // Hlasový chat zvlášť: jen když v době klipu opravdu hrál (jinak by klip měl tichou stopu navíc).
     let chatList: string | null = null;
@@ -1437,6 +1578,8 @@ export class CaptureManager {
       micMute: run.micMute ?? null,
       chatList,
       chatOffsetMs,
+      gameList,
+      gameOffsetMs,
       createdAt: video.length > 0 ? new Date(Math.min(...video.map((s) => s.startWall))).toISOString() : null,
     };
     const ffOptions = { low: run.low, totalSeconds: plan.videoSeconds, progress: run.progress };
@@ -1449,7 +1592,7 @@ export class CaptureManager {
       await runFfmpeg(clipMuxArgs({ ...input, micList: null, chatList: null }), timeoutMs, ffOptions);
       return { videoSeconds: plan.videoSeconds, audioTracks: clipAudioTracks(hasSystemAudio, false, false) };
     } finally {
-      for (const f of [videoList, micList, chatList]) {
+      for (const f of [videoList, micList, chatList, gameList]) {
         if (!f) continue;
         try {
           unlinkSync(f);
@@ -1507,7 +1650,7 @@ export class CaptureManager {
     try {
       writeFileSync(
         join(gen.dir, 'gen.json'),
-        JSON.stringify({ id: gen.id, startWall: gen.startWall, mimeType: gen.mimeType, hasAudio: gen.hasAudio, hasMic: gen.hasMic, micLatencyMs: gen.micLatencyMs, systemLatencyMs: gen.systemLatencyMs })
+        JSON.stringify({ id: gen.id, startWall: gen.startWall, mimeType: gen.mimeType, hasAudio: gen.hasAudio, hasMic: gen.hasMic, micLatencyMs: gen.micLatencyMs, systemLatencyMs: gen.systemLatencyMs, ...(gen.native ? { native: true, videoStart: gen.videoStart } : {}) })
       );
     } catch {
       // Nevadí - obnova po pádu by jen tuhle generaci vynechala.
@@ -1636,7 +1779,9 @@ export class CaptureManager {
       if (!info || typeof info.startWall !== 'number' || typeof info.mimeType !== 'string' || !info.mimeType) continue;
       const id = Number(m[1]);
       const startWall = info.startWall;
-      const rows = (csv: string): Segment[] => {
+      const direct = info.native === true;
+      if (direct && typeof info.videoStart !== 'number') continue;
+      const rows = (csv: string, base = startWall): Segment[] => {
         let text = '';
         try {
           text = readFileSync(join(gdir, csv), 'utf8');
@@ -1644,7 +1789,7 @@ export class CaptureManager {
           return [];
         }
         return parseSegmentCsv(text)
-          .map((row) => toSegment(row, id, startWall, gdir, join))
+          .map((row) => toSegment(row, id, base, gdir, join))
           .filter((seg) => existsSync(seg.file));
       };
       saved.push({
@@ -1655,7 +1800,8 @@ export class CaptureManager {
         hasMic: !!info.hasMic,
         micLatencyMs: Number(info.micLatencyMs) || 0,
         systemLatencyMs: Number(info.systemLatencyMs) || 0,
-        video: rows('list.csv'),
+        video: rows('list.csv', direct ? Number(info.videoStart) : startWall),
+        ...(direct ? { native: true, sysSegments: info.hasAudio ? rows('sys.csv') : [] } : {}),
         mic: info.hasMic ? rows('mic.csv') : [],
       });
     }

@@ -87,6 +87,12 @@ export type AiInsert = { file: string; name: string; at: number; dur: number; fi
 export const AI_TEXT_STYLES = ['title', 'impact'] as const;
 export type AiTextStyle = (typeof AI_TEXT_STYLES)[number];
 
+/** Slova přes obraz (shared/aiWords.ts): 'quote' = hláška, slova naskakují za sebou; 'big' = jedno slovo přes celý obraz. */
+export const AI_WORDS_MAX = 40;
+export const AI_WORD_MAX = 24;
+export type AiWord = { at: number; text: string };
+export type AiWords = { style: 'quote' | 'big'; list: AiWord[] };
+
 /** Efekty jednoho střihu - všechno volitelné; bez nich je střih obyčejný. */
 export type AiCutFx = {
   /** 0,5 = zpomalení na polovinu, 2 = dvakrát rychleji (zvuk se přizpůsobí). */
@@ -122,9 +128,10 @@ export type AiCutFx = {
   /** Ladění barev (posuvníky) a kamera s klíčovými snímky - shared/grade.ts. Nastavuje je hráč. */
   grade?: Grade;
   keys?: CameraKey[];
+  words?: AiWords;
 };
 /** Všechna pole efektů - okno i úprava plánu je podle něj mažou a kopírují (ať se na žádné nezapomene). */
-export const AI_FX_KEYS = ['speed', 'zoom', 'focus', 'push', 'filter', 'transition', 'shake', 'text', 'textStyle', 'sfx', 'sfxAt', 'card', 'scene', 'freeze', 'hits', 'ramp', 'blur', 'bars', 'pulse', 'detail', 'insert', 'grade', 'keys'] as const satisfies readonly (keyof AiCutFx)[];
+export const AI_FX_KEYS = ['speed', 'zoom', 'focus', 'push', 'filter', 'transition', 'shake', 'text', 'textStyle', 'sfx', 'sfxAt', 'card', 'scene', 'freeze', 'hits', 'ramp', 'blur', 'bars', 'pulse', 'detail', 'insert', 'grade', 'keys', 'words'] as const satisfies readonly (keyof AiCutFx)[];
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -205,6 +212,15 @@ export function sanitizeCutFx(raw: unknown): AiCutFx {
   if (grade) out.grade = grade;
   const keys = sanitizeCameraKeys(r.keys);
   if (keys) out.keys = keys;
+  if (r.words && typeof r.words === 'object') {
+    const w = r.words as { style?: unknown; list?: unknown };
+    const list = (Array.isArray(w.list) ? w.list : []).slice(0, AI_WORDS_MAX).flatMap((x): AiWord[] => {
+      const at = num((x as AiWord | null)?.at, -1);
+      const text = String((x as AiWord | null)?.text ?? '').replace(/[\u0000-\u001f{}\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, AI_WORD_MAX);
+      return at >= 0 && at <= 600 && text ? [{ at: round2(at), text }] : [];
+    });
+    if (list.length > 0) out.words = { style: w.style === 'quote' ? 'quote' : 'big', list: list.sort((a, b) => a.at - b.at) };
+  }
   if (r.blur === true) out.blur = true;
   if (r.bars === true) out.bars = true;
   if (r.pulse === true) out.pulse = true;
@@ -267,6 +283,7 @@ export function shiftCutStart<C extends { start: number; end: number } & AiCutFx
     ...(cut.freeze ? { freeze: { ...cut.freeze, at: at(cut.freeze.at) } } : {}),
     ...(cut.insert ? { insert: { ...cut.insert, at: at(cut.insert.at) } } : {}),
     ...(cut.sfx ? { sfxAt: at(cut.sfxAt ?? 0) } : {}),
+    ...(cut.words ? { words: { ...cut.words, list: cut.words.list.filter((w) => w.at - by > -0.2).map((w) => ({ ...w, at: at(w.at) })) } } : {}),
   };
 }
 /** Vteřina klipu (od začátku střihu) -> vteřina výsledku (od začátku obrazu střihu, bez černé obrazovky). */
@@ -377,7 +394,15 @@ export const AI_SPEECH_PROMPT =
 export const AI_MONTAGE_PROMPT =
   'Style: gaming MONTAGE - a hype edit cut to music, like the best human-made frag movies. This style overrides the general advice to use few effects. Structure: a short calm intro (one or two longer cuts, "bars": true, slow "push" zoom), a build-up where the cuts get shorter, the best kill exactly on the drop, then fast action, and one last strong moment as the ending. Cut only to moments where something happens: 0.5-3 seconds per cut, no walking, no menus, no scoreboard. Every cut with a kill or impact gets "hits" at that exact time - "punch" for a normal kill, "slam" for the best ones and the drop, "flash" for sniper shots; use "ramp" on the best 3-5 kills; "blur": true on fast cuts; "pulse": true in the intense part of the music; transitions "blur", "zoom" or "flash" between places, plain cuts inside one fight. Keep one look for the whole video: "teal" (default) or "neon". Almost no text: at most one short title with "textStyle": "impact". No emoji, no bursts, no arrows. Sounds only where the music leaves room: "whoosh" on a fast transition, "bass" on the drop.';
 
-export const AI_STYLES = ['auto', 'pro', 'montage', 'tiktok', 'cinematic', 'meme', 'calm'] as const;
+/** Styl "Filmové hlášky" (0.43.0). Server ho nezná - Kine AI ho dostane v zadání (styleBrief). */
+export const AI_STORY_PROMPT =
+  'Style: FILM EDIT driven by spoken lines - like a movie trailer made of gameplay. Build it from the best spoken quotes in the transcript: each quote is its own cut that contains the WHOLE sentence (start 0.2-0.3 s before the first word, end right after the last), 2-12 words long, a line that is funny, confident, desperate or sums the moment up. Between quotes put one to three short action cuts (0.8-2 s) with a shot, hit, crash or kill in them. Open with a quote that raises a question, let the tension grow, put the strongest action near the end and close with a short last line or the reaction. No emoji, no bursts, no arrows, no "text" titles - the app itself writes the spoken words on the screen word by word. Keep effects away from the quote cuts.';
+
+/** Styl "Velká slova" (0.43.0). */
+export const AI_WORDS_PROMPT =
+  'Style: BIG WORDS over beautiful footage - calm, wide, good-looking shots with movement (riding, flying, driving, landscapes, one clean action), each 1.5-4 seconds, cut to the music; big words run across the whole picture, so prefer shots without menus and small details. No emoji, no bursts, no hits, no sound effects. Unless the brief gives the words itself, put a short part (1-4 words) of ONE sentence or thought that runs through the whole video into "text" of the cuts, in the language of the title, so that read together they make sense.';
+
+export const AI_STYLES = ['auto', 'pro', 'montage', 'story', 'words', 'tiktok', 'cinematic', 'meme', 'calm'] as const;
 export type AiStyle = (typeof AI_STYLES)[number];
 
 /** Styly sestřihu (předvolby) - co přesně se AI řekne. Stejné texty jsou na serveru Kine (lib/kineAi.ts). */
@@ -385,11 +410,18 @@ export const AI_STYLE_PROMPTS: Record<AiStyle, string> = {
   auto: '',
   pro: 'Style: make it look like a professional edit - a strong hook, tight cuts without dead air, punch-in zooms on reactions, slow motion on the best moment, flash transitions with "whoosh" or "boom" sounds on big moments, one consistent vivid or cinematic filter, short titles for key moments and a ring or arrow on the important thing.',
   montage: AI_MONTAGE_PROMPT,
+  story: AI_STORY_PROMPT,
+  words: AI_WORDS_PROMPT,
   tiktok: 'Style: fast vertical-video pace - very short cuts (2-6 s), start with the most surprising moment, speed up anything slow, flash transitions, punch-in zooms, "whoosh" and "pop" sounds, emoji reactions and short punchy titles.',
   cinematic: 'Style: cinematic - longer calm cuts, "dissolve" transitions between scenes and a "dip" to black before the final part, fade transitions, the cinematic filter, slow push-in zooms and slow motion on the highlight, a "riser" before it and a deep "bass" on it; no meme titles, no emoji.',
   meme: 'Style: meme edit - build up to the funny moment, then punch-in zoom with shake on the reaction, a freeze with a drawing and a "scratch" sound, "buzzer" on fails, emoji (💀 😂 🤡) and bursts, funny short titles; exaggerate the comedy.',
   calm: 'Style: calm and natural - few effects, no shakes, flashes or sound effects, gentle fades only, keep conversations whole.',
 };
+
+/** Co z nastavení jde na server Kine: nové styly server nezná, dostane je v zadání. */
+export function styleBrief(style: AiStyle): { style: AiStyle; brief: string } {
+  return style === 'story' || style === 'words' ? { style: 'auto', brief: AI_STYLE_PROMPTS[style] } : { style, brief: '' };
+}
 
 export function aiStyleOf(value: unknown): AiStyle {
   return (AI_STYLES as readonly string[]).includes(String(value)) ? (value as AiStyle) : 'auto';
@@ -573,7 +605,7 @@ export function fxAudioFilters(fx: AiCutFx, seconds: number): string[] {
  * v čase výsledku od začátku střihu.
  */
 export function lookForRange(cut: { start: number; end: number } & AiCutFx, range: { start: number; end: number }, beats: readonly number[] = []): AiLook {
-  const { speed: _s, text: _t, textStyle: _ts, sfx: _x, sfxAt: _xa, scene: _sc, freeze: _f, card: _c, insert: _i, ramp: _r, hits, detail, keys, ...look } = sanitizeCutFx(cut);
+  const { speed: _s, text: _t, textStyle: _ts, sfx: _x, sfxAt: _xa, scene: _sc, freeze: _f, card: _c, insert: _i, ramp: _r, words: _w, hits, detail, keys, ...look } = sanitizeCutFx(cut);
   const from = range.start - cut.start;
   const to = range.end - cut.start;
   const plain = { ...cut, freeze: undefined };
@@ -597,6 +629,28 @@ export function fxTitle(fx: AiCutFx, seconds: number): { t0: number; t1: number;
   if (!fx.text) return null;
   return { t0: 0.1, t1: round2(Math.max(0.6, Math.min(1.9, seconds - 0.1))), text: fx.text, ...(fx.textStyle ? { style: fx.textStyle } : {}) };
 }
+
+export type AiWordTitle = { t0: number; t1: number; text: string; style: 'quote' | 'big'; words: { t: number; text: string }[] };
+/** Slova střihu jako nápisy v čase výsledku: hláška po větách (slova v ní naskakují), velké slovo zvlášť. */
+export function wordTitles(words: AiWords | undefined, toOut: (at: number) => number, seconds: number): AiWordTitle[] {
+  const list = (words?.list ?? []).map((w) => ({ t: round2(toOut(w.at)), text: w.text })).filter((w) => w.t >= -0.01 && w.t < seconds - 0.08).map((w) => ({ ...w, t: Math.max(0, w.t) }));
+  if (!words || list.length === 0) return [];
+  const groups: (typeof list)[] = [];
+  for (const w of list) {
+    const g = groups[groups.length - 1];
+    const prev = g?.[g.length - 1];
+    // Nová hláška: po konci věty, po pauze, nebo když už by se na obraz nevešla.
+    const fresh = !prev || words.style === 'big' || w.t - prev.t > 1.3 || /[.!?…]$/.test(prev.text) || g.length >= 9;
+    if (fresh) groups.push([w]);
+    else g.push(w);
+  }
+  return groups.map((g, i) => {
+    const next = groups[i + 1]?.[0].t ?? seconds;
+    return { t0: g[0].t, t1: round2(Math.min(next, seconds, g[g.length - 1].t + (words.style === 'big' ? 1.1 : 1))), text: g.map((w) => w.text).join(' '), style: words.style, words: g };
+  });
+}
+/** Výška velkého slova v poměru k výšce obrazu: krátké přes půl obrazu, dlouhé tak, aby se vešlo na šířku. */
+export const bigWordSize = (text: string, w: number, h: number): number => Math.round(Math.min(h * 0.46, (w * 1.2) / Math.max(3, [...text].length)));
 
 // ---- náhled v okně (přibližně, přes CSS) ---------------------------------------------------------------
 

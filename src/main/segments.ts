@@ -16,6 +16,8 @@ export type Segment = {
   startWall: number;
   endWall: number;
   generation: number;
+  /** Konec je posunutý dopředu proti souboru (přímé nahrávání běží při klipu chvíli dál) - v klipu se uřízne. */
+  cut?: boolean;
 };
 
 export type CsvRow = { file: string; start: number; end: number };
@@ -277,7 +279,7 @@ export function planClip(video: Segment[], mic: Segment[], latencyMs = 0): ClipP
   let out = 0;
   videoSorted.forEach((s, i) => {
     const duration = pieceDuration(s, videoSorted[i + 1]);
-    entries.push({ file: s.file, duration: round3(duration) });
+    entries.push({ file: s.file, duration: round3(duration), ...(s.cut ? { outpoint: round3(duration) } : {}) });
     const g = layout.get(s.generation);
     if (!g) layout.set(s.generation, { wallStart: s.startWall, wallEnd: s.endWall, outStart: out });
     else g.wallEnd = Math.max(g.wallEnd, s.endWall);
@@ -345,6 +347,9 @@ export type SavedGeneration = {
   micLatencyMs: number;
   /** Zpoždění zvuku hry (ms), když šel přímo z Windows přes pomocníka (starší gen.json ho nemají = 0). */
   systemLatencyMs?: number;
+  /** Přímé nahrávání: zvuk hry má vlastní kousky. */
+  native?: boolean;
+  sysSegments?: Segment[];
   video: Segment[];
   mic: Segment[];
 };

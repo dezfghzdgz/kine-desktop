@@ -8,6 +8,8 @@
  * Čistá logika bez Electronu - má test (tests/subtitles.test.mjs).
  */
 
+import { bigWordSize } from './aiEffects';
+
 export type SubLine = {
   id: string;
   /** Sekundy od začátku klipu. */
@@ -331,6 +333,8 @@ export type AssOptions = {
   font: string;
   /** Velké nápisy přes obraz (efekt AI sestřihu "text") - nahoře, tučně, s krátkým naskočením. */
   titles?: { t0: number; t1: number; text: string; style?: 'title' | 'impact' }[];
+  /** Slova přes obraz (shared/aiWords.ts) - hláška po slovech, nebo velké slovo přes celý obraz. */
+  words?: import('./aiEffects').AiWordTitle[];
   /** Nápis na černé obrazovce (efekt AI sestřihu "card") - uprostřed, bíle, s plynulým objevením. */
   cards?: { t0: number; t1: number; text: string }[];
 };
@@ -386,6 +390,25 @@ export function buildAss(doc: SubtitleDoc, o: AssOptions): string {
         continue;
       }
       events.push(`Dialogue: 1,${assTime(ti.t0)},${assTime(ti.t1)},t_title,,0,0,0,,{\\fad(120,180)\\fscx130\\fscy130\\t(0,160,\\fscx100\\fscy100)}${plain}`);
+    }
+  }
+  if (o.words && o.words.length > 0) {
+    const quote = Math.round(fontSize * 1.35);
+    styles.push(`Style: t_quote,${font},${quote},${assColor('#ffffff')},&H000000FF,${assColor('#000000', 0x30)},${assColor('#000000', 0x50)},-1,-1,0,0,100,100,0,0,1,${Math.max(1, Math.round(quote * 0.05))},${Math.max(1, Math.round(quote * 0.06))},2,${Math.round(W * 0.1)},${Math.round(W * 0.1)},${Math.round(H * 0.17)},1`);
+    styles.push(`Style: t_big,${font},100,${assColor('#ffffff', 0x08)},&H000000FF,${assColor('#000000', 0x60)},${assColor('#000000', 0x70)},-1,0,0,0,100,100,0,0,1,0,${Math.max(2, Math.round(H * 0.006))},5,0,0,0,1`);
+    for (const ti of o.words) {
+      if (ti.t1 <= ti.t0) continue;
+      if (ti.style === 'big') {
+        const plain = assText(ti.text.toUpperCase());
+        if (plain) events.push(`Dialogue: 1,${assTime(ti.t0)},${assTime(ti.t1)},t_big,,0,0,0,,{\\q2\\fs${bigWordSize(ti.text, W, H)}\\fscx112\\fscy112\\t(0,120,0.5,\\fscx100\\fscy100)}${plain}`);
+        continue;
+      }
+      // Celá věta je na obraze od začátku, ale neviditelná: slova jen naskakují a nic se neposouvá.
+      const text = ti.words.map((w) => {
+        const ms = Math.round((w.t - ti.t0) * 1000);
+        return `{\\alpha&HFF&\\t(${ms},${ms + 90},\\alpha&H00&)}${assText(w.text)}`;
+      }).join(' ');
+      events.push(`Dialogue: 1,${assTime(ti.t0)},${assTime(ti.t1)},t_quote,,0,0,0,,{\\fad(0,120)}${text}`);
     }
   }
   if (o.cards && o.cards.length > 0) {

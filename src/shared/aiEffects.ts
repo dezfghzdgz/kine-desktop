@@ -13,13 +13,18 @@ import { cameraExpr, gradeFilters, sanitizeCameraKeys, sanitizeGrade, type Camer
 export const AI_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
 export const AI_FILTERS = ['vivid', 'warm', 'cold', 'bw', 'vintage', 'dramatic', 'cinematic', 'teal', 'neon'] as const;
 export type AiFilter = (typeof AI_FILTERS)[number];
-export const AI_TRANSITIONS = ['fade', 'flash', 'dissolve', 'dip', 'wipe', 'slide', 'circle', 'zoom', 'blur', 'pixel', 'glitch'] as const;
+export const AI_TRANSITIONS = ['fade', 'flash', 'dissolve', 'dip', 'wipe', 'slide', 'circle', 'zoom', 'blur', 'pixel', 'glitch', 'whip', 'punch', 'light'] as const;
 export type AiTransition = (typeof AI_TRANSITIONS)[number];
 /**
  * Přechody, které se prolínají s koncem předchozího střihu (ffmpeg xfade - oba obrazy jsou chvíli
  * vidět naráz, jako ve střižně): druh v ffmpeg a délka. Ostatní (fade, flash, glitch) se dělají jen
  * na začátku střihu samotného. U úplně prvního střihu není s čím prolínat - viz soloTransition.
  */
+/** Přechody, které schová pohyb: konec předchozího střihu se rozjede a začátek dalšího dojede (jako švih kamery ve střižně). */
+export const AI_MOVE_TRANSITIONS = ['whip', 'punch'] as const;
+export type AiMoveTransition = (typeof AI_MOVE_TRANSITIONS)[number];
+export const moveTransition = (t: AiTransition | undefined): AiMoveTransition | undefined => ((AI_MOVE_TRANSITIONS as readonly string[]).includes(String(t)) ? (t as AiMoveTransition) : undefined);
+const MOVE_SECONDS = 0.18;
 export const AI_XFADE: Partial<Record<AiTransition, { kind: string; seconds: number }>> = {
   dissolve: { kind: 'fade', seconds: 0.5 },
   dip: { kind: 'fadeblack', seconds: 0.8 },
@@ -368,7 +373,7 @@ export const AI_FX_PROMPT = [
   '"speed": 0.5 or 0.75 slow motion for the single best moment or an epic play, 1.25-2 to speed up boring walking or waiting;',
   '"zoom": 1.1-1.6 punch-in on a reaction, a face cam or a detail, with "focus": "center" | "top" | "bottom" | "left" | "right" (where the thing is) and "push": true for a slow push-in during the cut;',
   '"filter": "vivid" | "warm" | "cold" | "bw" | "vintage" | "dramatic" | "cinematic" - keep one filter for the whole video unless there is a reason (black-and-white flashback, dramatic fail);',
-  '"transition": how this cut begins - "dissolve" (cross-dissolve with the previous cut: time passing, calm, emotional), "dip" (dip to black between two cuts: end of a scene, a new chapter), "fade" (from black), "flash" (white flash, hype), "wipe" or "slide" (the new picture pushes the old one away: change of place or topic), "zoom" (zoom transition, energetic), "blur" (whip blur, fast), "circle" (iris opening, playful), "pixel" (pixelate, gaming / retro), "glitch" (digital glitch, a fail or something breaking). A plain cut (no transition) is the default and is right for most cuts; pick one or two kinds per video and stay consistent;',
+  '"transition": how this cut begins - "dissolve" (cross-dissolve with the previous cut: time passing, calm, emotional), "dip" (dip to black between two cuts: end of a scene, a new chapter), "fade" (from black), "flash" (white flash, hype), "wipe" or "slide" (the new picture pushes the old one away: change of place or topic), "zoom" (zoom transition, energetic), "blur" (whip blur, fast), "circle" (iris opening, playful), "pixel" (pixelate, gaming / retro), "glitch" (digital glitch, a fail or something breaking), "whip" (whip pan - both shots swish sideways with motion blur: energetic jump to another place), "punch" (zoom-through: the camera flies into the first shot and out into the next: hype, momentum), "light" (warm light leak: memory, travel, a happy moment). A plain cut (no transition) is the default and is right for most cuts; pick one or two kinds per video and stay consistent;',
   '"card": {"text": short text (max 60 characters, same language as the title; may be empty for a silent black pause), "dur": 0.8-3 seconds} - a black screen with centered text shown BEFORE this cut, like a chapter card in a film ("3 hours later", "Round 2", a name of the part); use it only between real parts of the story, usually 0-2 per video;',
   '"shake": true for an impact (explosion, kill, crash, jump scare);',
   '"text": a short on-screen title for the start of the cut (max 40 characters, in the same language as the title) - only for key moments, not on every cut;',
@@ -466,6 +471,8 @@ const GLOW: Partial<Record<AiFilter, number>> = { teal: 0.35, neon: 0.6 };
  * `frame` = rozměr obrazu v tu chvíli (sudá čísla), `fps` snímková frekvence, `seconds` délka výsledku.
  */
 export type AiLook = AiCutFx & {
+  /** Další střih začíná pohybem - tenhle se na konci rozjede. */
+  outro?: AiMoveTransition;
   /** Doby hudby uvnitř střihu (vteřiny výsledku) pro `pulse`. */
   beats?: readonly number[];
 };
@@ -583,7 +590,23 @@ export function fxFilters(fx: AiLook, frame: { w: number; h: number }, fps: numb
     const bar = Math.max(2, Math.round(h * 0.115));
     base.push(`drawbox=x=0:y=0:w=iw:h=${bar}:color=black:t=fill,drawbox=x=0:y=ih-${bar}:w=iw:h=${bar}:color=black:t=fill`);
   }
-  if (fx.transition === 'fade') end.push(`fade=t=in:st=0:d=${Math.min(0.4, seconds / 3).toFixed(2)}`);
+  const move = moveTransition(fx.transition);
+  const d = Math.min(MOVE_SECONDS, seconds / 3);
+  if (d >= 0.08) {
+    const from = Math.max(0, seconds - d);
+    for (const [kind, on, near] of [[move, `lt(t,${n3(d)})`, `(1-t/${n3(d)})`], [fx.outro, `gte(t,${n3(from)})`, `((t-${n3(from)})/${n3(d)})`]] as const) {
+      if (kind === 'whip') {
+        // Obraz se jednou protočí do strany a je rozmazaný ve směru pohybu; konec sedí na začátek, takže se nic neškubne.
+        const frames = Math.max(3, Math.round(d * Math.max(1, Math.min(120, fps))));
+        end.push(`scroll=horizontal=${(1 / frames).toFixed(4)}:enable='${on}'`, `avgblur=sizeX=${Math.max(4, Math.round(w * 0.045))}:sizeY=1:enable='${on}'`);
+      } else if (kind === 'punch') {
+        const grow = `(1+0.55*if(${on},pow(clip(${near},0,1),2),0))`;
+        end.push(`scale=w='2*trunc(${w}*${grow}/2)':h='2*trunc(${h}*${grow}/2)':eval=frame:flags=bilinear`, `crop=${w}:${h}`, `gblur=sigma=${n3(Math.max(2, w * 0.006))}:enable='${on}'`);
+      }
+    }
+  }
+  if (fx.transition === 'light') end.push(`fade=t=in:st=0:d=${Math.min(0.45, seconds / 3).toFixed(2)}:color=0xffb765`);
+  else if (fx.transition === 'fade') end.push(`fade=t=in:st=0:d=${Math.min(0.4, seconds / 3).toFixed(2)}`);
   else if (fx.transition === 'flash') end.push(`fade=t=in:st=0:d=${Math.min(0.2, seconds / 4).toFixed(2)}:color=white`);
   else if (fx.transition === 'glitch') {
     // Digitální porucha: barvy se na okamžik rozjedou a obraz zazrní.
@@ -680,16 +703,19 @@ export function fxPreview(fx: AiCutFx): { filter: string; transform: string; ori
 // ---- zvukové efekty: vyrobí je ffmpeg (aevalsrc), žádné cizí nahrávky ------------------------------------
 
 /** Rovnice zvuku pro ffmpeg aevalsrc (mono, 48 kHz), délka a dofiltrování. Hlasitosti zhruba srovnané. */
+/** Krátký dozvuk místnosti - suchý vyrobený tón zní lacině. */
+const ROOM = 'aecho=0.85:0.6:37|71|113:0.32|0.2|0.12';
 export const SFX_SOURCES: Record<AiSfx, { expr: string; dur: number; filter?: string; volume: number }> = {
-  whoosh: { expr: '(random(0)*2-1)*pow(sin(PI*t/0.6),2)', dur: 0.6, filter: 'highpass=f=500,lowpass=f=6000', volume: 0.9 },
-  boom: { expr: '0.95*sin(2*PI*(42*t+12*(1-exp(-6*t))))*exp(-3*t)+0.5*(random(0)*2-1)*exp(-25*t)', dur: 1.3, filter: 'lowpass=f=2500', volume: 1 },
-  hit: { expr: '0.9*sin(2*PI*110*t)*exp(-14*t)+0.6*(random(0)*2-1)*exp(-35*t)', dur: 0.4, volume: 0.9 },
-  ding: { expr: '0.5*sin(2*PI*1568*t)*exp(-4*t)+0.25*sin(2*PI*3136*t)*exp(-7*t)', dur: 1.2, volume: 1.3 },
+  // Svist projede zleva doprava (levý kanál dřív než pravý).
+  whoosh: { expr: '(random(0)*2-1)*pow(sin(PI*min(1,t/0.5)),2)|(random(1)*2-1)*pow(sin(PI*clip((t-0.1)/0.5,0,1)),2)', dur: 0.62, filter: 'highpass=f=350,lowpass=f=5200', volume: 0.95 },
+  boom: { expr: '0.95*sin(2*PI*(42*t+12*(1-exp(-6*t))))*exp(-3*t)+0.5*(random(0)*2-1)*exp(-25*t)', dur: 1.3, filter: `lowpass=f=2500,${ROOM}`, volume: 1.6 },
+  hit: { expr: '0.9*sin(2*PI*110*t)*exp(-14*t)+0.6*(random(0)*2-1)*exp(-35*t)', dur: 0.4, filter: ROOM, volume: 1.5 },
+  ding: { expr: '0.5*sin(2*PI*1568*t)*exp(-4*t)+0.25*sin(2*PI*3136*t)*exp(-7*t)', dur: 1.2, filter: ROOM, volume: 1.9 },
   riser: { expr: '(0.5*sin(2*PI*153.9*(pow(2,1.875*t)-1))+0.35*(random(0)*2-1))*pow(t/1.6,2)', dur: 1.6, filter: 'highpass=f=250', volume: 1.1 },
   glitch: { expr: 'lt(mod(t*18,1),0.5)*(0.5*trunc((random(0)*2-1)*4)/4+0.4*sin(2*PI*(1200+400*floor(mod(t*40,4)))*t))', dur: 0.45, filter: 'lowpass=f=6000', volume: 0.9 },
   shutter: { expr: '(random(0)*2-1)*(exp(-70*t)+0.7*exp(-70*abs(t-0.09))*gte(t,0.09))', dur: 0.3, filter: 'highpass=f=1500', volume: 0.8 },
   pop: { expr: '0.8*sin(2*PI*(500*t+12*(1-exp(-40*t))))*exp(-22*t)', dur: 0.25, volume: 0.8 },
-  bass: { expr: '0.95*sin(2*PI*(45*t+20*(1-exp(-6*t))))*exp(-1.8*t)+0.4*(random(0)*2-1)*exp(-400*t)', dur: 1.6, volume: 1 },
+  bass: { expr: '0.95*sin(2*PI*(45*t+20*(1-exp(-6*t))))*exp(-1.8*t)+0.4*(random(0)*2-1)*exp(-400*t)', dur: 1.6, filter: ROOM, volume: 1.4 },
   buzzer: { expr: '0.3*(2*lt(mod(t*165,1),0.5)-1+0.6*(2*lt(mod(t*110,1),0.5)-1))*lt(t,0.22)+0.3*(2*lt(mod(t*155,1),0.5)-1+0.6*(2*lt(mod(t*104,1),0.5)-1))*between(t,0.3,0.6)', dur: 0.7, filter: 'lowpass=f=2200', volume: 0.9 },
   scratch: { expr: '(0.6*sin(2*PI*1600*(t+0.6*pow(t-0.08,2)))+0.45*(random(0)*2-1))*exp(-pow((t-0.08)/0.05,2))+0.8*(0.6*sin(2*PI*1200*(t+0.6*pow(t-0.26,2)))+0.45*(random(1)*2-1))*exp(-pow((t-0.26)/0.06,2))', dur: 0.5, filter: 'highpass=f=300,lowpass=f=5000', volume: 1 },
 };
@@ -706,6 +732,8 @@ export function sfxStart(fx: Pick<AiCutFx, 'sfx' | 'sfxAt' | 'speed' | 'freeze'>
   const speed = fx.speed && fx.speed > 0 ? fx.speed : 1;
   const at = fx.sfxAt ?? 0;
   const out = at / speed + (fx.freeze && at > fx.freeze.at ? fx.freeze.dur : 0);
+  // Svist je nejhlasitější uprostřed: aby to bylo přesně ve střihu, musí začít dřív.
+  if (fx.sfx === 'whoosh') return round2(out - 0.28);
   return round2(fx.sfx === 'riser' ? out - SFX_SOURCES.riser.dur : out);
 }
 

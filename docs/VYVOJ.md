@@ -889,6 +889,26 @@ Kine, kterou má hráč u loga na webu, appka převezme z jeho účtu.
   `playerFullscreenOk` přes tlačítko v liště, `settingsSectionsOk` (Záznam
   pět oddílů, Appka vzhled / obecné / o appce, staré cíle).
 
+## Novinky 0.43.2
+
+- **Druhý monitor ve hře úsporně:** v deníku hráče přímé nahrávání naběhlo (200 -> 180 FPS) a po zapnutí druhého
+  obrazu spadlo na 160. Snímá a kóduje ho procesor (VP9): v testu 30 fps = 94 % jádra pro snímací stránku,
+  10 fps = 51 %, bez něj celá appka 11 %. Ve hře proto 10 fps (`pipGameFps`: úsporný 5, výkon 30).
+- Přímé nahrávání na Intelu zkouší nejdřív pevný obvod kodéru (`-low_power 1`), pak dnešní způsob (`nativeModes`).
+- Deník: `zátěž ve hře` - procenta jádra po částech appky (15 s, minuta, pak po 10 minutách).
+- **AI sestřih pod dohledem** (`shared/aiDirector.ts`): zvukový efekt zůstane jen na změřené ráně, u efektu nebo přechodu
+  (ne přes řeč, nejvýš jeden za 6 s), emoji jen v Meme / TikToku nebo na přání, nejlepší chvíle dostane rampu (s řečí
+  jen přiblížení), hluché místo zrychlí. Přechody `whip`, `punch` (oba střihy v pohybu, `AiLook.outro`) a `light`.
+  Hudba se ztiší pod každou řečí, střihy mají měkké kraje zvuku, vyrobené zvuky dozvuk a svist jede zleva doprava.
+- **Vzhled:** přepínače, kolečka, fajfky a posuvníky vlastní (`--brand-ink` = čitelná barva na barvě appky), dlouhé
+  texty na první větu + „Více“ (`renderer/moreText.ts`), ukázka stylu po najetí (`renderer/styleDemo.ts`).
+- **Před / po** (`renderer/compare.ts`) v úpravě klipu i ve střižně AI: původní obraz v plátně přes video s filtrem, jezdec.
+  Oprava: vrstva tmavých okrajů (`GradePreview.vignette`) se po otevření klipu nevracela do obrazu a nebyla v náhledu vidět.
+- **Čekání na AI** (`renderer/workDots.ts`, `.beam`): tečky podle fáze (poslouchá / vybírá / vyrábí) a světlo kolem rámečku;
+  u hlasových povelů záře podle mikrofonu. Když běží hra a okno není vepředu, animace stojí (`html[data-away]`).
+- **Co je nového** (`shared/news.ts`) je první věc v O appce - tam vede oznámení po aktualizaci. Doplnit s každou verzí.
+- Vydání jde do jiného repozitáře než je kód (`RELEASE_REPO` + `RELEASE_TOKEN`), viz JAK-VYDAT.md, Soukromý zdroják.
+
 ## Novinky 0.43.1
 
 - **Oprava přímého nahrávání obrazu:** `gfxcapture` neměl určený monitor a zkouška vždycky skončila na „No capture

@@ -1,5 +1,7 @@
 import type { KineBridge } from '../preload/preload';
 import type { AppNotice, AudioDevice, AudioLevels, Clip, DisplayInfo, GameSource, GlassBackdrop, Lang, LiveAfterStream, LiveEnded, LiveQuality, LiveStatus, ProcessInfo, ResourceUsage, Settings, Status, UploadRequest, Visibility } from '../shared/types';
+import { NEWS } from '../shared/news';
+import { watchLongTexts } from './moreText';
 import { CATEGORY_KEYS, GLASS_BACKDROPS, LANGS, LOOK_CORNERS, LOOK_SIZES, STORAGE_LIMITS_GB, TRASH_DAYS, VISIBILITIES } from '../shared/types';
 import { LANG_NAMES, makeT, type Key } from '../shared/i18n';
 import { HotkeyRecorder, formatHotkey, hotkeyLabel } from '../shared/hotkeys';
@@ -151,6 +153,9 @@ async function init() {
   document.title = status.variant === 'clipper' ? 'Kine Clipper' : 'Kine';
   if (quickOnly) document.title = t('quickWindowTitle');
   render();
+  watchLongTexts(document.body, (key) => t(key));
+  window.addEventListener('focus', markAway);
+  window.addEventListener('blur', markAway);
   void refreshGameNames();
 
   kine.onSettings((s) => {
@@ -174,6 +179,7 @@ async function init() {
     // nejvýš dvakrát za sekundu, ne při každém kousku - jinak okno při stahování trhalo.
     const progressOnly = onlyUpdateProgressChanged(status, s);
     status = s;
+    markAway();
     if (progressOnly) {
       renderThrottled();
       return;
@@ -3199,6 +3205,8 @@ const VOICE_COMMAND_ROWS: { ids: VoiceCommandId[]; key: Key }[] = [
 let voiceHeardTimer: ReturnType<typeof setTimeout> | null = null;
 
 /** Stav hlasových povelů jednou větou (poslouchá / načítá / bez mikrofonu…) + poslední slyšený povel. */
+/** Záře u hlasových povelů: velikost a síla podle mikrofonu. */
+const voiceAura = () => `--lv:${(meterPercent(shownLevels.mic) / 100).toFixed(2)}`;
 function voiceStateLine(): HTMLElement | null {
   const v = status.voice;
   if (!v || v.state === 'off') return null;
@@ -3214,7 +3222,7 @@ function voiceStateLine(): HTMLElement | null {
     const phrase = t('voiceQuote', { text: heard.text ?? VOICE_PHRASE_TEXT[heard.id] });
     return h('p', { class: `voice-state ${heard.done ? 'ok' : 'warn'}`, role: 'status' }, icon(heard.done ? 'check' : 'info', 15), ' ', t(heard.done ? 'voiceHeard' : 'voiceHeardNotNow', { phrase }));
   }
-  if (v.state === 'listening') return h('p', { class: 'voice-state ok', role: 'status' }, h('span', { class: 'voice-dot' }), t('voiceListening', { phrase: t('voiceQuote', { text: VOICE_PHRASE_TEXT.clip }) }));
+  if (v.state === 'listening') return h('p', { class: 'voice-state ok', role: 'status' }, h('span', { class: 'voice-aura', 'aria-hidden': 'true', style: voiceAura() }, h('i', {}), h('i', {}), h('i', {})), t('voiceListening', { phrase: t('voiceQuote', { text: VOICE_PHRASE_TEXT.clip }) }));
   if (v.state === 'loading') return h('p', { class: 'voice-state', role: 'status' }, icon('refresh', 15), ' ', t('voiceLoading'));
   if (v.state === 'idle') return h('p', { class: 'voice-state', role: 'status' }, icon('pause', 15), ' ', t('voiceIdle'));
   if (v.state === 'no-mic')
@@ -4334,6 +4342,7 @@ function updateMeters() {
   set(sys, l ? shownLevels.system : null);
   set(mic, l ? shownLevels.mic : null);
   set(app.querySelector('.meter.chat > span') as HTMLElement | null, l ? shownLevels.chat : null);
+  app.querySelector('.voice-aura')?.setAttribute('style', voiceAura());
   const note = app.querySelector('.audio-live-note') as HTMLElement | null;
   if (note) note.textContent = audioLiveNote();
   const chatNote = app.querySelector('.audio-chat-note') as HTMLElement | null;
@@ -6679,6 +6688,18 @@ function updateStatus(r: NonNullable<typeof updateResult>) {
 let diagnosticsCopiedAt = 0;
 
 /** O appce (verze, aktualizace, diagnostika) - oddíl záložky Appka; `embedded` = pod jejím nadpisem (název appky jen jako podnadpis). */
+/** Co je nového v téhle verzi - sem vede i oznámení po aktualizaci. */
+function newsPanel(): HTMLElement[] {
+  const latest = NEWS[0];
+  if (!latest) return [];
+  return [h('div', { class: 'panel stack news-panel' }, ...panelTitle('sparkle', t('newsTitle', { version: latest.version }), { id: 'news' }), h('ul', { class: 'news-list' }, ...(latest.items[settings.lang] ?? latest.items.en).map((x) => h('li', {}, x))))];
+}
+
+/** Hraje se a okno není vepředu: ozdobné animace stojí, ať hře neberou grafiku (style.css, data-away). */
+function markAway(): void {
+  document.documentElement.toggleAttribute('data-away', !!status?.game && !document.hasFocus());
+}
+
 function renderAbout(embedded = false) {
   const copied = Date.now() - diagnosticsCopiedAt < 5000;
   const progressBox = updateProgressBox();
@@ -6689,6 +6710,7 @@ function renderAbout(embedded = false) {
     { class: 'stack' },
     h(embedded ? 'h2' : 'h1', embedded ? { class: 'about-name' } : {}, status.variant === 'clipper' ? t('variantClipperName') : t('aboutTitle')),
     updateIssueBox(),
+    ...newsPanel(),
     h(
       'div',
       { class: 'panel stack' },

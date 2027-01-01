@@ -9,6 +9,7 @@
  *
  * Čistá logika - má test (tests/aiEdit.test.mjs).
  */
+import { AI_CRAFT_PROMPT } from './aiDirector';
 import { MOMENTS_PROMPT } from './aiMoments';
 import type { SubEventKind, SubtitleDoc } from './subtitles';
 import { AI_EXTRAS_PROMPT, AI_SPEECH_PROMPT, AI_FX_PROMPT, AI_STYLE_PROMPTS, cutOutputSeconds, sanitizeCutFx, type AiCutFx, type AiStyle } from './aiEffects';
@@ -356,6 +357,7 @@ export function aiPrompt(clips: readonly AiClipInfo[], targetSeconds: number, la
     // 0.32.0: stříhat jako člověk (efekt jen s důvodem) a zadání hráče jako hlavní vstup - stejně jako Kine AI na serveru.
     'Edit like a skilled human editor, not like a template. Every effect needs a reason in the footage; when in doubt, leave it out - a clean cut is a good cut. Do NOT treat each clip as its own short: no caption or title per clip. Use on-screen text at most once or twice in the whole video, and emoji or stickers only when the creator asks for them or the style is meme. Use a sound effect only on an event you can point to in the transcript or the frames, exactly at its time, and at most about one per 8 seconds of video.',
     'If the creator gives a brief, it is the most important input: it overrides the style preset and your own taste. Do everything it asks that the available effects allow, the way it describes; if it says not to use something (text, emoji, sound effects, zooms, music...), do not use it anywhere. If something it asks is impossible with the available effects, do the closest thing.',
+    AI_CRAFT_PROMPT,
     AI_EXTRAS_PROMPT,
     'Answer with JSON only, no other text: {"story": string (2-4 sentences: what happens in the clips), "title": string (max 70 chars), "description": string (1-3 sentences), "hashtags": string[] (3-8, without #), "cuts": [{"clip": number (1-based clip number), "start": seconds, "end": seconds, "note": string (why, max 12 words), optional "loose": true, optional effects: "speed", "zoom", "focus", "push", "filter", "transition", "card", "shake", "text", "textStyle", "sfx", "sfxAt", "scene", "freeze", "hits", "ramp", "blur", "bars", "pulse", "detail"}], optional "needs", optional "subs"}',
   ].join('\n');
@@ -825,7 +827,7 @@ export function snapFxToEvents<C extends { start: number; end: number } & AiCutF
     const hits = inside.filter((e) => kindOf(e) === 'gunfire' || kindOf(e) === 'explosion');
     const reactions = inside.filter((e) => kindOf(e) !== 'gunfire' && kindOf(e) !== 'explosion');
     let hit: number | null = null;
-    for (const e of hits) if (Math.abs(e.t0 - t) <= window && (hit === null || Math.abs(e.t0 - t) < Math.abs(hit - t))) hit = e.t0;
+    for (const e of hits) if (Math.abs(e.t0 - t) <= Math.min(window, 1.5) && (hit === null || Math.abs(e.t0 - t) < Math.abs(hit - t))) hit = e.t0;
     if (hit !== null) out.sfxAt = round2(Math.max(0, Math.min(cut.end - cut.start, hit - cut.start)));
     else {
       const late = reactions.filter((e) => t >= e.t0 - 0.1 && t <= e.t0 + window).sort((x, y) => y.t0 - x.t0)[0];

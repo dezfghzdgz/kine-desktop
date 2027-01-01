@@ -385,7 +385,7 @@ export class CaptureManager {
       if (this.previewWant) this.sendSafe({ type: 'preview', want: this.previewWant });
       // Ani o hlasových povelech a obrazu v obraze.
       if (this.voiceWant) this.sendSafe({ type: 'voice', on: true });
-      if (this.pipSourceId) this.sendSafe({ type: 'pip', sourceId: this.pipSourceId });
+      if (this.pipSourceId) this.sendSafe({ type: 'pip', sourceId: this.pipSourceId, fps: this.pipFps });
     } catch (e) {
       const message = (e as Error).message;
       if (this.nativeInput) {
@@ -563,7 +563,18 @@ export class CaptureManager {
   setPip(sourceId: string | null): void {
     if (this.pipSourceId === sourceId) return;
     this.pipSourceId = sourceId;
-    if (this._state === 'on') this.sendSafe({ type: 'pip', sourceId });
+    if (this._state === 'on') this.sendSafe({ type: 'pip', sourceId, fps: this.pipFps });
+  }
+
+  /** Snímky druhého obrazu za vteřinu (ve hře méně - snímá ho procesor). */
+  private pipFps = 30;
+  setPipFps(fps: number): void {
+    if (this.pipFps === fps) return;
+    this.pipFps = fps;
+    if (this._state === 'on' && this.pipSourceId) this.sendSafe({ type: 'pip', sourceId: this.pipSourceId, fps });
+  }
+  pipInfo(): string {
+    return this.pipSourceId ? `${this.pipFps} fps` : 'ne';
   }
 
   /** Hlasové povely: má snímací stránka posílat mikrofon k rozpoznávání? */

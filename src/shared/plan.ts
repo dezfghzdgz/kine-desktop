@@ -107,8 +107,12 @@ export function applyBrandColor(root: { style: { setProperty(name: string, value
   if (!rgb) {
     root.style.removeProperty('--brand');
     root.style.removeProperty('--brand-rgb');
+    root.style.removeProperty('--brand-ink');
     return;
   }
   root.style.setProperty('--brand', `#${hex!.trim().replace(/^#/, '')}`);
   root.style.setProperty('--brand-rgb', rgb);
+  // Značka na ploše v barvě appky (fajfka, kolečko přepínače): na světlé tmavá, na tmavé bílá.
+  const [r, g, b] = rgb.split(',').map(Number);
+  root.style.setProperty('--brand-ink', (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.55 ? '#101014' : '#ffffff');
 }

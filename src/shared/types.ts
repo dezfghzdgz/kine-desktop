@@ -789,7 +789,7 @@ export type CaptureCommand =
   /** Hlasové povely: posílat mikrofon (16 kHz) k rozpoznávání, nebo ne. */
   | { type: 'voice'; on: boolean }
   /** Obraz v obraze: zdroj (monitor / okno) pro vlastní recorder vedle klipu a pro vysílání; null = vypnout. */
-  | { type: 'pip'; sourceId: string | null };
+  | { type: 'pip'; sourceId: string | null; fps?: number };
 
 /** Který obraz posílat do náhledu v okně appky. */
 export type PreviewKind = 'screen' | 'record' | 'live';

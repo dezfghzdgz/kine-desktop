@@ -71,9 +71,17 @@ export type NativeInput = {
   monitor: number;
   /** Kdo obraz zmenšuje: snímání samo, nebo až videoprocesor Intelu (když to první nejde). */
   scaler?: NativeScaler;
+  /** Intel: kódovat pevným obvodem (VDENC) místo výpočetních jednotek grafiky - méně práce pro grafiku. Jen když projde zkouška. */
+  lowPower?: boolean;
 };
 export const NATIVE_SCALERS = ['capture', 'vpp'] as const;
 export type NativeScaler = (typeof NATIVE_SCALERS)[number];
+export type NativeMode = { scaler: NativeScaler; lowPower: boolean };
+/** V jakém pořadí se zkouší, co na počítači jde (od nejúspornějšího). */
+export function nativeModes(vendor: GpuVendor): NativeMode[] {
+  if (vendor !== 'intel') return [{ scaler: 'capture', lowPower: false }];
+  return [true, false].flatMap((lowPower) => NATIVE_SCALERS.map((scaler) => ({ scaler, lowPower })));
+}
 
 /**
  * U prvního snímku ffmpeg vypíše hodiny počítače (µs od epochy, na chybový výstup - parseFirstFrame):
@@ -101,7 +109,7 @@ function graph(i: NativeInput): string {
 
 function encoder(i: NativeInput): string[] {
   const rate = ['-b:v', `${i.mbps}M`, '-maxrate', `${Math.round(i.mbps * 1.5)}M`, '-bufsize', `${i.mbps * 2}M`, '-bf', '0'];
-  if (i.vendor === 'intel') return ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-forced_idr', '1', '-async_depth', '4', ...rate, ...keyframes(i.fps)];
+  if (i.vendor === 'intel') return ['-c:v', 'h264_qsv', '-preset', 'veryfast', ...(i.lowPower ? ['-low_power', '1'] : []), '-forced_idr', '1', '-async_depth', '4', ...rate, ...keyframes(i.fps)];
   if (i.vendor === 'nvidia') return ['-c:v', 'h264_nvenc', '-preset', 'p1', '-forced-idr', '1', ...rate, ...keyframes(i.fps)];
   return ['-c:v', 'h264_amf', '-quality', 'speed', '-forced_idr', '1', ...rate, ...keyframes(i.fps)];
 }

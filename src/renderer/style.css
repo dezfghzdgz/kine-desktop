@@ -26,6 +26,7 @@
   --accent-line: rgba(255, 255, 255, 0.08);
   --brand: #00c9a7;
   --brand-rgb: 0, 201, 167;
+  --brand-ink: #101014;
   --brand-soft: rgba(var(--brand-rgb), 0.16);
   --danger: #ff6b6b;
   --warn: #ffc857;
@@ -1430,9 +1431,9 @@ html[data-calm="1"] *:not(.spin):not(.rec-dot)::after {
 /* Záznam: oddíly ve skupinách (ovládání / co je v klipu / počítač) s malým popiskem nad nimi. */
 .section-nav.grouped { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .section-group { display: flex; flex-direction: column; gap: 4px; flex-basis: 0; }
-.section-nav.grouped .section-chip { padding-left: 3px; padding-right: 3px; }
+.section-nav.grouped .section-chip { padding-left: 6px; padding-right: 6px; min-width: 64px; }
 .section-group-label { font-size: var(--fs-2xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); padding-left: 2px; }
-.section-group-chips { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(72px, 1fr); gap: 6px; }
+.section-group-chips { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); gap: 6px; }
 .section-chip {
   position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
   min-height: 62px; padding: 9px 6px 8px; border-radius: var(--radius-md);
@@ -1440,7 +1441,7 @@ html[data-calm="1"] *:not(.spin):not(.rec-dot)::after {
   background-color: var(--panel); background-image: none; box-shadow: inset 0 0 0 1px var(--border);
 }
 .section-chip .icon { color: var(--text-faint); transition: color var(--dur-2) var(--ease); }
-.section-chip .section-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.section-chip .section-label { white-space: nowrap; }
 .section-chip:hover:not(:disabled) { color: var(--text); background-color: var(--panel-raised); }
 .section-chip:hover .icon, .section-chip.active .icon { color: var(--brand); }
 .section-chip.active { color: var(--text); font-weight: 600; background-color: rgba(var(--brand-rgb), 0.1); box-shadow: inset 0 0 0 1px rgba(var(--brand-rgb), 0.6); }
@@ -1877,7 +1878,8 @@ button.btn-progress.endless { background-size: 40% 100%, auto !important; animat
 }
 .check input.switch::before { content: ''; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 7px; background: var(--text); transition: width 120ms ease, left 120ms ease; }
 .check input.switch:checked { background: var(--brand); }
-.check input.switch:checked::before { left: 17px; background: #fff; }
+.check input.switch:checked { box-shadow: none; }
+.check input.switch:checked::before { left: 17px; background: var(--brand-ink); }
 .check:active input.switch:not(:disabled)::before { width: 19px; }
 .check:active input.switch:checked:not(:disabled)::before { left: 12px; }
 .check input.switch.flip::before { animation: switch-off 200ms cubic-bezier(0.3, 1.2, 0.5, 1) var(--flip-delay, 0ms); }
@@ -2042,3 +2044,135 @@ input[type="search"]::-webkit-search-cancel-button { appearance: none; width: 14
 .ai-preview-words.big b { font-weight: 800; line-height: 1; text-transform: uppercase; white-space: nowrap; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); }
 .ai-preview-words.quote { align-items: flex-end; }
 .ai-preview-words.quote p { margin: 0 10% 9%; font-weight: 700; font-style: italic; line-height: 1.25; text-shadow: 0 0 3px #000, 0 2px 4px rgba(0, 0, 0, 0.7); }
+
+/* ---- ovládací prvky v barvě appky (0.43.2): i bílá barva musí být čitelná ------------------------------ */
+input[type='radio'], input[type='checkbox']:not(.switch) {
+  appearance: none; -webkit-appearance: none; position: relative; flex: none; width: 18px; height: 18px; margin: 0; padding: 0; min-height: 0; cursor: pointer;
+  border: 2px solid rgba(255, 255, 255, 0.38); background: rgba(0, 0, 0, 0.25); box-shadow: none; transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+}
+input[type='radio'] { border-radius: 50%; }
+input[type='checkbox']:not(.switch) { border-radius: 6px; }
+input[type='radio']:hover:not(:disabled), input[type='checkbox']:not(.switch):hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.65); }
+input[type='radio']:checked { border-color: var(--brand); }
+input[type='radio']::before { content: ''; position: absolute; inset: 3px; border-radius: 50%; background: var(--brand); transform: scale(0); transition: transform 200ms cubic-bezier(0.3, 1.5, 0.5, 1); }
+input[type='radio']:checked::before { transform: scale(1); }
+input[type='checkbox']:not(.switch):checked { background: var(--brand); border-color: var(--brand); }
+/* Fajfka se při zaškrtnutí napíše zleva doprava. */
+input[type='checkbox']:not(.switch)::before {
+  content: ''; position: absolute; inset: -1px; background: var(--brand-ink); clip-path: inset(0 100% 0 0); transition: clip-path 220ms var(--ease);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.8 8.4l2.8 2.8 5.6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+input[type='checkbox']:not(.switch):checked::before { clip-path: inset(0); }
+input[type='radio']:disabled, input[type='checkbox']:disabled { opacity: 0.45; cursor: default; }
+input[type='radio']:focus-visible, input[type='checkbox']:not(.switch):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.check input[type='radio'], .check input[type='checkbox']:not(.switch) { margin-top: 2px; }
+/* Přepínač: vypnutý je tmavý s šedým kolečkem, zapnutý celý v barvě a v kolečku je fajfka. */
+.check input.switch:not(:checked)::before { background: rgba(255, 255, 255, 0.62); }
+.check input.switch::after {
+  content: ''; position: absolute; top: 3px; left: 17px; width: 14px; height: 14px; background: var(--brand); transform: scale(0); transition: transform 180ms 60ms cubic-bezier(0.3, 1.5, 0.5, 1);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.4 8.3l2.4 2.4 4.6-5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.check input.switch:checked::after { transform: scale(1); }
+/* Posuvník: tmavá dráha, vyplněná část a kolečko v barvě appky. */
+input[type='range']:not(.pc-volume) {
+  appearance: none; -webkit-appearance: none; height: 18px; min-height: 0; padding: 0; border: 0; background: transparent; box-shadow: none; cursor: pointer;
+}
+input[type='range']:not(.pc-volume)::-webkit-slider-runnable-track { height: 14px; border-radius: 7px; background: rgba(255, 255, 255, 0.13); overflow: hidden; }
+input[type='range']:not(.pc-volume)::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%; border: 3px solid var(--brand); background: var(--brand-ink);
+  box-shadow: calc(-1000px - 7px) 0 0 1000px var(--brand); transition: background-color 120ms var(--ease);
+}
+input[type='range']:not(.pc-volume):hover::-webkit-slider-thumb { background: var(--text); }
+input[type='range']:not(.pc-volume):focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 9px; }
+input[type='range']:disabled { opacity: 0.45; cursor: default; }
+
+.more-text { display: inline; min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; color: var(--text); font: inherit; font-weight: 600; text-decoration: underline; text-decoration-color: rgba(255, 255, 255, 0.3); text-underline-offset: 3px; cursor: pointer; }
+.more-text:hover { background: none; text-decoration-color: currentColor; }
+.news-list { margin: 0; padding-left: 20px; display: grid; gap: 7px; line-height: 1.5; }
+.news-list li::marker { color: var(--brand); }
+
+/* ---- ukázka stylu AI sestřihu ---------------------------------------------------------------------- */
+.style-info-box { flex-basis: 100%; }
+.style-info { display: flex; align-items: center; gap: 14px; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: rgba(255, 255, 255, 0.03); }
+.style-info p { margin: 0; font-size: var(--fs-sm); line-height: 1.5; color: var(--text-dim); }
+.style-demo { position: relative; flex: none; width: 136px; height: 76px; border-radius: 8px; overflow: hidden; background: #000; }
+.sd-tiktok { width: 44px; }
+.sd-cam, .sd-cam i { position: absolute; inset: 0; }
+.sd-cam i { opacity: 0; animation: sd-cut var(--sd, 4.5s) steps(1) infinite; }
+.sd-a { background: radial-gradient(circle at 30% 62%, #ffd27a 0 9%, transparent 10%), linear-gradient(#27406f 58%, #17233f 59%); }
+.sd-b { background: radial-gradient(circle at 68% 48%, #ff7a6b 0 13%, transparent 14%), linear-gradient(#5a2c57 64%, #2c1733 65%); animation-delay: calc(var(--sd, 4.5s) / 3) !important; }
+.sd-c { background: radial-gradient(circle at 50% 56%, #8df0c8 0 11%, transparent 12%), linear-gradient(#1c5a56 55%, #0f302f 56%); animation-delay: calc(var(--sd, 4.5s) * 2 / 3) !important; }
+@keyframes sd-cut { 0%, 33.32% { opacity: 1; } 33.33%, 100% { opacity: 0; } }
+.sd-flash { position: absolute; inset: 0; background: #fff; opacity: 0; }
+.sd-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 9px; background: #000; display: none; }
+.sd-bar.top { top: 0; bottom: auto; }
+.style-demo > .sd-words { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 4px; color: #fff; }
+.sd-pro .sd-cam { animation: sd-punch 1.5s var(--ease) infinite; }
+.sd-montage, .sd-tiktok { --sd: 1.5s; }
+.sd-montage .sd-cam { animation: sd-punch 0.5s var(--ease) infinite; }
+.sd-montage .sd-flash { animation: sd-flash 1.5s linear infinite; }
+.sd-tiktok .sd-cam { animation: sd-punch 0.75s var(--ease) infinite; }
+.sd-cinematic, .sd-calm { --sd: 9s; }
+.sd-cinematic .sd-bar, .sd-story .sd-bar { display: block; }
+.sd-cinematic .sd-cam { animation: sd-push 9s linear infinite; filter: contrast(1.1) saturate(0.8); }
+.sd-story .sd-words { align-items: flex-end; padding-bottom: 13px; }
+.sd-story b { font-size: 11px; font-style: italic; text-shadow: 0 1px 3px #000; opacity: 0; animation: sd-word 4.5s linear infinite; }
+.sd-story b:nth-child(2) { animation-delay: 0.35s; }
+.sd-story b:nth-child(3) { animation-delay: 0.7s; }
+.style-demo.sd-words .sd-words b { position: absolute; font-size: 36px; font-weight: 800; opacity: 0; animation: sd-big 3s var(--ease) infinite; }
+.style-demo.sd-words .sd-words b:nth-child(2) { animation-delay: 1.5s; }
+.sd-meme .sd-cam { animation: sd-shake 2.2s linear infinite; }
+.sd-meme b { font-size: 26px; color: #ff3b3b; transform: rotate(-6deg); text-shadow: 0 2px 0 #000; opacity: 0; animation: sd-meme 2.2s linear infinite; }
+@keyframes sd-punch { 0% { transform: scale(1.22); } 45%, 100% { transform: scale(1); } }
+@keyframes sd-push { from { transform: scale(1); } to { transform: scale(1.25); } }
+@keyframes sd-flash { 0% { opacity: 0.85; } 14%, 100% { opacity: 0; } }
+@keyframes sd-word { 0% { opacity: 0; } 4%, 60% { opacity: 1; } 66%, 100% { opacity: 0; } }
+@keyframes sd-big { 0% { opacity: 1; transform: scale(1.15); } 8%, 46% { opacity: 1; transform: scale(1); } 50%, 100% { opacity: 0; } }
+@keyframes sd-shake { 0%, 58% { transform: none; } 62% { transform: scale(1.4) translate(4%, -2%); } 67% { transform: scale(1.4) translate(-4%, 2%); } 72% { transform: scale(1.4) translate(3%, 1%); } 78%, 100% { transform: scale(1.4); } }
+@keyframes sd-meme { 0%, 60% { opacity: 0; } 63%, 96% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .style-demo * { animation: none !important; } .sd-a, .sd-words b { opacity: 1 !important; } }
+
+/* ---- před / po ---------------------------------------------------------------------------------------- */
+.cmp { position: absolute; overflow: hidden; pointer-events: none; }
+.cmp-before { position: absolute; inset: 0; background: #000; overflow: hidden; }
+.cmp-before canvas { width: 100%; height: 100%; display: block; }
+.cmp-tag { position: absolute; top: 10px; left: 10px; padding: 3px 9px; border-radius: var(--radius-pill); background: rgba(0, 0, 0, 0.6); color: #fff; font-size: var(--fs-2xs); font-weight: 600; }
+.cmp-tag.after { left: auto; right: 10px; }
+.cmp-handle { position: absolute; top: 0; bottom: 0; width: 36px; margin-left: -18px; cursor: ew-resize; pointer-events: auto; touch-action: none; outline: none; }
+.cmp-handle::before { content: ''; position: absolute; left: 17px; top: 0; bottom: 0; width: 2px; background: #fff; box-shadow: 0 0 6px rgba(0, 0, 0, 0.6); }
+.cmp-handle span { position: absolute; left: 50%; top: 80%; display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 50%; background: #fff; color: #101014; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45); transform: translate(-50%, -50%); transition: transform var(--dur-2) var(--ease); }
+.cmp-handle span svg { margin: 0 -2px; }
+.cmp-handle:hover span, .cmp-handle:active span { transform: translate(-50%, -50%) scale(1.1); }
+.cmp-handle:focus-visible span { box-shadow: 0 0 0 3px var(--brand); }
+.cmp-btn.active { color: var(--text); background: rgba(var(--brand-rgb), 0.16); box-shadow: inset 0 0 0 1px rgba(var(--brand-rgb), 0.6); }
+
+/* ---- AI pracuje: světlo kolem rámečku a tečky podle toho, co dělá --------------------------------------- */
+@property --beam { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+.ai-working { position: relative; display: flex; align-items: center; gap: 16px; padding: 18px; border-radius: 16px; background: var(--panel-raised); box-shadow: inset 0 0 0 1px var(--border); }
+.ai-work-wish { color: var(--text-faint); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.beam::before {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; padding: 2px; pointer-events: none;
+  background: conic-gradient(from var(--beam), transparent 0 62%, rgba(var(--brand-rgb), 0.25) 74%, var(--brand) 88%, #fff 94%, transparent 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask-composite: exclude;
+  animation: beam-run 2.6s linear infinite;
+}
+@keyframes beam-run { to { --beam: 360deg; } }
+.work-dots { position: relative; flex: none; width: 44px; height: 44px; }
+.work-dots i { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: var(--brand); }
+.work-dots[data-kind='think'] i { transform: rotate(calc(var(--i) * 40deg)) translateY(-16px); animation: dots-think 1.5s linear infinite; animation-delay: calc(var(--i) * -0.1667s); }
+@keyframes dots-think { 0% { opacity: 1; scale: 1.25; } 70%, 100% { opacity: 0.15; scale: 0.6; } }
+.work-dots[data-kind='listen'] i { margin-left: calc((var(--i) - 4) * 5px - 1.5px); width: 3px; height: 8px; margin-top: -4px; border-radius: 2px; animation: dots-listen 0.9s ease-in-out infinite alternate; animation-delay: calc((var(--i) * 7 - var(--i) * var(--i)) * -0.11s); }
+@keyframes dots-listen { from { transform: scaleY(0.5); opacity: 0.5; } to { transform: scaleY(3.6); opacity: 1; } }
+.work-dots[data-kind='make'] i { animation: dots-make 1.4s linear infinite; animation-delay: calc(var(--i) * -0.155s); }
+@keyframes dots-make { 0% { transform: translateX(-22px) scale(0.4); opacity: 0; } 50% { transform: translateX(0) scale(1.3); opacity: 1; } 100% { transform: translateX(22px) scale(0.4); opacity: 0; } }
+
+/* ---- hlas: záře roste s mikrofonem ------------------------------------------------------------------- */
+.voice-aura { position: relative; flex: none; display: inline-block; width: 30px; height: 30px; margin-right: 12px; vertical-align: middle; }
+.voice-aura i { position: absolute; inset: 3px; border-radius: 41% 59% 62% 38% / 44% 38% 62% 56%; border: 2px solid var(--brand); opacity: calc(0.35 + var(--lv) * 0.65); scale: calc(0.62 + var(--lv) * 0.62); filter: blur(0.4px); transition: scale 110ms linear, opacity 110ms linear; animation: aura-turn 5s linear infinite; }
+.voice-aura i:nth-child(2) { border-color: color-mix(in srgb, var(--brand) 55%, #7c8cff); animation-duration: 3.6s; animation-direction: reverse; border-radius: 60% 40% 38% 62% / 56% 62% 38% 44%; }
+.voice-aura i:nth-child(3) { border-color: color-mix(in srgb, var(--brand) 55%, #ff7ad0); animation-duration: 7s; border-radius: 52% 48% 40% 60% / 38% 55% 45% 62%; }
+@keyframes aura-turn { to { rotate: 360deg; } }
+
+/* Hraje se a okno není vepředu: nic se nehýbe. */
+html[data-away] .beam::before, html[data-away] .work-dots i, html[data-away] .voice-aura i, html[data-away] .style-demo * { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) { .beam::before, .work-dots i, .voice-aura i { animation: none; } .beam::before { background: var(--brand); opacity: 0.6; } }

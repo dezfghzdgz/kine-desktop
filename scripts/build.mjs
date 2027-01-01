@@ -221,6 +221,7 @@ await build({
     nativeVideo: 'src/shared/nativeVideo.ts',
     aiYoutube: 'src/shared/aiYoutube.ts',
     aiWords: 'src/shared/aiWords.ts',
+    aiDirector: 'src/shared/aiDirector.ts',
   },
   outdir: 'dist/esm',
   platform: 'node',

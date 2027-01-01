@@ -951,13 +951,18 @@ class ClipCameraFeed {
  * kódování nebere výkon hře. Zavřené okno řekne hlavnímu procesu (ten
  * počká, až se aplikace zase otevře, a pošle nové id).
  */
+let pipFps = 30;
 class PipFeed {
+  /** Jiná rychlost za běhu (hra začala / skončila); nové otevření ji má rovnou. */
+  setFps(fps: number): void {
+    void this.current()?.applyConstraints({ width: { max: 1280 }, height: { max: 720 }, frameRate: { max: fps } }).catch(() => undefined);
+  }
   private track: MediaStreamTrack | null = null;
   private stopped = false;
   constructor(readonly sourceId: string) {}
 
   async start(): Promise<MediaStreamTrack | null> {
-    const mandatory: Record<string, unknown> = { chromeMediaSource: 'desktop', chromeMediaSourceId: this.sourceId, maxWidth: 1280, maxHeight: 720, maxFrameRate: 30 };
+    const mandatory: Record<string, unknown> = { chromeMediaSource: 'desktop', chromeMediaSourceId: this.sourceId, maxWidth: 1280, maxHeight: 720, maxFrameRate: pipFps };
     try {
       const media = await navigator.mediaDevices.getUserMedia({ audio: false, video: { mandatory } as unknown as MediaTrackConstraints });
       const track = media.getVideoTracks()[0] ?? null;
@@ -996,7 +1001,7 @@ class PipFeed {
 
 /** Obraz v obraze: jiný zdroj (nebo vypnout). Recorder a vysílání si vezmou novou stopu. */
 async function setPipSource(sourceId: string | null): Promise<void> {
-  if (pipFeed && pipFeed.sourceId === sourceId && pipFeed.current()) return;
+  if (pipFeed && pipFeed.sourceId === sourceId && pipFeed.current()) return pipFeed.setFps(pipFps);
   if (pipRecorder && pipRecorder.state !== 'inactive') pipRecorder.stop();
   pipRecorder = null;
   pipFeed?.stop();
@@ -1878,6 +1883,7 @@ bridge.onCommand(async (command: CaptureCommand) => {
     return;
   }
   if (command.type === 'pip') {
+    pipFps = Math.max(1, Math.min(30, command.fps ?? 30));
     await setPipSource(command.sourceId).catch((e) => report({ type: 'pip-state', generation, state: 'error', message: String((e as Error)?.message ?? e) }));
     return;
   }

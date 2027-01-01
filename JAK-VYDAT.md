@@ -243,8 +243,8 @@ certifikát (třeba firemní) aktualizace nerozbije.
 ### Další možnosti
 
 - **Microsoft Store** (zdarma, podepíše Microsoft) – Kine Clipper ze Storu
-  (balík MSIX, aktualizace dělá Store). Rozjednáno: účet v Partner Center je,
-  verze pro Store se přidá do workflow podle údajů z *Product identity*.
+  (balík staví Actions → Microsoft Store, aktualizace dělá Store). Po schválení dát ID ze Storu na Vercel:
+  `NEXT_PUBLIC_STORE_CLIPPER_ID` - stránka stahování pak nabídne Store jako první.
 - **Certum Standard** (přes prodejce, od ~155 € / rok bez DPH) – komerční
   použití v pořádku, workflow ho umí stejně jako Certum Open Source.
 - **SignPath Foundation** (zdarma pro open source) – schvalují projekt ručně,
@@ -256,6 +256,24 @@ certifikát (třeba firemní) aktualizace nerozbije.
 hrozbu) nahlas Microsoftu: microsoft.com/wdsi/filesubmission → *Software
 developer* → nahrát soubor. Obvykle to opraví do pár dní a je to zdarma.
 Podepsaný instalátor to skoro vždy vyřeší samo.
+
+## Soukromý zdroják
+
+Kód je v soukromém repozitáři a lidi stahují z veřejného, kde jsou jen instalátory. Veřejný si nechá
+jméno `kine-desktop`, takže nainstalované appky i web berou aktualizace pořád ze stejné adresy.
+
+1. `kine-desktop` → Settings → *Repository name* → `kine-desktop-zdroj` → Rename.
+2. github.com/new → jméno `kine-desktop`, **Public**, zaškrtnout *Add README* → Create.
+3. github.com/settings/personal-access-tokens/new → *Only select repositories* → `kine-desktop`,
+   *Repository permissions* → Contents: **Read and write** → Generate, zkopírovat.
+4. `kine-desktop-zdroj` → Settings → Secrets and variables → Actions:
+   záložka *Secrets* → `RELEASE_TOKEN` = zkopírovaný token; záložka *Variables* →
+   `RELEASE_REPO` = `dezfghzdgz/kine-desktop`.
+5. Actions → Vydání → Run workflow. Až doběhne, zkusit stáhnout appku z webu.
+6. Teprve potom `kine-desktop-zdroj` → Settings → úplně dole *Change visibility* → Private.
+
+Soukromé repo má omezené minuty zdarma (minuta na macOS stojí asi desetkrát víc než na Linuxu), proto se
+macOS staví jen se zaškrtnutým políčkem *macOS* u Run workflow. Token má platnost - až vyprší, udělat nový.
 
 ## Když něco nejde
 

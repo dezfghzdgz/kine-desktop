@@ -225,12 +225,12 @@ export function snapFxToMoments<C extends { start: number; end: number } & AiCut
   const inside = peaks.filter((p) => p.t >= cut.start - 0.05 && p.t <= cut.end);
   if (inside.length === 0) return cut;
   const length = cut.end - cut.start;
-  const snap = (at: number, lead = 0): number => {
-    const hit = nearestPeak(cut.start + at + lead, inside);
+  const snap = (at: number, lead = 0, window?: number): number => {
+    const hit = nearestPeak(cut.start + at + lead, inside, window);
     return hit === null ? at : round2(Math.max(0, Math.min(length, hit - cut.start - lead)));
   };
   const out: C = { ...cut };
-  if (out.sfx && out.sfxAt !== undefined && out.sfxAt > 0) out.sfxAt = snap(out.sfxAt);
+  if (out.sfx && out.sfxAt !== undefined && out.sfxAt > 0) out.sfxAt = snap(out.sfxAt, 0, 0.7);
   // Zastavení kousek před úderem (ať je vidět, co přichází), efekt ve scéně přesně na něj.
   if (out.freeze) out.freeze = { ...out.freeze, at: snap(out.freeze.at, 0.15) };
   if (out.hits) out.hits = out.hits.map((h) => ({ ...h, at: snap(h.at) }));

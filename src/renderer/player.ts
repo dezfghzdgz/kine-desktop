@@ -5,6 +5,7 @@ import { chapterTime, MARKER_LEAD_SECONDS } from '../shared/upload';
 import { clear, errorText, fileUrl, formatBytes, h, glide, glideRect } from './ui';
 import { followImage, playerAmbient, type PlayerAmbient } from './ambient';
 import { icon } from './icons';
+import { Compare } from './compare';
 import { GradePreview, cameraControls, cameraCss, gradeControls } from './gradePanel';
 import { formatDuration } from '../shared/clipNaming';
 import { AI_FILTERS, AI_HIT_KINDS, AI_HITS_MAX, fxPreview, hitMotionAt, sanitizeCutFx, type AiCutFx } from '../shared/aiEffects';
@@ -1438,7 +1439,21 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
   const fxFlash = h('div', { class: 'player-fx-flash', 'aria-hidden': 'true' });
   const fxBars = h('div', { class: 'player-fx-bars hidden', 'aria-hidden': 'true' }, h('i'), h('i'));
   const gradeView = new GradePreview();
-  video.after(gradeView.vignette, fxBars, fxFlash);
+  const compare = new Compare(
+    video,
+    () => {
+      // Jen barvy: bez filtru a ladění není co porovnávat.
+      if (!editing || editTab !== 'effects' || gif || !(clipFx.filter || clipFx.grade)) return null;
+      const box = videoBox();
+      const st = stage.getBoundingClientRect();
+      const fit = Math.min(box.width / (video.videoWidth || 16), box.height / (video.videoHeight || 9));
+      const w = (video.videoWidth || 16) * fit;
+      const hh = (video.videoHeight || 9) * fit;
+      return { left: box.left - st.left + (box.width - w) / 2, top: box.top - st.top + (box.height - hh) / 2, width: w, height: hh };
+    },
+    { before: t('compareBefore'), after: t('compareAfter'), slide: t('compareSlide') }
+  );
+  video.after(gradeView.vignette, fxBars, compare.el, fxFlash);
   /** Posuvníky kamery (karta Efekty) - sledují ukazatel. */
   let camera: ReturnType<typeof cameraControls> | null = null;
   let colorsOpen = false;
@@ -1466,7 +1481,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
       return el;
     };
     fxPane.append(
-      h('span', { class: 'faint trim-label' }, t('aiFxFilter')),
+      h('div', { class: 'row', style: 'gap:8px;align-items:center' }, h('span', { class: 'faint trim-label grow' }, t('aiFxFilter')), compare.button(t('compareButton'))),
       h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' }, seg(!clipFx.filter, t('aiFxOff'), () => setClipFx({ filter: undefined })), ...AI_FILTERS.map((f) => seg(clipFx.filter === f, t(`aiFilter_${f}` as Key), () => setClipFx({ filter: f }), `trim-filter-${f}`))),
       h('div', { class: 'row', style: 'gap:14px;flex-wrap:wrap' }, check('push', t('aiFxPush')), check('bars', t('aiFxBars')), check('blur', t('aiFxBlur'))),
       section(t('gradeTitle'), 'palette', !!clipFx.grade, colorsOpen, (o) => (colorsOpen = o), gradeControls(t, clipFx.grade, (g) => setClipFx({ grade: g ?? undefined }, false))),
@@ -1752,7 +1767,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     editBtn.disabled = false;
     stage.classList.remove('broken');
     clear(stage);
-    stage.append(video, fxBars, fxFlash, pipBg, pipWrap, camWrap, shadeLeft, shadeRight, cropWin, overlayLayer, ...stageChrome);
+    stage.append(video, gradeView.vignette, fxBars, compare.el, fxFlash, pipBg, pipWrap, camWrap, shadeLeft, shadeRight, cropWin, overlayLayer, ...stageChrome);
     if (guard) clearTimeout(guard);
     releasePair();
     video.src = fileUrl(clip.file) + (bust ? `?v=${Date.now()}` : '');
@@ -3165,6 +3180,7 @@ export function openPlayer(options: PlayerOptions): PlayerHandle {
     document.removeEventListener('keydown', onKey, true);
     stopHistory();
     gradeView.destroy();
+    compare.destroy();
     document.removeEventListener('fullscreenchange', onFullscreenChange);
     if ((window as any).__kinePlayerStageFullscreen === stageFullscreenHook) delete (window as any).__kinePlayerStageFullscreen;
     if (idleTimer) clearTimeout(idleTimer);

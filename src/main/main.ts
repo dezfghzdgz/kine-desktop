@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { engineVendor, gpuVendors, nativeBlock, nativeSize, wantsNative, type GpuVendor, type NativeInput, type NativeScaler } from '../shared/nativeVideo';
+import { engineVendor, gpuVendors, nativeBlock, nativeSize, wantsNative, type GpuVendor, type NativeInput, type NativeMode } from '../shared/nativeVideo';
 import { NATIVE_TEST, nativeWorks } from './nativeVideo';
 import { constants as osConstants, cpus, homedir, release, setPriority, totalmem } from 'node:os';
 import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -122,6 +122,7 @@ import { ClipCompressor } from './compress';
 import { compressSummary, COMPRESS_LEVELS, type CompressLevel } from '../shared/compress';
 import { decodeAudioMono, decodeGrayFrames, exportSocial, extractFrame, finalMix, renderSfx, makeGif, makeThumbnail, mergeClips, renderCard, renderFreeze, trimClip } from './edit';
 import { dressMontage, hitsOnBeats, montageCuts } from '../shared/aiMontage';
+import { AI_CRAFT_PROMPT, directCuts } from '../shared/aiDirector';
 import { dressStory, dressWords, keepWords, rebeatWords, storyCuts } from '../shared/aiWords';
 import { AI_MUSIC_EXTENSIONS, CLOUD_SOUND_TYPES, MUSIC_SAMPLE_RATE, accentDrop, analyzeMusic, fitToBeats, musicSummary, sanitizeAiMusic, type AiMusic, type MusicInfo } from '../shared/aiMusic';
 import { ffmpegHasFilter, ffmpegPath, probe, runFfmpeg, spawnFfmpeg } from './ffmpeg';
@@ -138,7 +139,7 @@ import { SubtitleStore } from './subtitleStore';
 import { AI_FRAME_SHARP_SIDE, AI_SHARP_BUDGET, AI_SHARP_MAX_CHARS, mergeFrames, sharpFrameTimes, dedupeCuts, overlapNotes, snapFxToEvents, type ClipSpan, AI_MAX_CLIPS, aiInstructionsOf, AI_MAX_INSTRUCTIONS, AI_TARGET_MAX, aiReviseBrief, aiLinesFromDoc, aiOwnPrompt, aiTargetOf, aiPrompt, localPlan, parseAiAnswer, sanitizeAiPlan, planFromAi, applySubFixes, type AiNeed, type AiClipInfo, type AiPlan, aiWatermarkBox, AI_FEEDBACK_REASONS, AI_FRAME_BUDGET, AI_FRAME_LONG_SIDE, AI_SAMPLE_MAX_VIDEO_BYTES, AI_SAMPLE_MAX_VIDEO_SECONDS, fitFrames, framePlan, splitJpegStream, type KineAiState } from '../shared/aiEdit';
 import { buildSubtitleDoc, speechLanguageOf, speechTracksFor, type SpeechOutMessage } from '../shared/speech';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, aiEndpoints, aiJudgePrompt, aiModelsFrom, aiModelsHeaders, aiProviderAnswer, aiProviderOf, aiProviderRequest, aiWatchPrompt, sanitizeAiRef, type AiModelInfo, type AiPart, type AiProviderId, type AiRef, type AiThinking } from '../shared/aiProviders';
-import { styleBrief, wordTitles, AI_XFADE, cutSegments, cutTimeOut, lookForRange, shiftCutStart, aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx, soloTransition, xfadeSeconds, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart, SFX_SOURCES, AI_SFX, AI_INSERT_EXTENSIONS, type AiSfx, type AiSceneFx, type AiLook } from '../shared/aiEffects';
+import { moveTransition, styleBrief, wordTitles, AI_XFADE, cutSegments, cutTimeOut, lookForRange, shiftCutStart, aiStyleOf, cutOutputSeconds, fxTitle, sanitizeCutFx, soloTransition, xfadeSeconds, sceneArtKey, sceneOverlayBox, sfxSource, sfxStart, SFX_SOURCES, AI_SFX, AI_INSERT_EXTENSIONS, type AiSfx, type AiSceneFx, type AiLook } from '../shared/aiEffects';
 import { PRO_MAX_CHUNK_BYTES, PRO_PROXY, PRO_PROXY_SMALL, buildProSubtitleDoc, mergeProWatch, proChunks, proWatchFrom, type ProSpeaker, type ProWatch } from '../shared/kinePro';
 import { DEFAULT_SUB_STYLE, SUB_ENGINE, SUB_ENGINE_ACCURATE, SUB_ENGINE_GEMINI, buildAss, sanitizeSubStyle, sanitizeSubtitleDoc, shiftSubtitleDoc, subtitlesOutdated, unifyVoiceColors, type SubtitleDoc } from '../shared/subtitles';
 import { LiveController } from './live';
@@ -1706,7 +1707,7 @@ class KineApp {
       lines.push('GPU: ?');
     }
     lines.push(`Capture: ${c.state}${c.error ? ` (${c.error})` : ''} · ${s.maxHeight}p ${s.fps} fps (real ${c.effectiveFps ?? '?'}) · ${s.codec} · ${s.videoMbps} Mb/s · HW encoder ${yesNo(c.hwEncoder)} · ${c.lastStarted?.mimeType ?? '?'}`);
-    lines.push(`Video engine: ${s.videoEngine} -> ${c.engine} · probe ${yesNo(this.nativeOk)} (${this.nativeScaler}, monitor ${this.helper?.primaryMonitor ?? '?'}) · fails ${this.nativeFails} · GPUs ${this.nativeVendors.join('+') || '?'}`);
+    lines.push(`Video engine: ${s.videoEngine} -> ${c.engine} · probe ${yesNo(this.nativeOk)} (${this.nativeMode.scaler}${this.nativeMode.lowPower ? '+lp' : ''}, monitor ${this.helper?.primaryMonitor ?? '?'}) · fails ${this.nativeFails} · GPUs ${this.nativeVendors.join('+') || '?'}`);
     lines.push(
       `Audio: game ${yesNo(s.systemAudio)} (${s.systemAudioDevice ? 'input device' : s.systemAudioOutput ? `output "${s.systemAudioOutputName || '?'}"${c.levels?.systemOutputMissing ? ' MISSING -> default' : ''}` : 'loopback'}) · mic ${yesNo(s.microphone)} (${s.microphoneDevice ? 'chosen' : 'default'}) · gain ${Math.round(s.systemGain * 100)}/${Math.round(s.micGain * 100)} % · separate tracks ${yesNo(s.separateMicTrack)} · voice chat ${s.chatAudio ? `on (${this.chatRunning === null ? 'app ?' : this.chatRunning ? 'app running' : 'no app'}, ${this.chatAudioState ?? '-'})` : 'off'} · offset ${s.audioOffsetMs} ms · latency ${c.lastStarted?.micLatencyMs ?? '?'} ms${c.lastStarted?.systemLatencyMs ? ` · game sound via helper (WASAPI, ${c.lastStarted.systemLatencyMs} ms)` : ''}`
     );
@@ -3198,11 +3199,44 @@ class KineApp {
     if (fps !== this.idleFpsNow && this.capture.state === 'on') log(fps < s.fps ? `mimo hru - snímá se úsporně (${fps} fps)` : `hra / vysílání - snímá se naplno (${fps} fps)`);
     this.idleFpsNow = fps;
     this.capture.setFps(fps);
+    // Druhý monitor ve hře úsporně: jeho snímání běží přes procesor a bere hře víc než celá hra nahrávaná grafikou.
+    this.capture.setPipFps(game && !this.live.active() ? performanceProfile(s.performance).pipGameFps : 30);
     if (!this.idleFpsTimer) this.idleFpsTimer = setInterval(() => {
       this.syncCaptureFps();
       this.syncVideoEngine();
       void this.autoRecordMatch();
+      this.logLoad();
     }, 3000);
+  }
+
+  private loadAt = 0;
+  private loadCount = 0;
+  private loadBefore = new Map<number, number>();
+  /**
+   * Kolik procesoru appka bere ve hře (procenta jednoho jádra od minulého zápisu) - do deníku po 15 s,
+   * minutě a pak každých 10 minut. Bez toho se u hlášení "bere mi to FPS" jen hádá, která část to je.
+   */
+  private logLoad(): void {
+    if (!this.games.current() || this.capture.state !== 'on') {
+      this.loadAt = 0;
+      this.loadCount = 0;
+      return;
+    }
+    const now = Date.now();
+    if (this.loadAt > 0 && now - this.loadAt < ([15_000, 45_000][this.loadCount] ?? 600_000)) return;
+    const seconds = (now - this.loadAt) / 1000;
+    const first = this.loadAt === 0;
+    const before = this.loadBefore;
+    const metrics = app.getAppMetrics();
+    this.loadBefore = new Map(metrics.map((m) => [m.pid, m.cpu.cumulativeCPUUsage ?? 0]));
+    this.loadAt = now;
+    if (first) return;
+    this.loadCount += 1;
+    const parts = metrics
+      .map((m) => ({ name: m.name || m.serviceName || m.type, cpu: (((m.cpu.cumulativeCPUUsage ?? 0) - (before.get(m.pid) ?? 0)) / seconds) * 100 }))
+      .filter((m) => m.cpu >= 0.5)
+      .sort((a, b) => b.cpu - a.cpu);
+    log(`zátěž ve hře (${Math.round(seconds)} s, 100 % = jedno jádro z ${cpus().length}): ${parts.reduce((n, m) => n + m.cpu, 0).toFixed(0)} % (${parts.slice(0, 6).map((m) => `${m.name} ${m.cpu.toFixed(1)}`).join(', ') || 'skoro nic'}) - obraz ${this.capture.engine}, druhý obraz ${this.capture.pipInfo()}`);
   }
 
   /** Pro kterou hru se zápas už začal nahrávat sám (zastavený hráčem se znovu nespustí). */
@@ -3221,7 +3255,7 @@ class KineApp {
 
   private displayTimer: ReturnType<typeof setTimeout> | null = null;
   private nativeOk = false;
-  private nativeScaler: NativeScaler = 'capture';
+  private nativeMode: NativeMode = { scaler: 'capture', lowPower: false };
   private nativePreparing: Promise<void> = Promise.resolve();
   private nativeVendors: GpuVendor[] = [];
   private nativeFails = 0;
@@ -3255,9 +3289,9 @@ class KineApp {
         this.nativeOk = false;
         return;
       }
-      const scaler = await nativeWorks(input, this.nativeVendors, engine === 'auto');
-      if (scaler) this.nativeScaler = scaler;
-      ok = !!scaler;
+      const mode = await nativeWorks(input, this.nativeVendors, engine === 'auto');
+      if (mode) this.nativeMode = mode;
+      ok = !!mode;
     } catch (e) {
       log(`přímé nahrávání: zkouška se nepovedla (${(e as Error).message})`);
     }
@@ -3273,7 +3307,7 @@ class KineApp {
     if (!vendor || monitor === null) return null;
     const d = screen.getPrimaryDisplay();
     const size = nativeSize({ width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) }, s.maxHeight);
-    return { vendor, size, monitor, scaler: this.nativeScaler, fps: s.performance === 'low' ? Math.min(s.fps, 30) : s.fps, mbps: s.videoMbps };
+    return { vendor, size, monitor, ...this.nativeMode, fps: s.performance === 'low' ? Math.min(s.fps, 30) : s.fps, mbps: s.videoMbps };
   }
 
   /** Přímé nahrávání jen ve hře: na stojící ploše Windows nové snímky neposílají a klip by měl díry. */
@@ -4753,6 +4787,14 @@ class KineApp {
     // Vložky hráče AI nevidí (posílá se jen plán): po úpravě slovy se vrátí ke stejným střihům.
     const keepInserts = (plan: AiPlan): AiPlan =>
       !revising ? plan : { ...plan, cuts: plan.cuts.map((c) => { const old = (revCuts as AiPlan['cuts']).find((r) => r.insert && r.clip === c.clip && r.start < c.end && r.end > c.start); return keepWords(old && !c.insert ? { ...c, insert: old.insert } : c, (revCuts as AiPlan['cuts']).find((r) => r.clip === c.clip && r.start < c.end && r.end > c.start)); }) };
+    // Zvuky jen na skutečné rány, tempo a pohyb místo emoji. Úpravu slovy a ruční plán nepřebíjí.
+    const direct = (cuts: AiPlan['cuts']): AiPlan['cuts'] => {
+      if (revising) return cuts;
+      const next = directCuts(cuts, style, { linesOf, peaksOf: (id) => peaksOf.get(id) ?? [], eventsOf: (id) => infos.find((c) => c.id === id)?.happened ?? [] }, { wish, music: !!musicInfo });
+      const count = (list: AiPlan['cuts'], has: (c: AiPlan['cuts'][number]) => unknown) => list.filter((c) => !!has(c)).length;
+      log(`AI sestřih: zvuky ${count(cuts, (c) => c.sfx)} -> ${count(next, (c) => c.sfx)}, zpomalení ${count(next, (c) => c.ramp || (c.speed ?? 1) < 1)}, zrychlení ${count(next, (c) => (c.speed ?? 1) > 1)}, přiblížení na ránu ${count(next, (c) => c.hits)}`);
+      return next;
+    };
     // Slova přes obraz a vzhled stylů Filmové hlášky / Velká slova - úplně nakonec, na hotové časy střihů.
     const dress = (plan: AiPlan): AiPlan => {
       if (revising || (style !== 'story' && style !== 'words')) return plan;
@@ -4764,12 +4806,12 @@ class KineApp {
     const finish = (raw: AiPlan): AiPlan => {
       if (shorts) {
         const tidy = tidyShorts(keepInserts({ ...raw, cuts: dedupeCuts(raw.cuts, this.aiSpans(infos.map((c) => c.id))) }), infos, s.aiShortsFrame);
-        return dress({ ...tidy, ...(music ? { music } : {}), cuts: tidy.cuts.map(({ loose: _l, ...cut }) => snapFxToMoments(snapFxToEvents(cut, this.subs.get(cut.clip)?.events ?? []), peaksOf.get(cut.clip) ?? [])) });
+        return dress({ ...tidy, ...(music ? { music } : {}), cuts: direct(tidy.cuts.map(({ loose: _l, ...cut }) => snapFxToMoments(snapFxToEvents(cut, this.subs.get(cut.clip)?.events ?? []), peaksOf.get(cut.clip) ?? []))) });
       }
       const plan = keepInserts(withNeeds(shape(raw), raw));
       // Montáž jen na přání: v jiném stylu (a bez zadání hráče) z ní do videa nic neprosákne.
       const calm = musicLed || style === 'story' || revising || wish ? plan.cuts : calmEffects(plan.cuts, aiStyleOf(s.aiStyle));
-      const done = { ...plan, cuts: calm.map(({ loose: _loose, ...cut }) => cut) };
+      const done = { ...plan, cuts: direct(calm.map(({ loose: _loose, ...cut }) => cut)) };
       if (!youtube) return dress(done);
       const tidy = tidyYoutube(done, infos, (id) => peaksOf.get(id) ?? []);
       const chapters = youtubeChapters(tidy.cuts);
@@ -4820,7 +4862,7 @@ class KineApp {
       }
       this.broadcast('ai:progress', { stage: 'ai', index: 1, total: 1 });
       let answer: { plan: unknown } | null = null;
-      const ask = (useFrames: typeof frames, fast = false) => this.kineApi.aiEdit({ ...(fast ? { fast: true } : {}), language: s.lang, targetSeconds: target, instructions: [revising ? '' : styleBrief(style).brief, instructions, habits].filter(Boolean).join('\n\n').slice(0, AI_MAX_INSTRUCTIONS), style: styleBrief(style).style, ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, lines: [...[c.events, c.screen, c.audio].filter((x): x is string => !!x).map((text) => ({ t0: 0, t1: c.durationSeconds, who: 'audio', text })), ...c.lines], frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
+      const ask = (useFrames: typeof frames, fast = false) => this.kineApi.aiEdit({ ...(fast ? { fast: true } : {}), language: s.lang, targetSeconds: target, instructions: [revising ? '' : styleBrief(style).brief, instructions, habits, revising || musicLed || style === 'story' || style === 'calm' ? '' : AI_CRAFT_PROMPT].filter(Boolean).join('\n\n').slice(0, AI_MAX_INSTRUCTIONS), style: styleBrief(style).style, ...(musicText ? { music: musicText } : {}), clips: infos.map((c) => ({ ...c, lines: [...[c.events, c.screen, c.audio].filter((x): x is string => !!x).map((text) => ({ t0: 0, t1: c.durationSeconds, who: 'audio', text })), ...c.lines], frames: useFrames.find((f) => f.id === c.id)?.frames ?? [] })) });
       for (let attempt = 0; attempt < 2 && !answer; attempt++) {
         try {
           // Druhý pokus (AI nestihla / neodpověděla): s polovinou snímků - kratší zadání stihne dřív.
@@ -5580,6 +5622,7 @@ class KineApp {
             if (xfade || !first) look.transition = undefined;
             else if (fx.transition !== look.transition) look.transition = fx.transition;
             if (!first) look.shake = undefined;
+            if (r === ranges.length - 1 && plan.cuts[i + 1] && !plan.cuts[i + 1].card) look.outro = moveTransition(sanitizeCutFx(plan.cuts[i + 1]).transition);
             const title = first ? fxTitle(fx, rangeSeconds) : null;
             const flat = doc ? shiftSubtitleDoc(applySubFixes(doc, clip.id, plan.subs), range.start, range.end, segments ? 1 : speed) : null;
             const timed = flat && segments ? { ...flat, lines: flat.lines.map((l) => ({ ...l, t0: cutTimeOut({ ...cut, end: range.end }, l.t0), t1: cutTimeOut({ ...cut, end: range.end }, l.t1) })) } : flat;
@@ -5592,6 +5635,8 @@ class KineApp {
               for (const w of words) voice.push({ from: actual + w.t0, to: actual + w.t1 });
               if (words.length > 0) burnedAny = true;
             }
+            // Ve všech stylech, kde na řeči záleží, se hudba pod mluvením ztiší.
+            if (music && fx.words?.style !== 'quote' && !['montage', 'words'].includes(aiStyleOf(s.aiStyle))) for (const l of shifted?.lines ?? []) if (!l.fx && l.text.trim() && l.t1 > 0 && l.t0 < rangeSeconds) voice.push({ from: actual + Math.max(0, l.t0), to: actual + Math.min(rangeSeconds, l.t1) });
             const hasLines = !fx.words && !!shifted && shifted.lines.some((l) => l.text.trim() !== '');
             if ((hasLines || title || words.length > 0) && (await ffmpegHasFilter('ass'))) {
               const assDoc: SubtitleDoc = hasLines && shifted ? shifted : { version: 1, language: s.lang, lines: [], speakers: [], style: { ...DEFAULT_SUB_STYLE }, burn: true };

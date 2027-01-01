@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import ffmpeg from 'ffmpeg-static';
-import { displayProbe, encodeProbe, engineVendor, gpuVendors, nativeBlock, nativeSize, parseFirstFrame, recordArgs, segmentArgs, testRecordArgs, wantsNative } from '../dist/esm/nativeVideo.js';
+import { displayProbe, encodeProbe, engineVendor, gpuVendors, nativeBlock, nativeModes, nativeSize, parseFirstFrame, recordArgs, segmentArgs, testRecordArgs, wantsNative } from '../dist/esm/nativeVideo.js';
 
 const input = { vendor: 'intel', size: { width: 1920, height: 1080 }, fps: 60, mbps: 20, monitor: 1 };
 
@@ -74,4 +74,10 @@ test('skutečný ffmpeg: kousky po 2 s, čas prvního snímku, q dopíše posled
   assert.equal(code, 0, err);
   assert.ok(first >= before - 5 && first < before + 3000, `${first} ${before}`);
   assert.ok(rows.length >= 2 && Number(rows[0][1]) === 0 && Math.abs(Number(rows[0][2]) - 2) < 0.15, JSON.stringify(rows));
+});
+test('pořadí zkoušek: Intel nejdřív úsporný kodér, ostatní grafiky jediná cesta', () => {
+  assert.deepEqual(nativeModes('intel').map((m) => `${m.scaler}${m.lowPower ? '+lp' : ''}`), ['capture+lp', 'vpp+lp', 'capture', 'vpp']);
+  assert.equal(nativeModes('nvidia').length, 1);
+  assert.match(recordArgs({ ...input, lowPower: true }, []).join(' '), /h264_qsv -preset veryfast -low_power 1 /);
+  assert.ok(!recordArgs(input, []).includes('-low_power'));
 });

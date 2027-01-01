@@ -573,6 +573,11 @@ export async function runTestDriver(kine: {
         const undone = q('.player-video').style.filter;
         q('.trim-redo').click(); await wait(150);
         const redone = q('.player-video').style.filter;
+        q('.cmp-btn').click(); await wait(500);
+        const cmpBox = q('.cmp').getBoundingClientRect();
+        const compare = { shown: !q('.cmp').classList.contains('hidden'), w: cmpBox.width, drawn: q('.cmp canvas').width > 50 };
+        q('.cmp-btn').click(); await wait(60);
+        compare.off = q('.cmp').classList.contains('hidden');
         // Zpět / Znovu karty překreslí - vzít je znovu.
         const cam = more()[1];
         cam.open = true;
@@ -580,7 +585,7 @@ export async function runTestDriver(kine: {
         set(cam.querySelector('input[type=range]'), '250');
         await wait(700);
         cam.scrollIntoView({ block: 'nearest' });
-        return { sliders: rows.length, before, on, undone, redone, keys: cam.querySelectorAll('.chip').length, clip: q('.player-video').style.clipPath, zoom: q('.player-video').style.transform };
+        return { compare, sliders: rows.length, before, on, undone, redone, keys: cam.querySelectorAll('.chip').length, clip: q('.player-video').style.clipPath, zoom: q('.player-video').style.transform };
       })()`);
       await shot(win, 'settings-clips-grade');
       const gradeOff = await win.webContents.executeJavaScript(`(async () => {
@@ -593,7 +598,7 @@ export async function runTestDriver(kine: {
         return { filter: v.style.filter, transform: v.style.transform };
       })()`);
       result.grade = { ...grade, gradeOff };
-      result.gradeOk = grade.sliders === 10 && /url/.test(grade.on) && !/url/.test(grade.before) && !/url/.test(grade.undone) && /url/.test(grade.redone) && grade.keys >= 1 && /scale/.test(grade.zoom) && !/url/.test(gradeOff.filter) && !/scale/.test(gradeOff.transform);
+      result.gradeOk = grade.compare.shown && grade.compare.w > 200 && grade.compare.drawn && grade.compare.off && grade.sliders === 10 && /url/.test(grade.on) && !/url/.test(grade.before) && !/url/.test(grade.undone) && /url/.test(grade.redone) && grade.keys >= 1 && /scale/.test(grade.zoom) && !/url/.test(gradeOff.filter) && !/scale/.test(gradeOff.transform);
       const clipFxOff = await win.webContents.executeJavaScript(`(async () => {
         const q = (sel) => document.querySelector('.player-box.editing ' + sel);
         q('.trim-effects .seg').click();
@@ -4690,6 +4695,17 @@ async function runAiStylesTest(kine: any, result: Record<string, unknown>, sleep
     const preview = await js(`document.querySelector('.ai-preview-words')?.textContent ?? ''`);
     writeFileSync(join(outDir, 'styly-plan.png'), (await win.webContents.capturePage()).toPNG());
     result.stylesUi = { ready, field, chips, preview, dialog: await js(`document.querySelector('.ai-dialog')?.innerText.slice(0, 300) ?? ''`) };
+    // Před / po: původní obraz přes upravený, jezdec se dá posunout.
+    const cmp = await js(`(async () => { const b = document.querySelector('.ai-dialog .cmp-btn'); b?.click(); await new Promise((r) => setTimeout(r, 400)); const c = document.querySelector('.ai-dialog .cmp'); const k = c?.querySelector('canvas'); const r = c?.getBoundingClientRect(); const hdl = c?.querySelector('.cmp-handle'); hdl?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })); return { shown: !!c && !c.classList.contains('hidden'), w: Math.round(r?.width ?? 0), drawn: !!k && k.width > 50, at: hdl?.getAttribute('aria-valuenow') }; })()`);
+    writeFileSync(join(outDir, 'styly-porovnani.png'), (await win.webContents.capturePage()).toPNG());
+    await js(`document.querySelector('.ai-dialog .cmp-btn')?.click()`);
+    await sleep(150);
+    result.compare = { ...cmp, off: await js(`document.querySelector('.ai-dialog .cmp')?.classList.contains('hidden')`) };
+    Object.assign(checks, { compare: cmp.shown && cmp.w > 200 && cmp.drawn && cmp.at === '55' && (result.compare as any).off === true });
+    // Najetí na styl ukáže, co udělá; po odjetí zase vybraný.
+    const demo = await js(`(() => { const row = document.querySelector('.ai-dialog .ai-styles'); const now = () => document.querySelector('.ai-dialog .style-demo')?.className ?? ''; const before = now(); row?.querySelector('[data-style="story"]')?.dispatchEvent(new PointerEvent('pointerenter')); const over = now(); row?.dispatchEvent(new PointerEvent('pointerleave')); return { before, over, after: now(), text: document.querySelector('.ai-dialog .style-info p')?.textContent ?? '' }; })()`);
+    result.styleDemo = demo;
+    Object.assign(checks, { demo: /sd-words/.test(demo.before) && /sd-story/.test(demo.over) && demo.after === demo.before && demo.text.length > 20 });
     await js(`document.querySelector('.ai-dialog .ai-ask')?.scrollIntoView({ block: 'end' })`);
     await sleep(500);
     writeFileSync(join(outDir, 'styly-dole.png'), (await win.webContents.capturePage()).toPNG());

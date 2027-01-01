@@ -15,8 +15,11 @@
  * znovu i později (tlačítko u klipu), upravit a video vyrobit znovu. Sestřih jde ohodnotit -
  * hodnocení se odešle jen tomu, kdo má sdílení dat zapnuté.
  */
+import { styleDemo } from './styleDemo';
 import { AI_WORDS_TEXT_MAX, retextWords } from '../shared/aiWords';
 import { formatTime } from './player';
+import { Compare } from './compare';
+import { workDots, workKind, type WorkKind } from './workDots';
 import { GradePreview, cameraControls, cameraCss, gradeControls } from './gradePanel';
 import type { Clip, Settings } from '../shared/types';
 import type { Key } from '../shared/i18n';
@@ -28,7 +31,7 @@ import { clear, errorText, fileUrl, formatDate, formatDuration, h } from './ui';
 import { icon, type IconName } from './icons';
 import { createKineAiBox, type KineAiApi, type KineAiInfo } from './kineAiPanel';
 import { AI_PROVIDERS, AI_PROVIDER_IDS, AI_VIDEO_PROVIDERS, sanitizeAiRef, type AiModelInfo, type AiProviderId, type AiRef } from '../shared/aiProviders';
-import { AI_FILTERS, AI_FX_KEYS, AI_HITS_MAX, bigWordSize, wordTitles, cutSegments, cutTimeOut, hitMotionAt, lookForRange, type AiHitKind, AI_FOCUS, AI_SPEEDS, AI_STYLES, AI_TEXT_MAX, AI_WORD_MAX, AI_CARD_TEXT_MAX, AI_TRANSITIONS, AI_EMOJI, AI_SCENE_KINDS, AI_SCENE_MAX, AI_SFX, AI_BURST_TEXT_MAX, AI_DRAW_MAX, aiStyleOf, cutOutputSeconds, fxPreview, sanitizeCutFx, sceneArtAspect, sceneArtKey, sceneOverlayBox, type AiCutFx, type AiFilter, type AiSceneFx, type AiSceneKind, type AiSfx } from '../shared/aiEffects';
+import { AI_FILTERS, AI_FX_KEYS, AI_HITS_MAX, bigWordSize, wordTitles, cutSegments, cutTimeOut, hitMotionAt, lookForRange, type AiHitKind, AI_FOCUS, AI_SPEEDS, AI_STYLES, AI_TEXT_MAX, type AiStyle, AI_WORD_MAX, AI_CARD_TEXT_MAX, AI_TRANSITIONS, AI_EMOJI, AI_SCENE_KINDS, AI_SCENE_MAX, AI_SFX, AI_BURST_TEXT_MAX, AI_DRAW_MAX, aiStyleOf, cutOutputSeconds, fxPreview, sanitizeCutFx, sceneArtAspect, sceneArtKey, sceneOverlayBox, type AiCutFx, type AiFilter, type AiSceneFx, type AiSceneKind, type AiSfx } from '../shared/aiEffects';
 import { SUB_ANIMS, type SubAnim } from '../shared/subtitles';
 import { createTimeline, fxChips, patchChip, splitCut, type FxChip } from './aiTimeline';
 import { formatMusicTime, parseMusicTime, sanitizeAiMusic, type AiMusic } from '../shared/aiMusic';
@@ -130,6 +133,7 @@ export function openAiEdit(deps: {
   let state: 'pick' | 'options' | 'working' | 'needModels' | 'plan' | 'rendering' | 'done' = ids.length === 0 ? 'pick' : deps.options ? 'options' : 'working';
   let result: PlanResult | null = null;
   let workText = '';
+  let work: WorkKind = 'think';
   let percent = 0;
   let error = '';
   let keyStatus: KeyStatus = { hasKey: false, canStore: true };
@@ -238,6 +242,8 @@ export function openAiEdit(deps: {
       : p.stage === 'watch' ? ((p.parts ?? 1) > 1 ? t('aiWorkWatchPart', { index: p.index, total: p.total, part: p.part ?? 1, parts: p.parts ?? 1 }) : t('aiWorkWatch', { index: p.index, total: p.total }))
       : p.stage === 'timing' ? t('aiWorkTiming', { index: p.index, total: p.total })
       : t('aiWorkAi');
+    work = workKind(p.stage);
+    box.querySelector('.ai-working .work-dots')?.setAttribute('data-kind', work);
     const el = box.querySelector('.ai-work-text');
     if (el) el.textContent = workText;
   });
@@ -588,13 +594,24 @@ export function openAiEdit(deps: {
     // Bez AI mají vlastní režii jen tyhle; ostatní styly jsou pokyny pro AI.
     const styles = local ? AI_STYLES.filter((x) => x === 'auto' || x === 'montage' || x === 'story' || x === 'words') : AI_STYLES;
     const row = h('div', { class: 'ai-styles', role: 'radiogroup', 'aria-label': t('aiStyle') });
+    // Co styl s klipem udělá: ukázka pro styl pod myší, jinak pro vybraný.
+    const info = h('div', { class: 'style-info-box' });
+    let shown = '';
+    const show = (st: AiStyle) => {
+      if (shown === st) return;
+      shown = st;
+      clear(info);
+      info.append(styleDemo(st, local && st === 'auto' ? t('aiPrivacyLocal') : t(`aiStyleHint_${st}` as Key)));
+    };
+    const selected = () => { const saved = aiStyleOf(deps.settings().aiStyle); return styles.some((x) => x === saved) ? saved : ('auto' as AiStyle); };
+    row.addEventListener('pointerleave', () => show(selected()));
     const draw = () => {
       clear(row);
       const saved = aiStyleOf(deps.settings().aiStyle);
       const current = styles.some((x) => x === saved) ? saved : 'auto';
       for (const st of styles)
         row.append(
-          h('button', { class: `small ai-style ${st === current ? 'active' : 'quiet'}`, 'data-style': st, role: 'radio', 'aria-checked': String(st === current), title: local && st === 'auto' ? t('aiPrivacyLocal') : t(`aiStyleHint_${st}` as Key), onclick: () => { deps.saveSettings({ aiStyle: st }); draw(); } }, t(`aiStyle_${st}` as Key))
+          h('button', { class: `small ai-style ${st === current ? 'active' : 'quiet'}`, 'data-style': st, role: 'radio', 'aria-checked': String(st === current), onpointerenter: () => show(st), onfocus: () => show(st), onclick: () => { deps.saveSettings({ aiStyle: st }); draw(); } }, t(`aiStyle_${st}` as Key))
         );
     };
     // Velká slova: co se má přes obraz psát. Bez textu slova vymyslí AI (bez AI se vezmou z řeči).
@@ -606,7 +623,8 @@ export function openAiEdit(deps: {
     row.addEventListener('click', showWords);
     draw();
     showWords();
-    return h('div', { class: 'ai-style-box' }, h('span', { class: 'faint' }, t('aiStyle')), row, wordsBox);
+    show(selected());
+    return h('div', { class: 'ai-style-box' }, h('span', { class: 'faint' }, t('aiStyle')), row, info, wordsBox);
   }
 
   /**
@@ -1201,7 +1219,13 @@ export function openAiEdit(deps: {
     const barsLayer = h('div', { class: 'ai-preview-bars hidden' }, h('i'), h('i'));
     // Barvy (stejný výpočet jako ve výsledku) a u krátkých videí náhled výřezu na výšku.
     const gradeView = new GradePreview();
-    const stage = h('div', { class: `ai-preview-stage ${shorts ? `ai-shorts-${shorts}` : ''}` }, video, gradeView.vignette, flashLayer, barsLayer, insertLayer, sceneLayer, titleLayer, wordsLayer, subsLayer, freezeLayer);
+    const compare: Compare = new Compare(video, (): { left: number; top: number; width: number; height: number } | null => {
+      const cut = r.plan.cuts[cue?.index ?? timeline.selected().cut];
+      if (closed || !(cut?.filter || cut?.grade)) return null;
+      const c = contentRect();
+      return { left: c.x, top: c.y, width: c.w, height: c.h };
+    }, { before: t('compareBefore'), after: t('compareAfter'), slide: t('compareSlide') });
+    const stage = h('div', { class: `ai-preview-stage ${shorts ? `ai-shorts-${shorts}` : ''}` }, video, gradeView.vignette, flashLayer, compare.el, barsLayer, insertLayer, sceneLayer, titleLayer, wordsLayer, subsLayer, freezeLayer);
     // Hudba v náhledu: hraje od místa, kde střih ve výsledku začíná (hlasitosti z ovládání hudby).
     const audio = r.plan.music ? new Audio(fileUrl(r.plan.music.file)) : null;
     if (audio) audio.preload = 'auto';
@@ -1838,7 +1862,7 @@ export function openAiEdit(deps: {
       h('div', { class: 'ai-transport' }, tool('ai-prev-cut', t('aiPrevCut'), () => step(-1), icon('chevronLeft', 14)), playAll, tool('ai-next-cut', t('aiNextCut'), () => step(1), icon('chevronRight', 14)), clock),
       tool('ai-tl-split', t('aiTlSplit'), split, icon('scissors', 12), t('aiTlSplitShort')),
       tool('ai-tl-del', t('aiTlDelete'), removeSelected, icon('trash', 12)),
-      addSelect,
+      addSelect, compare.button(t('compareButton')),
       h('span', { class: 'grow' }),
       tool('ai-tl-undo', t('aiTlUndo'), () => travel(undoStack, redoStack), icon('undo', 12)),
       tool('ai-tl-redo', t('aiTlRedo'), () => travel(redoStack, undoStack), h('span', { style: 'display:inline-flex;transform:scaleX(-1)' }, icon('undo', 12))),
@@ -2145,7 +2169,12 @@ export function openAiEdit(deps: {
       );
     else
       box.append(
-        h('div', { class: 'row', style: 'gap:10px;align-items:center' }, h('span', { class: 'ai-work-text' }, state === 'rendering' ? t('aiRendering', { percent }) : workText), state === 'rendering' ? h('span', { class: 'subs-bar ai-bar' }, h('i', { style: `width:${percent}%` })) : null),
+        h('div', { class: 'ai-working beam', role: 'status' },
+          workDots(state === 'rendering' ? 'make' : work),
+          h('div', { class: 'stack', style: 'gap:6px;min-width:0;flex:1' },
+          h('span', { class: 'ai-work-text' }, state === 'rendering' ? t('aiRendering', { percent }) : workText), state === 'rendering' ? h('span', { class: 'subs-bar ai-bar' }, h('i', { style: `width:${percent}%` })) : null,
+          // Co se právě vyrábí podle čeho: přání hráče, ať je vidět, že ho AI dostala.
+          state === 'working' && deps.settings().aiInstructions ? h('span', { class: 'ai-work-wish' }, `„${deps.settings().aiInstructions.slice(0, 160)}“`) : null)),
         h('div', { class: 'row ai-actions', style: 'gap:8px;justify-content:flex-end' }, backgroundButton(), ...(state === 'working' ? [h('button', { class: 'small quiet', onclick: close }, t('cancel'))] : []))
       );
   }

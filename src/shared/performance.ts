@@ -27,14 +27,16 @@ export type PerformanceProfile = {
   lolPollMs: number;
   /** Tiché přehrávání klipu při najetí myší na kartu. */
   hoverPreview: boolean;
+  /** Druhý monitor / okno v klipu, když běží hra (snímky za vteřinu): snímá a kóduje ho procesor, 30 fps bralo hře výkon. */
+  pipGameFps: number;
   /** Kontrola aktualizací, h. */
   updateCheckHours: number;
 };
 
 export const PERFORMANCE: Record<PerformanceMode, PerformanceProfile> = {
-  low: { gamePollMs: 10000, helperFastMs: 30, helperForegroundMs: 2000, helperProcessesS: 10, lolPollMs: 4000, hoverPreview: false, updateCheckHours: 24 },
-  balanced: { gamePollMs: 5000, helperFastMs: 12, helperForegroundMs: 1000, helperProcessesS: 5, lolPollMs: 2000, hoverPreview: true, updateCheckHours: 6 },
-  high: { gamePollMs: 2000, helperFastMs: 8, helperForegroundMs: 500, helperProcessesS: 3, lolPollMs: 1000, hoverPreview: true, updateCheckHours: 6 },
+  low: { gamePollMs: 10000, helperFastMs: 30, helperForegroundMs: 2000, helperProcessesS: 10, lolPollMs: 4000, hoverPreview: false, pipGameFps: 5, updateCheckHours: 24 },
+  balanced: { gamePollMs: 5000, helperFastMs: 12, helperForegroundMs: 1000, helperProcessesS: 5, lolPollMs: 2000, hoverPreview: true, pipGameFps: 10, updateCheckHours: 6 },
+  high: { gamePollMs: 2000, helperFastMs: 8, helperForegroundMs: 500, helperProcessesS: 3, lolPollMs: 1000, hoverPreview: true, pipGameFps: 30, updateCheckHours: 6 },
 };
 
 export const PERFORMANCE_MODES: readonly PerformanceMode[] = ['low', 'balanced', 'high'];

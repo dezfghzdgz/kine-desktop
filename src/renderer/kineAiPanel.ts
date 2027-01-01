@@ -106,7 +106,7 @@ export function createKineAiBox(deps: { t: T; api: KineAiApi; onChange?: (info: 
     el.append(
       h('p', { class: 'hint', style: 'margin:0' }, t('kineAiTicket', { plan: t('planClips') })),
       h('label', { class: 'check', style: 'align-items:center' }, adult, t('kineAiAdult')),
-      h('label', { class: 'check', style: 'align-items:flex-start' }, share, h('span', {}, t('kineAiShare'), h('span', { class: 'hint', style: 'display:block;margin:2px 0 0' }, t('kineAiShareHint')))),
+      h('label', { class: 'check', style: 'align-items:flex-start' }, share, h('span', {}, t('kineAiShare'), h('span', { class: 'hint', 'data-full': '1', style: 'display:block;margin:2px 0 0' }, t('kineAiShareHint')))),
       statusLine(s),
       ...[proLine(s)].filter((x): x is HTMLElement => !!x),
       ...(note ? [h('p', { class: 'hint kine-ai-note', style: 'margin:0' }, note)] : []),

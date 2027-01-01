@@ -52,6 +52,9 @@ const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
  * z různých hraní mívají různé rozlišení, přímé spojení bez překódování by
  * u nich nešlo.
  */
+/** Pár tisícin vteřiny náběhu a doznění na krajích střihu - bez toho zvuk ve střihu lupne. */
+const softEdges = (seconds: number) => `afade=t=in:d=0.012${seconds > 0.1 ? `,afade=t=out:st=${(seconds - 0.02).toFixed(3)}:d=0.02` : ''}`;
+
 export function mergePlan(inputs: MergeInput[], output: string): MergePlan {
   if (inputs.length < 2) throw new Error('too-few');
   const width = even(Math.max(...inputs.map((i) => i.width ?? 0), 320));
@@ -75,7 +78,7 @@ export function mergePlan(inputs: MergeInput[], output: string): MergePlan {
       parts.push(
         `[${i}:v:0]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1,fps=${fps},trim=duration=${d}[v${i}]`
       );
-      if (input.hasAudio) parts.push(`[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${d},asetpts=PTS-STARTPTS[a${i}]`);
+      if (input.hasAudio) parts.push(`[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=duration=${d},asetpts=PTS-STARTPTS,${softEdges(lengths[i])}[a${i}]`);
       else parts.push(`aevalsrc=0:s=48000:c=stereo:d=${d}[a${i}]`);
     });
     let v = '[v0]';
@@ -106,7 +109,7 @@ export function mergePlan(inputs: MergeInput[], output: string): MergePlan {
       parts.push(
         `[${i}:v:0]scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=${fps},format=yuv420p[v${i}]`
       );
-      if (input.hasAudio) parts.push(`[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a${i}]`);
+      if (input.hasAudio) parts.push(`[${i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,${softEdges(input.durationSeconds)}[a${i}]`);
       else parts.push(`aevalsrc=0:s=48000:c=stereo:d=${Math.max(0.1, input.durationSeconds).toFixed(3)}[a${i}]`);
       chain.push(`[v${i}][a${i}]`);
     });
